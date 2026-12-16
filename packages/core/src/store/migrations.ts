@@ -274,6 +274,20 @@ export const MIGRATIONS: readonly string[] = [
       VALUES ('delete', old.id, old.text);
   END;
   `,
+  // What the chat action needs to read a conversation. `addressed` says whether a person's
+  // message passed the reading task's trigger (0: context only), judged when it was read,
+  // since the event may be gone later. `conversation_message_ids` maps the chat's message
+  // ids of what a runner sent (each part) to its entry, so a reply quoting it resolves.
+  `
+  ALTER TABLE conversation_entries ADD COLUMN addressed INTEGER;
+  CREATE TABLE conversation_message_ids (
+    conversation_id INTEGER NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+    message_id      TEXT    NOT NULL,
+    entry_id        INTEGER NOT NULL REFERENCES conversation_entries(id) ON DELETE CASCADE,
+    PRIMARY KEY (conversation_id, message_id)
+  );
+  CREATE INDEX conversation_message_ids_entry ON conversation_message_ids(entry_id);
+  `,
 ];
 
 /**

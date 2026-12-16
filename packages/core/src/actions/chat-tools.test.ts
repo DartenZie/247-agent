@@ -39,6 +39,7 @@ const ctx = (): ChatToolContext => ({
     kind: 'user',
     conversation: { id: 1, connector: 'chat', chat_id: '42' },
     trigger: testContext().event,
+    people: () => [],
   },
   callId: 'toolu_1',
   dedupKey: 'chat:run_1:toolu_1',
@@ -87,22 +88,30 @@ describe('chat tools', () => {
     expect(await runToolCall(tools, call({ q: 'a' }), ctx())).toEqual({
       content: '{"found":"a","limit":5}',
       isError: false,
+      kind: 'ok',
     });
     expect(await runToolCall(tools, call({ q: 'long' }), ctx())).toEqual({
       content: `${'y'.repeat(30)}\n[cut: 20 more characters]`,
       isError: false,
+      kind: 'ok',
     });
   });
 
-  it('returns an unknown tool, invalid input and a refusal to the model; other errors throw', async () => {
+  it('returns an unknown tool, invalid input and a refusal to the model with their kind; other errors throw', async () => {
     expect(await runToolCall(tools, call({}, 'nope'), ctx())).toEqual({
-      content: 'unknown tool "nope"',
+      content: 'unknown tool "nope": it is not available in this turn',
       isError: true,
+      kind: 'unknown',
     });
-    expect((await runToolCall(tools, call({ q: 1 }), ctx())).content).toMatch(/^invalid input: q:/);
+    expect(await runToolCall(tools, call({ q: 1 }), ctx())).toMatchObject({
+      content: expect.stringMatching(/^invalid input: q:/) as string,
+      isError: true,
+      kind: 'invalid',
+    });
     expect(await runToolCall(tools, call({ q: 'refuse' }), ctx())).toEqual({
       content: 'not here',
       isError: true,
+      kind: 'refused',
     });
     await expect(runToolCall(tools, call({ q: 'crash' }), ctx())).rejects.toThrow('disk full');
   });

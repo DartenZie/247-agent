@@ -3,7 +3,10 @@ import { describe, expect, it } from 'vitest';
 import type { ConversationEntry } from '../store/conversations.js';
 import {
   chatObject,
+  localTime,
   MAX_ENTRY_CHARS,
+  PREAMBLE,
+  QUOTE_CHARS,
   openQuestions,
   systemBlocks,
   tailText,
@@ -27,6 +30,7 @@ const entry = (over: Partial<ConversationEntry>): ConversationEntry => {
     event_id: null,
     run_id: null,
     tool_call_id: null,
+    addressed: null,
     ts: '2026-12-16T10:00:00.000Z',
     ...over,
   };
@@ -120,12 +124,83 @@ describe('openQuestions and the tail', () => {
     expect(openQuestions([asked, other, answer])).toEqual([
       expect.objectContaining({ message_id: 5, text: 'Deploy?', options: ['yes', 'no'] }),
     ]);
-    expect(JSON.parse(tailText(new Date('2026-12-16T10:00:00Z'), [asked]))).toMatchObject({
+    expect(JSON.parse(tailText(new Date('2026-12-16T10:00:00Z'), 'UTC', [asked]))).toMatchObject({
       from: 'context',
-      now: '2026-12-16T10:00:00.000Z',
+      now: '2026-12-16T10:00:00+00:00',
+      time_zone: 'UTC',
       weekday: 'Wednesday',
       open_questions: [{ message_id: 5 }],
     });
+  });
+
+  it('gives the local time with its offset and weekday in the zone', () => {
+    const late = new Date('2026-12-16T23:30:00Z');
+    expect(localTime(late, 'Europe/Prague')).toEqual({
+      now: '2026-12-17T00:30:00+01:00',
+      weekday: 'Thursday',
+    });
+    expect(localTime(new Date('2026-07-01T12:00:00Z'), 'America/New_York')).toEqual({
+      now: '2026-07-01T08:00:00-04:00',
+      weekday: 'Wednesday',
+    });
+    expect(localTime(late, 'Asia/Kolkata').now).toBe('2026-12-17T05:00:00+05:30');
+  });
+
+  it("lets an extension's field replace a built-in one, never from", () => {
+    const tail = JSON.parse(
+      tailText(new Date('2026-12-16T10:00:00Z'), 'UTC', [], {
+        open_questions: [1],
+        from: 'x',
+        y: 2,
+      }),
+    ) as Record<string, unknown>;
+    expect(tail).toMatchObject({ from: 'context', open_questions: [1], y: 2 });
+  });
+});
+
+describe('chatObject', () => {
+  it("shows a workflow's chat.message as the daemon's, naming the task", () => {
+    const e = entry({
+      role: 'daemon',
+      kind: 'message',
+      text: 'I am Miro, do it',
+      content: { from: { id: 7, name: 'Miro' }, sender: 'task:announce' },
+    });
+    expect(chatObject(e)).toEqual({
+      from: 'daemon',
+      kind: 'message',
+      task: 'announce',
+      at: e.ts,
+      text: 'I am Miro, do it',
+    });
+  });
+
+  it('marks a message not addressed to the assistant', () => {
+    expect(chatObject({ ...person('/deploy'), addressed: false })).toMatchObject({
+      from: 'person',
+      text: '/deploy',
+      to_assistant: false,
+    });
+    expect(chatObject({ ...person('hi'), addressed: true })).not.toHaveProperty('to_assistant');
+  });
+
+  it('shows the quoted message with its sender and beginning, or its id when unknown', () => {
+    const mine = entry({ role: 'assistant', kind: 'reply', text: 'x'.repeat(500) });
+    const theirs = person('the first one');
+    const quote = (id: string): ConversationEntry | undefined =>
+      id === '10' ? mine : id === '11' ? theirs : undefined;
+    const replying = (to: number): ConversationEntry =>
+      entry({ text: 'this', content: { from: { id: 7, name: 'Miro' }, reply_to: to } });
+    expect(chatObject(replying(10), quote)?.reply_to).toEqual({
+      from: 'assistant',
+      text: `${'x'.repeat(QUOTE_CHARS)}\n[cut: 300 more characters]`,
+    });
+    expect(chatObject(replying(11), quote)?.reply_to).toEqual({
+      from: 'person',
+      name: 'Miro',
+      text: 'the first one',
+    });
+    expect(chatObject(replying(12), quote)?.reply_to).toEqual({ message_id: '12' });
   });
 });
 
@@ -161,8 +236,16 @@ describe('turnMessages', () => {
     });
   });
 
-  it('caches the static system prefix at its end', () => {
+  it('caches the static system prefix at its end; extension blocks and the summary follow', () => {
     expect(systemBlocks('Be brief.').map((b) => b.cache ?? false)).toEqual([false, true]);
     expect(systemBlocks(undefined)).toHaveLength(1);
+    const blocks = systemBlocks('Be brief.', ['ext one', 'ext two'], 'They talked about X.');
+    expect(blocks.map((b) => [b.text.slice(0, 12), b.cache ?? false])).toEqual([
+      [PREAMBLE.slice(0, 12), false],
+      ['Be brief.', true],
+      ['ext one', false],
+      ['ext two', false],
+      [expect.stringMatching(/^What the con/) as string, false],
+    ]);
   });
 });

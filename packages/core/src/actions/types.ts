@@ -92,6 +92,12 @@ export interface ActionContext {
    * failure ends the run. Absent (a context built outside the executor) counts as 1.
    */
   readonly attempts?: number | undefined;
+  /**
+   * For a `chat` run only: `[value, "[secret:<name>]"]` for every secret the configuration
+   * names (tasks, connector manifests, providers) that resolves, longest first. What the
+   * runner records or shows the model passes `redact()` with it. Never log it.
+   */
+  readonly redactions?: readonly (readonly [string, string])[] | undefined;
   readonly event: EventRecord;
   readonly task: TaskConfig;
   /** Aborted on task timeout or daemon shutdown; runners must stop what they started. */

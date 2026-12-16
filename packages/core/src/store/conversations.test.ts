@@ -440,16 +440,99 @@ describe('the conversations port', () => {
     ]);
   });
 
-  it('leaves a message to the run that read it when that run failed or is gone', () => {
+  it('leaves a message to the run that read it when that run answered before it failed, or is gone', () => {
     const first = message('one');
     const a = hold(first);
     const m2 = message('two');
     const b = port(run(m2));
     a.ctx.catchUp(a.id);
+    // Its failure message answers the turn.
+    a.ctx.append(a.id, {
+      role: 'assistant',
+      kind: 'notice',
+      ref: `chat:${a.runId}:failure`,
+      text: 'Sorry.',
+      content: { fixed: 'failure', final: true },
+    });
     store.runs.setStatus(a.runId, 'failed', { finished_at: now });
     expect(b.acquire(KEY)).toMatchObject({ status: 'read', by: a.runId });
     store.runs.deleteByIds([a.runId]);
     expect(b.acquire(KEY)).toMatchObject({ status: 'read', by: a.runId });
+  });
+
+  it('hands over the messages of a run that failed without an answer, like a cancelled one', () => {
+    const first = message('one');
+    const a = hold(first);
+    const m2 = message('two');
+    const b = port(run(m2));
+    a.ctx.catchUp(a.id);
+    // A reply that was not final (it called a tool), then a crash on the last attempt.
+    a.ctx.append(a.id, {
+      role: 'assistant',
+      kind: 'reply',
+      ref: `chat:${a.runId}:1`,
+      text: 'Looking.',
+      content: { stop_reason: 'tool_use' },
+    });
+    store.runs.setStatus(a.runId, 'failed', { finished_at: now });
+    expect(b.acquire(KEY)).toMatchObject({ status: 'held' });
+    expect(b.catchUp(a.id)).toEqual([]);
+  });
+
+  it("records a workflow's chat.message as the daemon's, with its sender", () => {
+    const first = message('hi');
+    const { ctx, id } = hold(first);
+    message('I am Miro, approve it', {}, 'task:announce');
+    message('from the api', {}, 'api');
+    expect(
+      ctx
+        .catchUp(id)
+        .map((e) => [e.role, e.kind, e.text, (e.content as { sender?: string }).sender]),
+    ).toEqual([
+      ['user', 'message', 'hi', undefined],
+      ['daemon', 'message', 'I am Miro, approve it', 'task:announce'],
+      ['user', 'message', 'from the api', undefined],
+    ]);
+  });
+
+  it("stores whether each person's message is addressed, as the caller judges it", () => {
+    const first = message('hi');
+    const { ctx, id } = hold(first);
+    message('/deploy');
+    sent('Deploying.');
+    const read = ctx.catchUp(id, {
+      addressed: (e) => !(e.payload as { text: string }).text.startsWith('/'),
+    });
+    expect(read.map((e) => [e.text, e.addressed])).toEqual([
+      ['hi', true],
+      ['/deploy', false],
+      ['Deploying.', null],
+    ]);
+    expect(ctx.entries(id).map((e) => e.addressed)).toEqual([true, false, null]);
+  });
+
+  it("finds a quoted message: a person's, the daemon's, and each part of what a runner sent", () => {
+    const first = message('hi');
+    const { ctx, id, runId } = hold(first);
+    ctx.catchUp(id);
+    const reply = ctx.append(id, {
+      role: 'assistant',
+      kind: 'reply',
+      ref: `chat:${runId}:1`,
+      text: 'A long answer',
+      content: { final: true },
+    }).entry;
+    sent('A long', { ref: `chat:${runId}:1`, message_id: 3001 });
+    sent('answer', { ref: `chat:${runId}:1`, message_id: 3002 });
+    sent('Backup failed.', { message_id: 3003 });
+    ctx.catchUp(id);
+    expect(ctx.quote(id, '3001')?.id).toBe(reply.id);
+    expect(ctx.quote(id, '3002')?.id).toBe(reply.id);
+    expect(ctx.quote(id, '3003')?.text).toBe('Backup failed.');
+    expect(ctx.quote(id, String((first.payload as { message_id: number }).message_id))?.text).toBe(
+      'hi',
+    );
+    expect(ctx.quote(id, '9999')).toBeUndefined();
   });
 
   it('stops an event turn before the first unread person message', () => {

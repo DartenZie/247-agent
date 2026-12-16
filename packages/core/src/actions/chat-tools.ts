@@ -5,6 +5,7 @@ import { z } from 'zod';
 import { errorMessage } from '../errors.js';
 import type { ToolCall, ToolDefinition } from '../llm/types.js';
 import type { EventRecord, JsonValue } from '../store/types.js';
+import type { ChatTurn } from './chat-extension.js';
 import type { ActionContext, ConnectorClients, WaitSpec } from './types.js';
 
 /**
@@ -19,19 +20,6 @@ const TOOL_NAME = /^[a-zA-Z0-9_-]{1,64}$/;
 
 /** What a result is cut to when the tool sets no cap of its own. */
 export const DEFAULT_RESULT_CHARS = 8000;
-
-/** The conversation and the trigger of the turn a tool call belongs to. */
-export interface ChatTurn {
-  /** `user`: a person's `chat.message` opened the turn. */
-  readonly kind: 'user';
-  readonly conversation: {
-    readonly id: number;
-    readonly connector: string;
-    readonly chat_id: string;
-  };
-  /** The event that opened the turn; for a user turn, the person's `chat.message`. */
-  readonly trigger: EventRecord;
-}
 
 /** What the wait a tool parked the run on came to, handed to the same call when the run resumes. */
 export interface ToolResume {
@@ -70,8 +58,9 @@ export type ToolOutput = string | JsonValue;
 
 /**
  * A failure the model should hear about and explain (a refusal, a bad argument, something
- * not found): it goes back as an error result and the turn goes on. Any other error a tool
- * throws fails the attempt, which the task's `retry` policy may repeat.
+ * not found): it goes back as a `refused` error result and the turn goes on. Any other error
+ * a tool throws fails the attempt when the task's `retry` policy has another one and the
+ * error is retryable; otherwise it goes back as an `error` result.
  */
 export class ChatToolError extends Error {
   constructor(message: string) {
@@ -128,16 +117,25 @@ export function capText(text: string, max: number): string {
   return `${text.slice(0, max)}\n[cut: ${String(text.length - max)} more characters]`;
 }
 
+/**
+ * How a call ended, stored with its result entry (`content.outcome`): `ok`; `refused` (a
+ * `ChatToolError`, or not run past `max_tool_calls`); `invalid` input; `unknown` tool (or
+ * one gone after a reload); `error` (anything else the tool threw, on its last chance).
+ */
+export const TOOL_OUTCOMES = ['ok', 'refused', 'invalid', 'unknown', 'error'] as const;
+export type ToolOutcomeKind = (typeof TOOL_OUTCOMES)[number];
+
 /** What one call came to, as the model gets it back. */
 export interface ToolCallOutcome {
   content: string;
   isError: boolean;
+  kind: ToolOutcomeKind;
 }
 
 /**
- * Runs one call: an unknown tool or an input its schema refuses comes back as an error
- * result without running anything; a `ChatToolError` as an error result; a result capped
- * to the tool's size. Any other error propagates.
+ * Runs one call: an unknown tool (`unknown`) or an input its schema refuses (`invalid`)
+ * comes back as an error result without running anything; a `ChatToolError` as `refused`;
+ * a result capped to the tool's size. Any other error propagates: the runner decides.
  */
 export async function runToolCall(
   tools: ReadonlyMap<string, ChatTool>,
@@ -146,28 +144,32 @@ export async function runToolCall(
 ): Promise<ToolCallOutcome> {
   const tool = tools.get(call.name);
   if (tool === undefined) {
-    return { content: `unknown tool "${call.name}"`, isError: true };
+    return {
+      content: `unknown tool "${call.name}": it is not available in this turn`,
+      isError: true,
+      kind: 'unknown',
+    };
   }
   const parsed = tool.input.safeParse(call.input);
   if (!parsed.success) {
     const issues = parsed.error.issues
       .map((i) => `${i.path.length === 0 ? '' : `${i.path.join('.')}: `}${i.message}`)
       .join('; ');
-    return capped(tool, `invalid input: ${issues}`, true);
+    return capped(tool, `invalid input: ${issues}`, 'invalid');
   }
   try {
     const out = await tool.execute(parsed.data, ctx);
-    return capped(tool, typeof out === 'string' ? out : JSON.stringify(out), false);
+    return capped(tool, typeof out === 'string' ? out : JSON.stringify(out), 'ok');
   } catch (err) {
     if (err instanceof ChatToolError) {
-      return capped(tool, errorMessage(err), true);
+      return capped(tool, errorMessage(err), 'refused');
     }
     throw err;
   }
 }
 
-function capped(tool: ChatTool, content: string, isError: boolean): ToolCallOutcome {
-  return { content: capText(content, tool.maxResultChars), isError };
+function capped(tool: ChatTool, content: string, kind: ToolOutcomeKind): ToolCallOutcome {
+  return { content: capText(content, tool.maxResultChars), isError: kind !== 'ok', kind };
 }
 
 /**

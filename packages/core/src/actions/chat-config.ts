@@ -15,13 +15,15 @@ const windowTokens = z.number().int().min(1000).max(1_000_000);
 
 /**
  * The fixed texts a `chat` turn sends without a model (docs/tasks/chat.md): when a budget
- * refuses the call, when the turn fails for good, when the model refuses. Static, so they
- * can be written in the operator's language. An action may override each one.
+ * refuses the call, when the turn fails for good, when the model refuses, and the mark put
+ * after a reply cut off at `max_tokens`. Static, so they can be written in the operator's
+ * language. An action may override each one.
  */
 export const ChatMessages = z.strictObject({
   budget: text.optional(),
   failure: text.optional(),
   refusal: text.optional(),
+  cut: text.optional(),
 });
 
 /** A `chat` action's money: per turn (one run) and per UTC day for the task. */
@@ -65,6 +67,7 @@ export const ChatDefaults = z
           'Sorry, something went wrong and I could not answer. Please try again later.',
         ),
         refusal: text.default('I cannot help with that.'),
+        cut: text.default('[The answer was cut off here: it was too long.]'),
       })
       .prefault({}),
   })

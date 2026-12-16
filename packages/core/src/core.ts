@@ -3,7 +3,7 @@ import { dirname } from 'node:path';
 
 import { runAgent } from './actions/agent.js';
 import type { AgentDefaultsConfig } from './actions/agent-config.js';
-import { runChat } from './actions/chat.js';
+import { runChat } from './actions/chat-registry.js';
 import { ChatDefaults, type ChatDefaultsConfig } from './actions/chat-config.js';
 import { runConnector } from './actions/connector.js';
 import { runDecide } from './actions/decide.js';
@@ -19,6 +19,7 @@ import { createBus, type EventBus } from './bus/bus.js';
 import { runTaskManually, type ManualChain, type ManualInput } from './bus/manual.js';
 import { listTasks, pauseTask, resumeTask, type TaskEntry, type TaskInfo } from './bus/pause.js';
 import { compileConfig, type CompiledConfig } from './bus/matcher.js';
+import { collectTemplateRefs } from './expr/template.js';
 import { systemClock, type Clock } from './clock.js';
 import type { ConnectorConfig } from './config/connector.js';
 import {
@@ -417,6 +418,7 @@ export function createCore(opts: CoreOptions): Core {
     config: () => compiled,
     runners: opts.runners ?? defaultRunners,
     secrets,
+    configuredSecrets: () => configuredSecretNames(compiled, manifests, llmOptions),
     ...(llm === undefined ? {} : { llm }),
     ...(connectors === undefined ? {} : { connectors }),
     ...(agents === undefined ? {} : { agents }),
@@ -953,4 +955,33 @@ function diskFree(dir: string): number | undefined {
   } catch {
     return undefined;
   }
+}
+
+/**
+ * Every secret name the configuration references: the tasks' templates, the manifests'
+ * `config` and `env`, the providers' `api_key` and `headers`. A `chat` run redacts their
+ * values from what it records (docs/internal/chat-action.md, "Secrets").
+ */
+function configuredSecretNames(
+  compiled: CompiledConfig,
+  manifests: readonly ConnectorConfig[],
+  llm: CoreLlmOptions | undefined,
+): string[] {
+  const names = new Set<string>();
+  for (const t of compiled.tasks) {
+    for (const n of t.secretNames) {
+      names.add(n);
+    }
+  }
+  for (const m of manifests) {
+    for (const n of collectTemplateRefs({ config: m.config, env: m.env }).secrets) {
+      names.add(n);
+    }
+  }
+  for (const p of Object.values(llm?.providers ?? {})) {
+    for (const n of collectTemplateRefs({ api_key: p.api_key, headers: p.headers }).secrets) {
+      names.add(n);
+    }
+  }
+  return [...names];
 }

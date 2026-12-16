@@ -2,6 +2,8 @@ import { setTimeout as sleep } from 'node:timers/promises';
 
 import { z } from 'zod';
 
+import { compileTask, type CompiledTask } from '../bus/matcher.js';
+import { parseDuration, timerDuration } from '../config/duration.js';
 import { errorMessage } from '../errors.js';
 import { EFFORTS, type Effort } from '../llm/config.js';
 import { BudgetExceededError } from '../llm/errors.js';
@@ -13,35 +15,42 @@ import type {
   SystemBlock,
   ToolCall,
   ToolChoice,
+  ToolDefinition,
 } from '../llm/types.js';
 import { redact, redactions } from '../secrets/redact.js';
 import type {
   ConversationEntry,
-  ConversationKey,
   ConversationRecord,
   ConversationsPort,
   NewConversationEntry,
 } from '../store/conversations.js';
-import type { JsonValue } from '../store/types.js';
+import type { EventRecord, JsonValue } from '../store/types.js';
 import { ChatBudget, ChatContext, ChatMessages, type ChatDefaultsConfig } from './chat-config.js';
+import {
+  resolveTurn,
+  type ChatExtension,
+  type ChatPerson,
+  type ChatTurn,
+  type EndTurn,
+} from './chat-extension.js';
 import {
   callConnector,
   runToolCall,
   toolDefinition,
   type ChatTool,
   type ChatToolContext,
-  type ChatTurn,
+  type ToolCallOutcome,
   type ToolResume,
 } from './chat-tools.js';
 import {
   MAX_WINDOW_ENTRIES,
+  serverTimeZone,
   systemBlocks,
   tailText,
   turnMessages,
   windowStart,
   type TurnFrame,
 } from './chat-window.js';
-import { timerDuration, parseDuration } from '../config/duration.js';
 import {
   isRetryable,
   NonRetryableError,
@@ -92,6 +101,7 @@ export const ChatAction = z
       ['messages.budget', a.messages?.budget],
       ['messages.failure', a.messages?.failure],
       ['messages.refusal', a.messages?.refusal],
+      ['messages.cut', a.messages?.cut],
     ];
     for (const [path, value] of statics) {
       if (value?.includes('${') === true) {
@@ -106,7 +116,10 @@ export const ChatAction = z
 
 export type ChatActionConfig = z.infer<typeof ChatAction>;
 
-/** The steps of a turn, in order; `onStep` is called after each (a test seam). */
+/**
+ * The steps of a turn; `onStep` is called after each (a test seam). Not every turn goes
+ * through every step: a fixed message, a tool call and a reply each have their own.
+ */
 export const CHAT_STEPS = [
   'acquired',
   'debounced',
@@ -118,15 +131,14 @@ export const CHAT_STEPS = [
   'tool_started',
   'tool_done',
   'tool_recorded',
+  'fixed_recorded',
+  'after_reply',
 ] as const;
 export type ChatStep = (typeof CHAT_STEPS)[number];
 
 export interface ChatRunnerOptions {
-  /**
-   * The tools a turn offers the model. Called on every pass of a turn; it must give the
-   * same set for one turn (`tools` stay identical through a tool loop).
-   */
-  tools?: ((turn: ChatTurn, action: ChatActionConfig) => readonly ChatTool[]) | undefined;
+  /** The extensions every turn runs with, in this order (`chat-registry.ts` for the default). */
+  extensions?: readonly ChatExtension[] | undefined;
   /** Called after each step of the turn: how tests stop the daemon at every step. */
   onStep?: ((step: ChatStep, ctx: ActionContext) => Promise<void> | void) | undefined;
 }
@@ -139,7 +151,7 @@ export const TYPING_EVERY_MS = 4000;
 const FIXED_SEND_MS = 15_000;
 const SEND_TIMEOUT_MS = 60_000;
 
-/** The settings of one turn, frozen at its first model call. */
+/** The settings of one turn, frozen when its frame is made. */
 interface TurnSettings {
   provider: string;
   model: string;
@@ -149,12 +161,15 @@ interface TurnSettings {
   maxUsd?: number | undefined;
   taskDailyUsd?: number | undefined;
   system: SystemBlock[];
-  messages: { budget: string; failure: string; refusal: string };
+  messages: { budget: string; failure: string; refusal: string; cut: string };
 }
+
+/** The frame: the window, the tail, the settings and the tool definitions of one turn. */
+type Frame = TurnFrame & { settings: TurnSettings; tools: ToolDefinition[] };
 
 /** What a run keeps in `runs.progress` between its attempts and waits. */
 interface Progress {
-  frame?: TurnFrame & { settings: TurnSettings };
+  frame?: Frame;
   /** The `ref`s whose `send` returned. */
   sent?: string[];
 }
@@ -162,16 +177,9 @@ interface Progress {
 /** The fixed messages, by why they were sent. */
 type Fixed = 'budget' | 'failure' | 'refusal';
 
-/** The `chat` runner without tools. */
-export const runChat: ActionRunner = createChatRunner();
-
-/** A `chat` runner with the tools and the step hook given. */
+/** A `chat` runner with the extensions and the step hook given. */
 export function createChatRunner(opts: ChatRunnerOptions = {}): ActionRunner {
   return async (action, ctx) => runTurn(ChatAction.parse(action), ctx, opts);
-}
-
-function idText(value: JsonValue | undefined): string | undefined {
-  return typeof value === 'string' || typeof value === 'number' ? String(value) : undefined;
 }
 
 function need<T>(value: T | undefined, what: string): T {
@@ -181,6 +189,8 @@ function need<T>(value: T | undefined, what: string): T {
   return value;
 }
 
+const NO_USAGE = { calls: 0, input: 0, output: 0, cache_read: 0, cache_write: 0, usd: 0 };
+
 async function runTurn(
   cfg: ChatActionConfig,
   ctx: ActionContext,
@@ -189,17 +199,21 @@ async function runTurn(
   const llm = need(ctx.llm, 'llm service');
   const connectors = need(ctx.connectors, 'connector supervisor');
   const conversations = need(ctx.conversations, 'conversation store');
-  const event = ctx.event;
-  const p = event.payload;
-  const chatId =
-    p !== null && typeof p === 'object' && !Array.isArray(p) ? idText(p.chat_id) : undefined;
-  if (event.type !== 'chat.message' || chatId === undefined) {
-    throw new NonRetryableError(
-      'a chat turn starts from a chat.message event with a chat_id; to replay one, publish it with oa emit chat.message',
-    );
+  const start = resolveTurn(ctx, cfg);
+  if (start.kind === 'invalid') {
+    throw new NonRetryableError(start.reason);
   }
-  const key: ConversationKey = { connector: cfg.connector, chat_id: chatId };
-  const got = conversations.acquire(key);
+  if (start.kind === 'none') {
+    ctx.log.info('chat.no_turn', { reason: start.reason });
+    return {
+      reply: null,
+      skipped: start.reason,
+      tool_calls: [],
+      conversation: null,
+      usage: NO_USAGE,
+    };
+  }
+  const got = conversations.acquire(start.key);
   if (got.status === 'read') {
     ctx.log.info('chat.absorbed', { conversation: got.conversation.id, by: got.by });
     return {
@@ -207,7 +221,7 @@ async function runTurn(
       absorbed_by: got.by,
       tool_calls: [],
       conversation: conversationView(got.conversation),
-      usage: usageOf([]),
+      usage: NO_USAGE,
     };
   }
   if (got.status === 'busy') {
@@ -233,7 +247,7 @@ function conversationView(c: ConversationRecord): JsonValue {
 
 /** What the model calls of a turn cost, summed over its response entries. */
 function usageOf(responses: readonly ConversationEntry[]): JsonValue {
-  const sum = { calls: 0, input: 0, output: 0, cache_read: 0, cache_write: 0, usd: 0 };
+  const sum = { ...NO_USAGE };
   for (const e of responses) {
     const u = (e.content as { usage?: Record<string, number> } | null)?.usage;
     if (u === undefined) {
@@ -277,6 +291,8 @@ interface ResponseContent {
   stop_reason?: string;
   /** The closing call after `max_tool_calls`: its calls, if any, are never run. */
   closing?: boolean;
+  /** The entry answers the turn: a final reply with text, or a fixed message (`store.md`). */
+  final?: boolean;
   fixed?: Fixed;
   /** A budget message's `BudgetExceededError.scope`. */
   scope?: BudgetExceededError['scope'];
@@ -294,11 +310,22 @@ function callsToRun(e: ConversationEntry): ToolCall[] {
   return c.stop_reason === 'tool_use' && c.closing !== true ? (c.tool_calls ?? []) : [];
 }
 
+function obj(value: JsonValue | undefined | null): Record<string, JsonValue> | undefined {
+  return value !== null && value !== undefined && typeof value === 'object' && !Array.isArray(value)
+    ? value
+    : undefined;
+}
+
+function idText(value: JsonValue | undefined): string | null {
+  return typeof value === 'string' || typeof value === 'number' ? String(value) : null;
+}
+
 /** One turn of a conversation the run holds. */
 class Turn {
   private readonly runId: string;
-  private readonly hide: [string, string][];
+  private readonly hide: (readonly [string, string])[];
   private readonly progress: Progress;
+  private readonly extensions: readonly ChatExtension[];
   private readonly tools: ReadonlyMap<string, ChatTool>;
   private readonly turn: ChatTurn;
   /** Set while the run parks through a tool: the hold stays, nothing else happens. */
@@ -317,19 +344,26 @@ class Turn {
     private readonly conv: ConversationRecord,
   ) {
     this.runId = ctx.run.id;
-    this.hide = redactions(ctx.secrets);
-    const saved = ctx.progress;
-    this.progress =
-      saved !== null && typeof saved === 'object' && !Array.isArray(saved)
-        ? structuredClone(saved)
-        : {};
+    // Every configured secret's value, and the action's own: longest first.
+    this.hide = [...(ctx.redactions ?? []), ...redactions(ctx.secrets)].sort(
+      (a, b) => b[0].length - a[0].length,
+    );
+    const saved = obj(ctx.progress);
+    this.progress = saved === undefined ? {} : structuredClone(saved);
+    this.extensions = opts.extensions ?? [];
     this.turn = {
       kind: 'user',
       conversation: { id: conv.id, connector: conv.connector, chat_id: conv.chat_id },
       trigger: ctx.event,
+      people: () => this.people(),
     };
-    const list = opts.tools?.(this.turn, cfg) ?? [];
-    this.tools = new Map(list.map((t) => [t.name, t]));
+    const tools = new Map<string, ChatTool>();
+    for (const ext of this.extensions) {
+      for (const tool of ext.tools?.(this.turn, cfg, ctx) ?? []) {
+        tools.set(tool.name, tool);
+      }
+    }
+    this.tools = tools;
   }
 
   private get lastAttempt(): boolean {
@@ -365,6 +399,33 @@ class Turn {
     return this.llm.chatDefaults;
   }
 
+  /**
+   * The people whose messages this turn answers: every person's message addressed to the
+   * assistant after the last answer another run gave.
+   */
+  private people(): ChatPerson[] {
+    const recent = this.conversations.entries(this.conv.id, { last: MAX_WINDOW_ENTRIES });
+    const answered = recent.findLastIndex(
+      (e) => e.role === 'assistant' && e.run_id !== this.runId && contentOf(e).final === true,
+    );
+    const byId = new Map<string, ChatPerson>();
+    for (const e of recent.slice(answered + 1)) {
+      if (e.role !== 'user' || e.kind !== 'message' || e.addressed === false) {
+        continue;
+      }
+      const from = obj(obj(e.content)?.from);
+      const id = idText(from?.id);
+      const person: ChatPerson = {
+        id,
+        name: typeof from?.name === 'string' ? from.name : null,
+        username: typeof from?.username === 'string' ? from.username : null,
+        entry: e,
+      };
+      byId.set(id ?? `entry:${String(e.id)}`, person);
+    }
+    return [...byId.values()];
+  }
+
   /** The settings a new turn starts with: the action's own, else `defaults.chat`. */
   private resolveSettings(): TurnSettings {
     const d = this.defaults;
@@ -381,13 +442,8 @@ class Turn {
     const authored =
       cfg.system ??
       (cfg.system_file === undefined ? undefined : this.llm.readSystemFile(cfg.system_file));
-    const system = systemBlocks(authored);
+    const extra = this.extensions.flatMap((e) => e.system?.(this.turn, cfg, this.ctx) ?? []);
     const summary = this.conversations.get(this.conv.id)?.summary;
-    if (summary !== null && summary !== undefined && summary !== '') {
-      system.push({
-        text: `What the conversation before the messages below was about:\n${summary}`,
-      });
-    }
     return {
       provider,
       model: cfg.model ?? d.model,
@@ -396,21 +452,18 @@ class Turn {
       maxToolCalls: cfg.max_tool_calls ?? d.max_tool_calls,
       maxUsd: caps.length === 0 ? undefined : Math.min(...caps),
       taskDailyUsd: cfg.budget?.daily_usd ?? d.budget.daily_usd,
-      system,
+      system: systemBlocks(authored, extra, summary),
       messages: {
         budget: cfg.messages?.budget ?? d.messages.budget,
         failure: cfg.messages?.failure ?? d.messages.failure,
         refusal: cfg.messages?.refusal ?? d.messages.refusal,
+        cut: cfg.messages?.cut ?? d.messages.cut,
       },
     };
   }
 
-  /** The turn's frozen frame, made and saved at its first model call. */
-  private frame(): TurnFrame & { settings: TurnSettings } {
-    const saved = this.progress.frame;
-    if (saved !== undefined) {
-      return saved;
-    }
+  /** Makes the turn's frame once and saves it: what every model call of the turn repeats. */
+  private async makeFrame(): Promise<Frame> {
     const settings = this.resolveSettings();
     const max = this.cfg.context?.max_tokens ?? this.defaults.context.max_tokens;
     const after = this.conversations.get(this.conv.id)?.summary_upto ?? 0;
@@ -420,11 +473,16 @@ class Turn {
     });
     const from = windowStart(newest, max);
     const window = newest.filter((e) => e.id >= from);
-    const frame = {
+    const extra: Record<string, JsonValue> = {};
+    for (const ext of this.extensions) {
+      Object.assign(extra, await ext.tail?.(this.turn, this.cfg, this.ctx));
+    }
+    const frame: Frame = {
       from,
       upto: newest.at(-1)?.id ?? from,
-      tail: tailText(new Date(), window),
+      tail: tailText(new Date(), serverTimeZone(), window, extra),
       settings,
+      tools: [...this.tools.values()].map(toolDefinition),
     };
     this.progress.frame = frame;
     this.save();
@@ -441,14 +499,23 @@ class Turn {
       );
   }
 
+  /**
+   * Appends with every configured secret's value replaced. A `raw` that holds one is dropped
+   * rather than altered: changed thinking blocks fail their signature check.
+   */
   private append(entry: NewConversationEntry): ConversationEntry {
+    let raw = entry.raw;
+    if (raw !== undefined && raw !== null) {
+      const clean = redactJson(raw, this.hide);
+      raw = JSON.stringify(clean) === JSON.stringify(raw) ? raw : undefined;
+    }
     const clean: NewConversationEntry = {
       ...entry,
       ...(entry.text === undefined || entry.text === null
         ? {}
         : { text: redact(entry.text, this.hide) }),
       ...(entry.content === undefined ? {} : { content: redactJson(entry.content, this.hide) }),
-      ...(entry.raw === undefined ? {} : { raw: redactJson(entry.raw, this.hide) }),
+      raw,
     };
     return this.conversations.append(this.conv.id, clean).entry;
   }
@@ -456,6 +523,13 @@ class Turn {
   private callKey(id: string): string {
     return `${this.runId}/${id}`;
   }
+
+  /** Whether a person's message is one the task's own trigger takes: else it is context only. */
+  private readonly addressed = (event: EventRecord): boolean => {
+    this.trigger ??= compileTask(this.ctx.task);
+    return this.trigger.explain(event).matched;
+  };
+  private trigger: CompiledTask | undefined;
 
   private async loop(): Promise<JsonValue> {
     for (;;) {
@@ -472,7 +546,7 @@ class Turn {
             return this.fixed('refusal', 'the model refused');
           }
           if ((last.text ?? '').trim() === '') {
-            // A cut-off or empty answer: the failure message stands in for it.
+            // An empty answer: the failure message stands in for it.
             throw new NonRetryableError(
               `the model ended its turn (${c.stop_reason ?? 'unknown'}) without a reply`,
             );
@@ -482,17 +556,30 @@ class Turn {
         await this.ensureSent(last);
         await this.runCalls(calls, own);
       }
-      await this.respond();
+      const ended = await this.respond();
+      if (ended !== undefined) {
+        return ended;
+      }
     }
   }
 
-  /** Catches up, calls the model once and records the response before anything acts on it. */
-  private async respond(): Promise<void> {
-    this.conversations.catchUp(this.conv.id);
+  /**
+   * Catches up, makes the frame on the first pass (after the extensions' `beforeTurn`),
+   * calls the model once and records the response before anything acts on it. Returns the
+   * run's result when an extension ended the turn.
+   */
+  private async respond(): Promise<JsonValue | undefined> {
+    this.conversations.catchUp(this.conv.id, { addressed: this.addressed });
     await this.step('caught_up');
-    const fresh = this.progress.frame === undefined;
-    const frame = this.frame();
-    if (fresh) {
+    let frame = this.progress.frame;
+    if (frame === undefined) {
+      for (const ext of this.extensions) {
+        const end: EndTurn | undefined = await ext.beforeTurn?.(this.turn, this.cfg, this.ctx);
+        if (end !== undefined) {
+          return this.endTurn(ext.name, end.end);
+        }
+      }
+      frame = await this.makeFrame();
       await this.step('framed');
     }
     const s = frame.settings;
@@ -501,8 +588,8 @@ class Turn {
     const responses = own.filter((e) => e.role === 'assistant' && e.kind === 'reply').length;
     // Each response before the last runs at least one call, so `max_tool_calls + 1` responses
     // is a whole turn; a model that repeats call ids would otherwise ask forever.
-    const closing =
-      this.tools.size > 0 && (executed >= s.maxToolCalls || responses > s.maxToolCalls);
+    const hasTools = frame.tools.length > 0;
+    const closing = hasTools && (executed >= s.maxToolCalls || responses > s.maxToolCalls);
     const last = own.filter((e) => e.role === 'assistant' && e.kind === 'reply').at(-1);
     if (closing && last !== undefined && callsToRun(last).length > 0) {
       this.append({
@@ -521,9 +608,9 @@ class Turn {
       provider: s.provider,
       model: s.model,
       system: s.system,
-      messages: turnMessages(entries, frame),
-      tools: [...this.tools.values()].map(toolDefinition),
-      ...(this.tools.size > 0 ? { toolChoice } : {}),
+      messages: turnMessages(entries, frame, (id) => this.conversations.quote(this.conv.id, id)),
+      tools: frame.tools,
+      ...(hasTools ? { toolChoice } : {}),
       maxTokens: s.maxTokens,
       effort: s.effort,
       maxUsd: s.maxUsd,
@@ -545,17 +632,23 @@ class Turn {
       throw err;
     }
     await this.step('responded');
-    const n = own.filter((e) => e.role === 'assistant' && e.kind === 'reply').length + 1;
+    const n = responses + 1;
+    const runs = res.stopReason === 'tool_use' && !closing && res.toolCalls.length > 0;
+    // A reply cut off at `max_tokens` is posted with a mark saying so.
+    const cut = res.stopReason === 'max_tokens' && res.text.trim() !== '';
+    const text = cut ? `${res.text}\n\n${s.messages.cut}` : res.text;
     this.append({
       role: 'assistant',
       kind: 'reply',
-      text: res.text,
+      text,
       raw: res.raw as unknown as JsonValue,
       ref: `chat:${this.runId}:${String(n)}`,
       content: {
         tool_calls: res.toolCalls as unknown as JsonValue,
         stop_reason: res.stopReason,
         ...(closing ? { closing: true } : {}),
+        ...(!runs && text.trim() !== '' ? { final: true } : {}),
+        ...(cut ? { cut: true } : {}),
         model: s.model,
         usage: {
           input: res.usage.input,
@@ -571,6 +664,7 @@ class Turn {
       res.usage.input + res.usage.cacheRead + res.usage.cacheWrite,
     );
     await this.step('recorded');
+    return undefined;
   }
 
   /** Sends a response's text once: the `ref` makes a repeat after a crash post nothing. */
@@ -611,7 +705,7 @@ class Turn {
 
   /** Runs the response's calls one after another: each stored before it runs, its result after. */
   private async runCalls(calls: readonly ToolCall[], own: ConversationEntry[]): Promise<void> {
-    const s = this.frame().settings;
+    const s = this.progress.frame?.settings ?? this.resolveSettings();
     const has = (id: string, kind: string): boolean =>
       own.some((e) => e.tool_call_id === this.callKey(id) && e.kind === kind);
     let executed = own.filter((e) => e.kind === 'tool_call').length;
@@ -624,6 +718,7 @@ class Turn {
         this.recordResult(call, {
           content: `not run: this turn's limit of ${String(s.maxToolCalls)} tool calls is reached`,
           isError: true,
+          kind: 'refused',
         });
         continue;
       }
@@ -637,40 +732,59 @@ class Turn {
         executed += 1;
         await this.step('tool_started');
       }
-      const outcome = await runToolCall(this.tools, call, this.toolContext(call, started));
+      const outcome = await this.execute(call, started);
       await this.step('tool_done');
       this.recordResult(call, outcome);
       await this.step('tool_recorded');
     }
   }
 
-  private recordResult(call: ToolCall, outcome: { content: string; isError: boolean }): void {
+  /**
+   * One call. A park and a stop propagate; an error the next attempt may fix fails this one;
+   * any other error goes back to the model as an `error` result, so the turn goes on.
+   */
+  private async execute(call: ToolCall, started: boolean): Promise<ToolCallOutcome> {
+    try {
+      return await runToolCall(this.tools, call, this.toolContext(call, started));
+    } catch (err) {
+      if (
+        this.parking ||
+        this.ctx.signal.aborted ||
+        (err as Error).name === 'RunSuspendedError' ||
+        (isRetryable(err) && !this.lastAttempt)
+      ) {
+        throw err;
+      }
+      this.ctx.log.warn('chat.tool_failed', {
+        tool: call.name,
+        error: redact(errorMessage(err), this.hide),
+      });
+      return { content: `error: ${errorMessage(err)}`, isError: true, kind: 'error' };
+    }
+  }
+
+  private recordResult(call: ToolCall, outcome: ToolCallOutcome): void {
     this.append({
       role: 'tool',
       kind: 'tool_result',
       tool_call_id: this.callKey(call.id),
       text: outcome.content,
-      content: { call_id: call.id, name: call.name, is_error: outcome.isError },
+      content: {
+        call_id: call.id,
+        name: call.name,
+        is_error: outcome.isError,
+        outcome: outcome.kind,
+      },
     });
-    this.ctx.log.info('chat.tool_call', { tool: call.name, error: outcome.isError });
+    this.ctx.log.info('chat.tool_call', { tool: call.name, outcome: outcome.kind });
   }
 
   private toolContext(call: ToolCall, started: boolean): ChatToolContext {
     const r = this.ctx.resume;
-    const data = r?.resume;
-    const mine =
-      r !== undefined &&
-      data !== null &&
-      typeof data === 'object' &&
-      !Array.isArray(data) &&
-      data.chat === 'tool' &&
-      data.call === call.id;
+    const data = obj(r?.resume);
+    const mine = r !== undefined && data?.chat === 'tool' && data.call === call.id;
     const resumed: ToolResume | undefined = mine
-      ? {
-          data: (data as Record<string, JsonValue>).data ?? null,
-          outcome: r.outcome,
-          event: r.event,
-        }
+      ? { data: data.data ?? null, outcome: r.outcome, event: r.event }
       : undefined;
     return {
       action: this.ctx,
@@ -688,10 +802,26 @@ class Turn {
     };
   }
 
-  /** The final response: sent, the conversation let go, the result for `emit`. */
+  /** Runs every extension's `afterReply`; a failure is logged and never fails the turn. */
+  private async afterReply(entry: ConversationEntry): Promise<void> {
+    for (const ext of this.extensions) {
+      try {
+        await ext.afterReply?.(this.turn, this.cfg, this.ctx, { text: entry.text ?? '', entry });
+      } catch (err) {
+        this.ctx.log.warn('chat.after_reply_failed', {
+          extension: ext.name,
+          error: redact(errorMessage(err), this.hide),
+        });
+      }
+    }
+    await this.step('after_reply');
+  }
+
+  /** The final response: sent, the extensions told, the conversation let go, the result for `emit`. */
   private async done(last: ConversationEntry): Promise<JsonValue> {
     this.stopTyping();
     await this.ensureSent(last);
+    await this.afterReply(last);
     this.conversations.release(this.conv.id);
     const result = this.result(last.text ?? '');
     const usage = (result as { usage: { calls: number; usd: number } }).usage;
@@ -704,6 +834,21 @@ class Turn {
     return result;
   }
 
+  /** An extension ended the turn before the frame: no model call, no reply. */
+  private endTurn(extension: string, reason: string): JsonValue {
+    this.stopTyping();
+    this.conversations.release(this.conv.id);
+    this.ctx.log.info('chat.turn_ended', { extension, reason });
+    return {
+      reply: null,
+      ended_by: extension,
+      reason,
+      tool_calls: [],
+      conversation: conversationView(this.conv),
+      usage: NO_USAGE,
+    };
+  }
+
   private result(reply: string): JsonValue {
     const own = this.own();
     const results = new Map(
@@ -714,12 +859,13 @@ class Turn {
       tool_calls: own
         .filter((e) => e.kind === 'tool_call')
         .map((e) => {
-          const c = e.content as { call_id?: string; name?: string } | null;
-          const res = results.get(e.tool_call_id);
+          const c = obj(e.content);
+          const res = obj(results.get(e.tool_call_id)?.content);
           return {
             id: c?.call_id ?? null,
             name: c?.name ?? null,
-            error: (res?.content as { is_error?: boolean } | null)?.is_error === true,
+            error: res?.is_error === true,
+            outcome: res?.outcome ?? null,
           };
         }),
       conversation: conversationView(this.conv),
@@ -744,11 +890,12 @@ class Turn {
       kind: 'notice',
       ref: `chat:${this.runId}:${kind}`,
       text: s.messages[kind],
-      content: { fixed: kind, error, ...(scope === undefined ? {} : { scope }) },
+      content: { fixed: kind, final: true, error, ...(scope === undefined ? {} : { scope }) },
     });
-    this.ctx.log.warn('chat.fixed_message', { reason: kind, error });
+    this.ctx.log.warn('chat.fixed_message', { reason: kind, error: redact(error, this.hide) });
     this.stopTyping();
     if (signal === this.ctx.signal) {
+      await this.step('fixed_recorded');
       return this.endFixed(entry, contentOf(entry));
     }
     await this.send(entry.text ?? '', entry.ref ?? '', signal);
@@ -765,6 +912,9 @@ class Turn {
       await this.ensureSent(entry);
     }
     this.covered = true;
+    if (c.fixed === 'refusal') {
+      await this.afterReply(entry);
+    }
     this.conversations.release(this.conv.id);
     if (c.fixed === 'refusal') {
       return this.result(entry.text ?? '');
@@ -776,14 +926,11 @@ class Turn {
 
   /**
    * Every way out that is not a reply. A park, a stop and a failure the executor retries
-   * keep the hold: the run is still active and resumes its turn. A failure that ends the
-   * run sends the failure message first (once) and lets the conversation go.
+   * keep the hold: the run is still active and resumes its turn. A cancel lets it go. A
+   * failure that ends the run sends the failure message first (once) and lets it go.
    */
   private async failed(err: unknown): Promise<never> {
-    if (this.parking) {
-      throw err;
-    }
-    if (this.covered) {
+    if (this.parking || this.covered) {
       throw err;
     }
     const signal = this.ctx.signal;
@@ -809,7 +956,9 @@ class Turn {
       await this.fixed('failure', redact(error, this.hide), signal);
     } catch (sendErr) {
       if (!this.covered) {
-        this.ctx.log.error('chat.fixed_failed', { error: errorMessage(sendErr) });
+        this.ctx.log.error('chat.fixed_failed', {
+          error: redact(errorMessage(sendErr), this.hide),
+        });
         this.conversations.release(this.conv.id);
       }
     }
