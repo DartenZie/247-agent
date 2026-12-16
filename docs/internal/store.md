@@ -56,7 +56,10 @@ what removes a class of races ([`decisions.md`](decisions.md)).
 **`events`**: `seq INTEGER PRIMARY KEY AUTOINCREMENT`, `id TEXT UNIQUE`, `type`,
 `source`, `ts`, `correlation_id`, `parent_id`, `dedup_key TEXT UNIQUE`, `depth INTEGER
 DEFAULT 0`, `payload TEXT` (JSON), `root_id` (the chain's root event, its own id for a
-root, `NULL` on rows from before migration 11; internal, not in `EventRecord`). Indexes
+root, `NULL` on rows from before migration 11; internal, not in `EventRecord`), `origin`
+(`chat:<task>` when the chain began in that `chat` task, inherited through `parent_id`;
+`NULL` otherwise and on rows from before migration 14, which no chat chain could have
+written; [`architecture.md`](architecture.md#chat-origin-and-the-veto)). Indexes
 `events_type_seq(type, seq)`, `events_correlation(correlation_id, seq)`,
 `events_root(root_id)` for the dispatcher's chain cap. Written by `bus/publish.ts` only
 (`INSERT … ON CONFLICT(dedup_key) DO NOTHING`). `seq` is the dispatch order and the

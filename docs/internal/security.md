@@ -232,6 +232,26 @@ child already runs as the daemon's uid and could kill or stall the daemon direct
 bwrap sandbox does not see `/run/systemd`. Sending from the main pid, which would allow
 `NotifyAccess=main`, needs a Unix datagram socket that Node does not offer.
 
+## Chat cannot reach a vetoed task
+
+A task with `chat: false` is never started by an event whose causal chain began in a
+`chat` task, and such an event never ends one of its runs' waits; the dispatcher
+enforces it in code for every event, whatever the model was told
+([`architecture.md`](architecture.md#chat-origin-and-the-veto)). The chain is tracked
+by the event `origin`, which only the core sets and which follows `parent_id` only. A
+chain that leaves the daemon and comes back has no chat origin and passes the veto:
+
+- a mail an allowed task sends and that is answered: the reply arrives through a
+  connector as a new root event;
+- a state key one task writes and another task reads;
+- `oa emit`, `oa run` or `POST /v1/events` called from a `shell` step, or any API
+  caller that does not name a chat-origin event as `parent_id`;
+- a webhook or a poller that observes an effect chat caused.
+
+Close those paths in the configuration: give a task that reacts to them `chat: false`
+too, or keep chat's allowlist away from the tasks that open them. A human using `oa
+run`, `oa emit` or the API is not affected by the veto.
+
 ## Invariants a change must keep
 
 - Nothing that runs as the daemon's uid executes untrusted content outside a sandbox.
@@ -246,3 +266,6 @@ bwrap sandbox does not see `/run/systemd`. Sending from the main pid, which woul
   grammar keeps that rule.
 - The API gains no secrets endpoint and no authentication substitute for the uid
   boundary.
+- Only the core sets an event's `origin`: no API body, connector message or manifest
+  field carries one, and every new way to publish a child event goes through
+  `publishEvent`, which inherits it.

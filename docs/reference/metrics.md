@@ -58,6 +58,7 @@ All names start with `oa_`. Histograms use the buckets 0.01, 0.05, 0.1, 0.5, 1, 
 | `oa_config_reloads_total` | counter | `result` (`ok`, `invalid`, `failed`) | reloads by outcome |
 | `oa_events_published_total` | counter | `type`, `result` (`inserted`, `duplicate`) | events published, and whether they were stored or dropped as duplicates |
 | `oa_events_dropped_total` | counter | `reason` (`depth`, `chain_runs`) | events that started no run: past `limits.max_event_depth`, or in a chain that reached `limits.max_runs_per_chain` |
+| `oa_events_vetoed_total` | counter | `task`, `kind` (`run`, `wait`) | events whose chain began in chat that a task with `chat: false` refused: no run started, or a wait not ended |
 | `oa_dispatch_failures_total` | counter | none | dispatcher passes that failed, for example on a database error; events wait until a pass succeeds |
 | `oa_runs_queued_total` | counter | `task` | runs created |
 | `oa_run_attempts_total` | counter | `task` | attempts started, retries included |
@@ -107,7 +108,7 @@ All names start with `oa_`. Histograms use the buckets 0.01, 0.05, 0.1, 0.5, 1, 
 Labels are bounded by the configuration, never by ids. The `type` label of
 `oa_events_published_total` is the exact type only when the daemon or a task names it:
 the daemon's own types (`cron.tick`, `cron.missed`, `manual.run`, `budget.exceeded`, `llm.batch.ended`,
-`retention.workspace_kept`, every `task.<name>.succeeded`, `.failed` and `.cancelled`), every exact type in a trigger's `type` or
+`retention.workspace_kept`, `loop.detected`, `chat.refused`, every `task.<name>.succeeded`, `.failed` and `.cancelled`), every exact type in a trigger's `type` or
 `type_any`, in a `wait`'s `for.type` and in an `emit` rule. Anything else, including
 types matched only through a wildcard, is counted as `other`. The set is rebuilt on every
 reload. `oa_connector_up`, `oa_cron_next_run_timestamp_seconds` and

@@ -39,6 +39,7 @@ tasks:
 | `budget.max_usd` | The most a run may spend on models, summed over all its attempts. | none |
 | `emit` | Rules turning the result into events. See [Routing](../tasks/routing.md). Templates here may not use `secrets`. | none |
 | `state_updates` | `<namespace>.<key>: value`, each part `[a-z0-9_-]+`. Values are templates over the result. Written after a successful run, in the same transaction as the emitted events. Templates here may not use `secrets`. | none |
+| `chat` | `false`: an event whose causal chain began in a `chat` task never starts a run of this task, a `manual.run` included, and never ends one of its waits. See [What chat can start](../concepts/security.md#what-chat-can-start). | `true` |
 
 A task without `retry` uses `defaults.retry` from `agent.yaml`. A task with `retry`
 replaces `defaults.retry` as a whole: each field the task leaves out takes the built-in

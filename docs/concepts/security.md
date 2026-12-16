@@ -83,6 +83,28 @@ A `shell` action that builds or tests what an agent produced is running untruste
 code. Give it `sandbox: bwrap`, or set `defaults.sandbox: bwrap` in `agent.yaml` and
 opt out only for the publishing step, which needs the network and its secret.
 
+## What chat can start
+
+A task with `chat: false` is never started by anything a chat conversation set off,
+however many steps later, and a run of it never resumes on such an event. The daemon
+tracks this with the event's `origin` and enforces it in code, whatever the model was
+told; you, `oa run`, `oa emit` and the API are not affected. Put it on every task whose
+effect you would not want to follow from a misread sentence:
+
+```yaml
+tasks:
+  - name: deploy_site
+    trigger: { kind: event, type: site.deploy_requested }
+    chat: false
+    action: { kind: shell, cmd: ["./deploy.sh"] }
+```
+
+The origin travels only from an event to the events it causes inside the daemon. A
+chain that leaves the daemon and comes back loses it: a mail a task sends that someone
+answers, a state key one task writes and another reads, or `oa emit` called from a
+`shell` step. Give the tasks at the end of such paths `chat: false` too. When the veto
+stops a task, the daemon publishes `chat.refused` ([Events](../reference/events.md#when-chat-cannot-start-a-task)).
+
 ## A connector with more privileges
 
 A connector that must bind a port below 1024, read another user's files or hold a
@@ -102,6 +124,8 @@ secrets. See [A connector in its own unit](../connectors/own-unit.md).
 - Publishing is its own task, triggered by success, and the only holder of the deploy
   secret.
 - A task listens on `task.*.failed` and `budget.exceeded` and tells you.
+- Every task that deploys, pays, deletes or writes outside the daemon has `chat: false`
+  unless you mean chat to reach it.
 
 Next: [Tasks](../tasks/index.md) to start writing, or
 [Production](../operations/production.md) for the systemd setup.

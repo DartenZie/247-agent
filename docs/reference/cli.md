@@ -288,8 +288,10 @@ Exit 0; exit 1 for an unknown task.
 `tail` prints the newest events in order, one per line:
 
 ```
-<time>  <event id>  <type>  source=<source>  correlation=<correlation id>  parent=<parent id>
+<time>  <event id>  <type>  source=<source>  correlation=<correlation id>  parent=<parent id>  origin=<origin>
 ```
+
+`parent=` and `origin=` appear only when the event has them.
 
 `no events` when nothing matches. `show` prints that line, then `payload: <JSON>`, then
 what the event did to each task of the active configuration:
@@ -304,7 +306,7 @@ tasks:
 ```
 
 A task has `started` and its run, `pending`, `skipped` with the reason (`depth`,
-`paused`, `overlap`, `chain_runs`, or `no run, reason unknown`), or `no match` with the
+`chat veto`, `paused`, `overlap`, `chain_runs`, or `no run, reason unknown`), or `no match` with the
 reason (`own source`, `type`, `filter is false`, `filter error`). A run of a task that
 is no longer configured is listed with `(task no longer configured)`. The reasons are
 the `TaskMatch` reasons of the [API](api.md#taskmatch). `--json` prints

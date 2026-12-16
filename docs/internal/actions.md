@@ -29,7 +29,7 @@ component; a runner that needs one throws `NonRetryableError`.
 
 `contextEvent()` (`executor/executor.ts`) decides what `event` is: for a `manual.run`
 trigger with `payload.event`, the inner event's `type` and `payload` under the
-`manual.run` event's own `id`, `correlation_id`, `parent_id`, `depth` and `ts`;
+`manual.run` event's own `id`, `correlation_id`, `parent_id`, `depth`, `origin` and `ts`;
 otherwise the trigger itself. So `oa run --event` replays a payload without changing
 the chain it belongs to.
 
@@ -233,7 +233,9 @@ transaction: the run's status, the `state_updates`, `task.<name>.succeeded` (pay
   `depth + 1`; a `dedup_key` collision is dropped and logged at debug. A rule without
   `each` inherits the trigger's `correlation_id`; each item of an `each` rule gets a new
   one (`renderEmits`). The item, not the poll that fetched it, is the happening, and a
-  gate keyed on the correlation id must not resume on another item's answer.
+  gate keyed on the correlation id must not resume on another item's answer. Emitted
+  and lifecycle events inherit the trigger's `origin`, except a `chat` run's
+  (`runOrigins`, [`architecture.md`](architecture.md#chat-origin-and-the-veto)).
 - `task.<name>.failed` is published once, after the last attempt, with payload
   `{run_id, task, error, attempt}`.
 - `bus/matcher.ts` never matches a task to an event whose `source` is its own
