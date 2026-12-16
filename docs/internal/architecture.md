@@ -30,7 +30,7 @@ Connector ──emits──▶ Event ──matches──▶ Trigger ──starts
 
 An **event** is the only thing that flows. The record (`store/types.ts`, `EventRecord`)
 is `seq` (the dispatch order, an autoincrement), `id`, `type`, `source`, `ts`,
-`correlation_id`, `parent_id`, `dedup_key`, `depth` and `payload`. Ids are ULID-style
+`correlation_id`, `parent_id`, `dedup_key`, `depth`, `origin` and `payload`. Ids are ULID-style
 (`ids.ts`): a prefix, 10 time characters and 16 random ones, `evt_…`, `run_…`, `cor_…`;
 only `seq` orders events reliably.
 
@@ -41,9 +41,11 @@ only `seq` orders events reliably.
   NOTHING` turn a repeat into `{status: 'duplicate'}`.
 - `source` is `scheduler` (cron ticks), `manual` (`oa run`), `api` (the default of
   `POST /v1/events`), `core` (`budget.exceeded`, `llm.batch.ended`,
-  `retention.workspace_kept`), a connector's or a poller's manifest name, or
+  `retention.workspace_kept`, `loop.detected`, `chat.refused`), a connector's or a poller's manifest name, or
   `task:<name>` for everything a task's runs publish.
 - `depth` is the hop count through `parent_id`; roots are 0.
+- `origin` is `chat:<task>` when the chain began in that `chat` task, else `null`; see
+  [Chat origin and the veto](#chat-origin-and-the-veto).
 
 A **task** matches events through its trigger (`bus/matcher.ts`): a cron task matches
 `cron.tick` with its name in the payload, an event task matches `type`/`type_any`
@@ -64,7 +66,7 @@ reads its settings through a `configure()` seam so a reload applies them live
 | Config loader | `config/` | Reads `agent.yaml`, the tasks files and the manifests, validates and cross-checks them, applies them all or nothing on SIGHUP or `POST /v1/reload` | An invalid file or a failed connector change on reload changes nothing, and no run starts while one applies; `db`, `socket`, `secrets` are fixed for the process |
 | Scheduler | `scheduler/cron.ts`, `scheduler/schedule.ts` | One schedule timer per cron task and poller; croner computes the run times, and near a clock change `Schedule` scans the instants itself, so patterns whose hour field is `*` also run in the second pass of the repeated hour and others run once; each tick publishes `cron.tick` with `dedup_key: cron:<task>:<boundary>` | Each tick and each arming moves the cursor `cron:<task>` to that instant; at startup the boundaries between it and now publish one `cron.missed` and, with `missed: run_once`, one catch-up `cron.tick` for the last of them; a start drops the cursors of tasks no longer configured; a duplicate boundary is dropped by the key |
 | Event store and bus | `store/events.ts`, `bus/publish.ts`, `bus/bus.ts` | Append-only `events`; publish validates the type (no wildcards) and the parent, assigns ids and depth, inserts in `BEGIN IMMEDIATE`, wakes the dispatcher | An event is committed before anything acts on it (durable across a process crash, not a power loss) |
-| Dispatcher | `bus/dispatcher.ts` | Reads events past the `dispatch` cursor, ends waits, drops too-deep events and events of a chain past its run cap (publishing `loop.detected`), matches tasks, skips paused ones, inserts `queued` runs, advances the cursor, all in one transaction per batch | `UNIQUE(task, event_id)` makes a replay after a crash a no-op |
+| Dispatcher | `bus/dispatcher.ts` | Reads events past the `dispatch` cursor, ends waits, drops too-deep events and events of a chain past its run cap (publishing `loop.detected`), matches tasks, skips vetoed and paused ones (publishing `chat.refused` for a veto), inserts `queued` runs, advances the cursor, all in one transaction per batch | `UNIQUE(task, event_id)` makes a replay after a crash a no-op |
 | Matcher | `bus/matcher.ts` | Trigger matching and the labelled event-type set for metrics | A throwing filter is a non-match (`trigger.filter_error`) |
 | Executor | `executor/executor.ts` | Worker pool: global `workers` and per-task `concurrency`, per-attempt timeout, retries with backoff, secret resolution, the runner call, `emit` and `state_updates` in one transaction with the terminal status, wait suspend and resume, cancel, recovery at start, a sweep for `queued` runs it never received | A run's terminal status, its state updates and its emitted events commit together; a render failure after success fails the run and emits nothing; a store failure while they commit rolls them all back (`run.bookkeeping_failed`) and leaves the run `running` for recovery at the next start |
 | Action runners | `actions/*.ts` | One file per kind; `core.ts` `defaultRunners` maps `kind` to runner | A runner reaches the world only through `ActionContext` ([`actions.md`](actions.md)) |
@@ -85,9 +87,11 @@ events after the `dispatch` cursor:
 1. Read the next batch of events.
 2. For each event: time out every pending wait (with a valid type and filter) whose `expires_at` is at or before the
    event's `ts` (`endWait('timeout')`); end every other pending wait whose type
-   pattern matches and whose filter is truthy (`endWait('matched', event)`); if `depth > limits.max_event_depth`
+   pattern matches and whose filter is truthy (`endWait('matched', event)`), unless the
+   veto keeps it armed (`refuse`); if `depth > limits.max_event_depth`
    (default 32) drop it (`drop('depth')`) and start no run; else
-   match tasks; for a `cron.tick` with `overlap: skip`, skip while the task has a run
+   match tasks; skip a task with `chat: false` when the event has an origin
+   (`refuse`); for a `cron.tick` with `overlap: skip`, skip while the task has a run
    in `queued`, `running` or `waiting` (`cron.skipped_overlap`); skip a task listed in
    `task_pauses` (`task.skipped_paused`), read once per batch; insert a `queued` run
    with `INSERT OR IGNORE` on `UNIQUE(task, event_id)`, unless the event's chain has
@@ -128,7 +132,7 @@ An event that ends no wait and matches no task trigger is logged at info
 `GET /v1/events/{id}/tasks` and the `tasks` of `POST /v1/events`. It is pure: per task
 it returns the run the event started, else `CompiledTask.explain` (the same verdict
 `matches` uses: own source, type, filter, filter error), else the skip reason in the
-order above (depth, pause, overlap, chain cap). The skip reasons are not stored; they are
+order above (depth, chat veto, pause, overlap, chain cap). The skip reasons are not stored; they are
 worked out from the pause, the limits and the chain as they are now, so a pause lifted
 since dispatch reads `overlap`, `chain_runs` or `unknown`. Before dispatch it also lists
 the pending waits the event matches.
@@ -162,6 +166,61 @@ the publish for the later drops of a storm (a rolled-back batch adds none, so it
 publishes again), so `oa_events_published_total` gets one attempt per chain; after
 a restart the dedup key still holds. It is a root with a new correlation, so a notifier on it is never
 inside the chain it reports.
+
+## Chat origin and the veto
+
+`origin` (`bus/origin.ts`) records that a causal chain began in a `chat` task, so a task
+can refuse everything chat caused however many hops later. The value is `chat:<task>`,
+so a trigger filter `origin == 'chat:assistant'` selects the chains one chat task
+started; the veto treats any non-null origin as chat.
+
+- Only the core sets it. `publishEvent` takes `origin` from the input when given (a
+  string sets it, `null` clears it) and otherwise inherits the parent's, beside
+  `root_id`. `POST /v1/events` and the connector SDK have no such field (the strict
+  `EmitBody` answers 400), and `POST /v1/runs` publishes a root. A caller that names a
+  chat-origin event as `parent_id` continues that chain and inherits its origin.
+- A run that a chat-origin event resumed. `endWait` records the origin of the first
+  event with one that ended a wait of the run in `runs.wait_origin`, in the same
+  transaction; the column outlives later waits, retries, restarts and cancellation and
+  goes with the run. When the run's trigger has no origin, everything it publishes
+  afterwards carries that one (`runOrigins(task, waitOrigin)`, used by `Executor.finish`
+  and `finishCancelled`): chat that answered the run's question caused what it does
+  next. A trigger's own origin wins.
+- A `chat` run's events: what its `emit` rules publish carries `chat:<task>`. Its
+  lifecycle events inherit the trigger's origin and never take the task's own or a
+  resuming event's, since a turn routinely waits on `task.*` events of chains it
+  started: a turn a person's message opened reports with no origin, an event turn with
+  its event's.
+- `runTaskManually(…, chain)` is the core's way to start a task on chat's behalf: the
+  `manual.run` is a child of `chain.parent_id` with `chain.origin`. A known
+  `chain.dedup_key` returns the first call's run before any other check, so a retry after
+  a pause or a reload gets it. When the dispatcher starts no run, the reason it explains
+  becomes the error: `TaskVetoedError` (`chat.refused` was published), `TaskPausedError`,
+  or `ChainLimitError` for a parent's chain past `limits.max_event_depth` or
+  `limits.max_runs_per_chain`. `POST /v1/runs` never passes a chain.
+- The veto. A task with `chat: false` starts no run from an event with an origin, a
+  `manual.run` naming it included, and such an event does not end a wait of one of its
+  runs, neither in the batch nor in `matchWaitAgainstBacklog`. Whether a run belongs to
+  a vetoed task is `runVetoesChat(store, config, run)`: its task sets the veto in the
+  current configuration or in the definition the run is pinned to (`runs.config`). A
+  reload that adds the veto holds for runs in flight, one that removes it does not free
+  a run pinned with it. A run already queued when a reload adds the veto still runs: the
+  veto decides what an event starts or resumes when it is dispatched. A run that a chat
+  chain started before the veto was added is not resumed by its own chain's events
+  either, its `llm.batch.ended` included: it ends at its wait's timeout or with `oa runs
+  cancel`.
+- `refuse(event, task, run)` publishes one `chat.refused` per event and task
+  (`dedup_key: chat.refused:<event>:<task>`) as a child of the refused event, so it
+  carries the chain's origin and correlation, inside the batch or suspend transaction.
+  When one event refuses a task more than once (its trigger and waits of several runs),
+  the payload's `run_id` names the first. Every skip is logged (`task.skipped_chat_veto`,
+  `wait.skipped_chat_veto`) and counted (`oa_events_vetoed_total{task,kind}`) once: a
+  batch's skips after it commits, so a rolled-back batch's replay reports them once, and
+  a bounded set of reported `event:task:run` keys skips a committed replay and a second
+  backlog check. A `chat.refused` is never answered with another, so a vetoed task that
+  listens for it is skipped without a new event and cannot loop; the refusals of a chain
+  are bounded by its events times its vetoed tasks.
+- The limit: origin follows `parent_id` only ([`security.md`](security.md)).
 
 ## Waits
 

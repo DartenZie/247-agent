@@ -43,6 +43,7 @@ function run(id: string, status: RunStatus, finishedAt: Date | undefined): void 
     parent_id: null,
     dedup_key: null,
     depth: 0,
+    origin: null,
     payload: null,
   });
   store.runs.insertQueued({

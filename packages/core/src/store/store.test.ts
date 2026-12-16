@@ -61,6 +61,7 @@ function event(over: Partial<Omit<EventRecord, 'seq'>> = {}): Omit<EventRecord, 
     parent_id: null,
     dedup_key: null,
     depth: 0,
+    origin: null,
     payload: { n },
     ...over,
   };
@@ -69,24 +70,24 @@ function event(over: Partial<Omit<EventRecord, 'seq'>> = {}): Omit<EventRecord, 
 describe('openStore', () => {
   it('migrates an empty file, sets WAL and is idempotent on re-open', () => {
     expect(store.db.pragma('journal_mode', { simple: true })).toBe('wal');
-    expect(store.db.pragma('user_version', { simple: true })).toBe(14);
+    expect(store.db.pragma('user_version', { simple: true })).toBe(15);
     expect(store.cursors.get('dispatch')).toBe(0);
     const path = join(dir, 'state.db');
     store.close();
     store = openStore(path);
-    expect(store.db.pragma('user_version', { simple: true })).toBe(14);
+    expect(store.db.pragma('user_version', { simple: true })).toBe(15);
   });
 
   it('refuses a database whose schema is newer than this build', () => {
     const path = join(dir, 'state.db');
-    store.db.pragma('user_version = 15');
+    store.db.pragma('user_version = 16');
     store.close();
     expect(() => (store = openStore(path))).toThrow(
-      /schema version 15 is newer than this build's 14/,
+      /schema version 16 is newer than this build's 15/,
     );
     store = openStore(join(dir, 'other.db'));
     const db = new Database(path);
-    expect(db.pragma('user_version', { simple: true })).toBe(15);
+    expect(db.pragma('user_version', { simple: true })).toBe(16);
     db.close();
   });
 
@@ -438,6 +439,7 @@ describe('WaitStore', () => {
       parent_id: null,
       dedup_key: null,
       depth: 0,
+      origin: null,
       payload: null,
     });
     store.runs.insertQueued({

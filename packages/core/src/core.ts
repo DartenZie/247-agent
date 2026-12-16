@@ -14,7 +14,7 @@ import { runShell } from './actions/shell.js';
 import type { ActionRunners, AgentClients, ConnectorClients } from './actions/types.js';
 import { runWait } from './actions/wait.js';
 import { createBus, type EventBus } from './bus/bus.js';
-import { runTaskManually, type ManualInput } from './bus/manual.js';
+import { runTaskManually, type ManualChain, type ManualInput } from './bus/manual.js';
 import { listTasks, pauseTask, resumeTask, type TaskEntry, type TaskInfo } from './bus/pause.js';
 import { compileConfig, type CompiledConfig } from './bus/matcher.js';
 import { systemClock, type Clock } from './clock.js';
@@ -204,8 +204,15 @@ export interface Core {
    * started with.
    */
   reload(next?: CoreReloadOptions): Promise<ReloadResult>;
-  /** `oa run <task>`: queue a run for any task, with an optional input event. */
-  runTask(name: string, input?: ManualInput): { event_id: string; run: RunRecord };
+  /**
+   * `oa run <task>`: queue a run for any task, with an optional input event. `chain` is for
+   * the core's own callers (a `chat` tool), never the API (`runTaskManually`).
+   */
+  runTask(
+    name: string,
+    input?: ManualInput,
+    chain?: ManualChain,
+  ): { event_id: string; run: RunRecord };
   /**
    * `oa runs cancel <id>`: ends a queued, running or waiting run as `cancelled`
    * (`Executor.cancel`). `undefined` for an unknown run.
@@ -814,7 +821,7 @@ export function createCore(opts: CoreOptions): Core {
       reloading = run.catch(() => undefined);
       return run;
     },
-    runTask: (name, input) => runTaskManually(bus, store, compiled, name, input),
+    runTask: (name, input, chain) => runTaskManually(bus, store, compiled, name, input, chain),
     cancelRun: (id) => executor.cancel(id),
     listTasks: () => listTasks(taskInfo, compiled),
     pauseTask: (name) => pauseTask(taskInfo, compiled, clock, log, name),

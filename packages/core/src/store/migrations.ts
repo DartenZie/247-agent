@@ -194,6 +194,14 @@ export const MIGRATIONS: readonly string[] = [
   );
   `,
   `
+  -- \`chat:<task>\` when the event's causal chain began in that \`chat\` task, inherited
+  -- through parent_id; NULL otherwise, and on every row older than this migration.
+  ALTER TABLE events ADD COLUMN origin TEXT;
+  -- The origin of the first event with one that ended a wait of the run: what the run
+  -- publishes afterwards carries it when its trigger has none. Kept until the run is deleted.
+  ALTER TABLE runs ADD COLUMN wait_origin TEXT;
+  `,
+  `
   -- Conversations of the \`chat\` action (#314): one per connector and chat. \`cursor\` is the
   -- seq of the last chat event read; \`held_by\` the run whose turn holds it. No foreign key
   -- to runs: retention deletes runs, and a hold left by a run that is gone can be taken over.

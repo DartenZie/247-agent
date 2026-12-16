@@ -1,7 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import { createBus, type EventBus } from './bus.js';
-import { InvalidParamsError, runTaskManually, UnknownTaskError } from './manual.js';
+import {
+  ChainLimitError,
+  InvalidParamsError,
+  runTaskManually,
+  TaskVetoedError,
+  UnknownTaskError,
+} from './manual.js';
+import { CHAT_REFUSED } from './matcher.js';
 import { config, shell, testEnv, type TestEnv } from './testing.js';
 
 let env: TestEnv;
@@ -10,6 +17,7 @@ const tasks = config([
   { name: 'poll', trigger: { kind: 'cron', schedule: '* * * * *' }, action: shell },
   { name: 'e', trigger: { kind: 'event', type: 'x.y', filter: 'payload.never' }, action: shell },
   { name: 'm', trigger: { kind: 'manual' }, action: shell },
+  { name: 'guarded', trigger: { kind: 'manual' }, action: shell, chat: false },
   {
     name: 'greet',
     trigger: {
@@ -145,5 +153,105 @@ describe('runTaskManually', () => {
   it('rejects unknown tasks without publishing anything', () => {
     expect(() => runTaskManually(bus, env.store, tasks, 'nope')).toThrow(UnknownTaskError);
     expect(env.store.events.listAfter(0, 10)).toEqual([]);
+  });
+
+  describe('on behalf of the core (a chat tool)', () => {
+    const origin = 'chat:assistant';
+
+    it('publishes the manual.run as a child with an origin and a dedup key', () => {
+      const parent = bus.publish({ type: 'chat.message', source: 'chat' });
+      if (parent.status !== 'inserted') {
+        throw new Error('dup');
+      }
+      const chain = { parent_id: parent.event.id, origin, dedup_key: 'chat:run_1:call_1' };
+      const first = runTaskManually(bus, env.store, tasks, 'm', undefined, chain);
+      expect(env.store.events.getById(first.event_id)).toMatchObject({
+        type: 'manual.run',
+        parent_id: parent.event.id,
+        correlation_id: parent.event.correlation_id,
+        origin,
+        dedup_key: 'chat:run_1:call_1',
+      });
+      // A retried tool call: the same run, no second event.
+      const again = runTaskManually(bus, env.store, tasks, 'm', undefined, chain);
+      expect(again).toEqual(first);
+      expect(env.store.events.listAfter(0, 10)).toHaveLength(2);
+    });
+
+    it('refuses a vetoed task with TaskVetoedError and leaves a chat.refused', () => {
+      expect(() =>
+        runTaskManually(bus, env.store, tasks, 'guarded', undefined, { origin }),
+      ).toThrow(TaskVetoedError);
+      expect(env.store.runs.list({ task: 'guarded' })).toEqual([]);
+      expect(env.store.events.list({ type: CHAT_REFUSED })).toMatchObject([
+        { payload: { task: 'guarded', event_type: 'manual.run' } },
+      ]);
+      // A human's `oa run` is unaffected.
+      expect(runTaskManually(bus, env.store, tasks, 'guarded').run.task).toBe('guarded');
+    });
+
+    it('refuses a vetoed task when the origin comes from the parent', () => {
+      const parent = bus.publish({ type: 'x.asked', source: 'task:assistant', origin });
+      if (parent.status !== 'inserted') {
+        throw new Error('dup');
+      }
+      expect(() =>
+        runTaskManually(bus, env.store, tasks, 'guarded', undefined, {
+          parent_id: parent.event.id,
+          dedup_key: 'k1',
+        }),
+      ).toThrow(TaskVetoedError);
+      // And again on a retry with the same key.
+      expect(() =>
+        runTaskManually(bus, env.store, tasks, 'guarded', undefined, {
+          parent_id: parent.event.id,
+          dedup_key: 'k1',
+        }),
+      ).toThrow(TaskVetoedError);
+    });
+
+    it('returns the first call’s run on a retry after a pause or a reload', () => {
+      const chain = { origin, dedup_key: 'chat:run_1:call_2' };
+      const first = runTaskManually(bus, env.store, tasks, 'm', undefined, chain);
+      env.store.pauses.pause('m', env.clock.now().toISOString());
+      expect(runTaskManually(bus, env.store, tasks, 'm', undefined, chain)).toEqual(first);
+      const reloaded = config([{ name: 'other', trigger: { kind: 'manual' }, action: shell }]);
+      bus.dispatcher.setConfig(reloaded);
+      expect(runTaskManually(bus, env.store, reloaded, 'm', undefined, chain)).toEqual(first);
+      // A new key still gets the checks.
+      expect(() =>
+        runTaskManually(bus, env.store, reloaded, 'm', undefined, { origin, dedup_key: 'new' }),
+      ).toThrow(UnknownTaskError);
+    });
+
+    it('throws ChainLimitError when the parent’s chain is too deep, vetoed task or not', () => {
+      bus.dispatcher.configure({ maxDepth: 1 });
+      const root = bus.publish({ type: 'chat.message', source: 'chat' });
+      if (root.status !== 'inserted') {
+        throw new Error('dup');
+      }
+      const deep = bus.publish({
+        type: 'x.asked',
+        source: 'task:a',
+        parent_id: root.event.id,
+        origin,
+      });
+      if (deep.status !== 'inserted') {
+        throw new Error('dup');
+      }
+      for (const task of ['m', 'guarded']) {
+        const err = (() => {
+          try {
+            runTaskManually(bus, env.store, tasks, task, undefined, { parent_id: deep.event.id });
+          } catch (e) {
+            return e;
+          }
+          return undefined;
+        })();
+        expect(err, task).toBeInstanceOf(ChainLimitError);
+        expect(err).toMatchObject({ task, reason: 'depth' });
+      }
+      expect(env.store.events.list({ type: CHAT_REFUSED })).toEqual([]);
+    });
   });
 });

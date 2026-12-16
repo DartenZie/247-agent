@@ -192,6 +192,11 @@ export const Task = z
     emit: z.array(EmitRule).optional(),
     /** `<namespace>.<key>: <value or template>`, applied after a successful run. */
     state_updates: z.record(z.string(), z.unknown()).optional(),
+    /**
+     * `false`: no event whose chain began in chat starts a run of the task or ends one of
+     * its waits, however many hops away (`bus/origin.ts`). `true` is the default.
+     */
+    chat: z.boolean().optional(),
   })
   .superRefine((task, ctx) => {
     if (task.on_failure !== undefined) {

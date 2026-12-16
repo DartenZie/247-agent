@@ -90,6 +90,11 @@ Put every cheap relevance check here: the sender, a label, a branch name. A filt
 costs nothing and runs before any model. A filter that throws counts as no match and is
 logged by the daemon.
 
+The event's `origin` says whether its chain began in a `chat` task:
+`origin == 'chat:assistant'` matches only what the `assistant` chat task set off, and
+`` origin == `null` `` only what no chat task set off. To keep a task away from chat altogether, use
+`chat: false` instead ([What chat can start](../concepts/security.md#what-chat-can-start)).
+
 > [!TIP]
 > Filters are bare JMESPath, not `${…}` templates. Compare numbers and booleans with
 > backtick literals: `` payload.approved == `true` ``, `` payload.uid > `10` ``.

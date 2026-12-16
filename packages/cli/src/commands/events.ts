@@ -12,7 +12,7 @@ export const EVENTS_USAGE = `usage: oa events <tail|show <id>> [options]
 tail        the newest events in order, one per line; --follow keeps printing new ones
 show <id>   one event with its payload and, per configured task, the run it started
             or why it started none: no match (own source, type, filter is false,
-            filter error) or skipped (depth, paused, overlap, chain_runs)
+            filter error) or skipped (depth, chat veto, paused, overlap, chain_runs)
 
 options for tail:
   --type <type|pattern>   only this type; * matches one segment (email.*, task.*.failed)
@@ -104,6 +104,7 @@ const REASONS: Record<NonNullable<TaskMatch['reason']>, string> = {
   filter: 'filter is false',
   filter_error: 'filter error',
   depth: 'depth',
+  chat_veto: 'chat veto',
   paused: 'paused',
   overlap: 'overlap',
   chain_runs: 'chain_runs',

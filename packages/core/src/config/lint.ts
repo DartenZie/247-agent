@@ -231,6 +231,7 @@ const EVENT_FIELDS = [
   'parent_id',
   'dedup_key',
   'depth',
+  'origin',
   'payload',
 ];
 const ACTION_ROOTS = ['event', 'state', 'secrets', 'env', 'run'];

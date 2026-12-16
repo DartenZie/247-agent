@@ -40,6 +40,7 @@ function event(type: string, payload: JsonValue, source = 'tg'): EventRecord {
     dedup_key: null,
     depth: 0,
     payload,
+    origin: null,
   };
   const r = store.events.insert(record);
   if (!r.inserted) {
@@ -515,6 +516,7 @@ describe('the conversations port', () => {
         dedup_key: null,
         depth: 1,
         payload: { task: 'backup' },
+        origin: null,
       },
       first.id,
     );
@@ -530,6 +532,7 @@ describe('the conversations port', () => {
         dedup_key: null,
         depth: 2,
         payload: { run_id: 'run_b' },
+        origin: null,
       },
       first.id,
     );

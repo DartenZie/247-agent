@@ -150,6 +150,7 @@ function triggerEvent(task: TaskConfig, sample: DryRunEvent | undefined): EventR
     parent_id: null,
     dedup_key: null,
     depth: 0,
+    origin: null,
   };
   const trigger = task.trigger;
   if (trigger.kind === 'event') {

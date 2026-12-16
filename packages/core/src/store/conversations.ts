@@ -328,9 +328,7 @@ export class ConversationStore {
     );
     this.inputStmt = db.prepare('UPDATE conversations SET input_tokens = ? WHERE id = ?');
     this.runStmt = db.prepare('SELECT task, status FROM runs WHERE id = ?');
-    this.answererStmt = db.prepare(
-      'SELECT run_id FROM conversation_handovers WHERE entry_id = ?',
-    );
+    this.answererStmt = db.prepare('SELECT run_id FROM conversation_handovers WHERE entry_id = ?');
     this.didStmt = db.prepare(
       `SELECT EXISTS (SELECT 1 FROM conversation_entries WHERE conversation_id = @id AND run_id = @run)
            OR EXISTS (SELECT 1 FROM conversation_handovers h
@@ -339,13 +337,15 @@ export class ConversationStore {
     );
     // A person's message whose answering run (the reader, or the run it was handed to) was
     // cancelled: nobody answers it unless the next holder takes it over.
-    this.orphansStmt = db.prepare(
-      `SELECT e.id FROM conversation_entries e
+    this.orphansStmt = db
+      .prepare(
+        `SELECT e.id FROM conversation_entries e
        LEFT JOIN conversation_handovers h ON h.entry_id = e.id
        JOIN runs r ON r.id = COALESCE(h.run_id, e.run_id)
        WHERE e.conversation_id = ? AND e.role = 'user' AND e.kind = 'message'
          AND r.status = 'cancelled'`,
-    ).pluck();
+      )
+      .pluck();
     this.handOverStmt = db.prepare(
       `INSERT INTO conversation_handovers (entry_id, run_id) VALUES (?, ?)
        ON CONFLICT (entry_id) DO UPDATE SET run_id = excluded.run_id`,

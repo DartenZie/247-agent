@@ -16,6 +16,7 @@ import {
 import type { SandboxConfig, SandboxHost } from '../actions/sandbox.js';
 import { eventView } from '../actions/wait.js';
 import type { EventBus } from '../bus/bus.js';
+import { runOrigins } from '../bus/origin.js';
 import {
   compileTask,
   MANUAL_RUN,
@@ -200,7 +201,9 @@ export function backoffDelay(policy: RetryConfig, attempt: number): number {
 /**
  * Renders a task's `emit` rules (docs/internal/actions.md) into events to publish. Each item
  * of an `each` rule starts its own correlation from `newCorrelation()`; the other rules
- * inherit the trigger's. Throws `NonRetryableError` when a rule cannot be rendered.
+ * inherit the trigger's. `origin` marks every event (a `chat` run's, `bus/origin.ts`);
+ * without it they inherit the trigger's. Throws `NonRetryableError` when a rule cannot be
+ * rendered.
  */
 export function renderEmits(
   rules: readonly EmitRuleConfig[],
@@ -208,6 +211,7 @@ export function renderEmits(
   source: string,
   parentId: string,
   newCorrelation: () => string,
+  origin?: string,
 ): NewEvent[] {
   const out: NewEvent[] = [];
   rules.forEach((rule, i) => {
@@ -235,6 +239,7 @@ export function renderEmits(
           correlation_id: rule.each === undefined ? undefined : newCorrelation(),
           dedup_key: rule.dedup_key === undefined ? undefined : renderText(rule.dedup_key, s),
           payload: rule.payload === undefined ? null : (renderValue(rule.payload, s) as JsonValue),
+          origin,
         });
       }
     } catch (err) {
@@ -1006,12 +1011,13 @@ export class Executor {
     log: Logger,
   ): void {
     const source = taskSource(run.task);
+    const trigger = this.store.events.getById(run.event_id);
+    const origins = runOrigins(task?.config, this.waitOrigin(run, trigger));
     let emitted: NewEvent[] = [];
     let updates: ReturnType<typeof renderStateUpdates> = [];
     let final = outcome;
     if (outcome.ok && task !== undefined) {
       try {
-        const trigger = this.store.events.getById(run.event_id);
         const scope: TemplateScope = {
           event: trigger === undefined ? null : eventView(contextEvent(trigger)),
           result: outcome.result,
@@ -1019,8 +1025,13 @@ export class Executor {
           env: this.env,
           run: this.runView(run),
         };
-        emitted = renderEmits(task.config.emit ?? [], scope, source, run.event_id, () =>
-          newId('cor', this.clock.now()),
+        emitted = renderEmits(
+          task.config.emit ?? [],
+          scope,
+          source,
+          run.event_id,
+          () => newId('cor', this.clock.now()),
+          origins.emit,
         );
         updates = renderStateUpdates(task.config.state_updates, scope);
       } catch (err) {
@@ -1050,6 +1061,7 @@ export class Executor {
           type: `task.${run.task}.succeeded`,
           source,
           parent_id: run.event_id,
+          origin: origins.lifecycle,
           payload: { run_id: run.id, task: run.task, result: final.result },
         });
         for (const e of emitted) {
@@ -1069,6 +1081,7 @@ export class Executor {
           type: `task.${run.task}.failed`,
           source,
           parent_id: run.event_id,
+          origin: origins.lifecycle,
           payload: { run_id: run.id, task: run.task, error: final.error, attempt: run.attempt },
         });
       }
@@ -1089,6 +1102,12 @@ export class Executor {
    */
   private finishCancelled(run: RunRecord, log: Logger): void {
     const finishedAt = this.clock.now().toISOString();
+    // Read before the pin is cleared below; a queued run has none yet.
+    const pinned = this.store.runs.config(run.id) as TaskConfig | undefined;
+    const origins = runOrigins(
+      pinned ?? this.config().byName.get(run.task)?.config,
+      this.waitOrigin(run, this.store.events.getById(run.event_id)),
+    );
     this.store.transaction(() => {
       this.store.waits.delete(run.id);
       this.store.runs.setProgress(run.id, null);
@@ -1106,6 +1125,7 @@ export class Executor {
         type: `task.${run.task}.cancelled`,
         source: taskSource(run.task),
         parent_id: run.event_id,
+        origin: origins.lifecycle,
         payload: {
           run_id: run.id,
           task: run.task,
@@ -1148,6 +1168,17 @@ export class Executor {
         Math.max(0, (Date.parse(finishedAt) - queuedAt) / 1000),
       );
     }
+  }
+
+  /**
+   * The origin a chat-origin event that ended one of the run's waits gave it, when its
+   * trigger has none (`runOrigins`); kept in `runs.wait_origin` across waits, retries and
+   * restarts.
+   */
+  private waitOrigin(run: RunRecord, trigger: EventRecord | undefined): string | undefined {
+    return trigger === undefined || trigger.origin === null
+      ? this.store.runs.waitOrigin(run.id)
+      : undefined;
   }
 
   /** The `run` template scope: ids, attempt, and where an `agent` run's workspace is. */

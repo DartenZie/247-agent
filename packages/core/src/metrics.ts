@@ -265,6 +265,11 @@ export class Metrics {
     'Events the dispatcher dropped: deeper than limits.max_event_depth (depth), or their chain past limits.max_runs_per_chain (chain_runs)',
     ['reason'],
   );
+  readonly eventsVetoed = this.registry.counter(
+    'oa_events_vetoed_total',
+    'Events with a chat origin that chat: false kept from starting a run (run) or ending a wait (wait) of a task',
+    ['task', 'kind'],
+  );
   readonly dispatchFailures = this.registry.counter(
     'oa_dispatch_failures_total',
     'Dispatcher drains that threw; events wait past the cursor until one succeeds',

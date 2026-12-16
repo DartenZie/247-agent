@@ -70,10 +70,10 @@ Publishes an event. Body:
 | `source` | string | who publishes it; default `api` (connectors send their name) |
 | `payload` | any JSON | the data |
 | `dedup_key` | string | a second event with the same key is dropped |
-| `parent_id` | string | an existing event; the new one gets its depth + 1 and, without `correlation_id`, its correlation id |
+| `parent_id` | string | an existing event; the new one gets its depth + 1, its `origin` and, without `correlation_id`, its correlation id |
 | `correlation_id` | string | the correlation id; wins over the parent's; without either, a new id is minted |
 
-The core assigns `id`, `seq`, `ts` and `depth`. A body with one of these keys, or with
+The core assigns `id`, `seq`, `ts`, `depth` and `origin`. A body with one of these keys, or with
 any other key that is not in the table, gets a 400.
 
 201 `{"status": "inserted", "event": <EventRecord>, "tasks": [<TaskMatch>…], "waiting_runs": ["run_…"]}`
@@ -285,11 +285,12 @@ backup` is the client.
 { "seq": 1041, "id": "evt_01J8Z3ABCDEFGHJKMNPQRSTVWX", "type": "email.received",
   "source": "email", "ts": "2026-10-04T08:00:00.000Z",
   "correlation_id": "cor_01J8Z3…", "parent_id": "evt_01J8Z2…", "dedup_key": "email:<id@example.com>",
-  "depth": 1, "payload": { "from": "editor@example.com" } }
+  "depth": 1, "origin": null, "payload": { "from": "editor@example.com" } }
 ```
 
 `seq` is the dispatch order and the only reliable ordering; ids are time-sortable at
-millisecond resolution. `parent_id`, `dedup_key` and `payload` may be `null`. See
+millisecond resolution. `parent_id`, `dedup_key`, `origin` and `payload` may be `null`;
+`origin` is `chat:<task>` when the causal chain began in that `chat` task. See
 [Events](events.md).
 
 ### RunRecord
@@ -339,7 +340,7 @@ deletes old ones.
 |---|---|---|
 | `started` | the event started the run `run_id` | `null` |
 | `pending` | the trigger matches and the event is not dispatched yet | `null` |
-| `skipped` | the trigger matches but no run started | `depth`: the event is deeper than `limits.max_event_depth`; `paused`: the task is paused; `overlap`: a cron tick while a run was active (`overlap: skip`); `chain_runs`: the chain reached `limits.max_runs_per_chain`; `unknown`: none of these holds now |
+| `skipped` | the trigger matches but no run started | `depth`: the event is deeper than `limits.max_event_depth`; `chat_veto`: the event has an `origin` and the task has `chat: false`; `paused`: the task is paused; `overlap`: a cron tick while a run was active (`overlap: skip`); `chain_runs`: the chain reached `limits.max_runs_per_chain`; `unknown`: none of these holds now |
 | `no_match` | the trigger does not match | `own_source`: a run of the task produced the event; `type`: the trigger names another type, or the event is a `cron.tick` or `manual.run` for another task; `filter`: the filter is false; `filter_error`: the filter threw |
 
 `detail` gives context: the source, what the trigger wants (`wants order.received`),

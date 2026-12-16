@@ -9,8 +9,8 @@ migration, or retention.
 `store/db.ts` opens the file with `better-sqlite3` and sets `journal_mode = WAL`,
 `synchronous = NORMAL`, `foreign_keys = ON`, `busy_timeout = 5000`. Migrations
 (`store/migrations.ts`) run in order, all pending ones in one transaction, and set
-`PRAGMA user_version` to the number applied; fourteen ship, so a current database reads
-`user_version = 14`. A failed migration leaves the file at the version it had. A
+`PRAGMA user_version` to the number applied; fifteen ship, so a current database reads
+`user_version = 15`. A failed migration leaves the file at the version it had. A
 `user_version` above the number this build ships means a newer release migrated the file:
 `migrate` throws before it runs a migration, `openDatabase` closes the handle, and the
 daemon exits 1 with both numbers in the message. `store.transaction(fn)` is
@@ -56,7 +56,10 @@ what removes a class of races ([`decisions.md`](decisions.md)).
 **`events`**: `seq INTEGER PRIMARY KEY AUTOINCREMENT`, `id TEXT UNIQUE`, `type`,
 `source`, `ts`, `correlation_id`, `parent_id`, `dedup_key TEXT UNIQUE`, `depth INTEGER
 DEFAULT 0`, `payload TEXT` (JSON), `root_id` (the chain's root event, its own id for a
-root, `NULL` on rows from before migration 11; internal, not in `EventRecord`). Indexes
+root, `NULL` on rows from before migration 11; internal, not in `EventRecord`), `origin`
+(`chat:<task>` when the chain began in that `chat` task, inherited through `parent_id`;
+`NULL` otherwise and on rows from before migration 14, which no chat chain could have
+written; [`architecture.md`](architecture.md#chat-origin-and-the-veto)). Indexes
 `events_type_seq(type, seq)`, `events_correlation(correlation_id, seq)`,
 `events_root(root_id)` for the dispatcher's chain cap. Written by `bus/publish.ts` only
 (`INSERT … ON CONFLICT(dedup_key) DO NOTHING`). `seq` is the dispatch order and the
@@ -68,12 +71,14 @@ queries.
 0`, `created_at`, `started_at`, `finished_at`, `result TEXT` (JSON), `error TEXT`,
 `progress TEXT` (the runner's private JSON, cleared when the run finishes), `config
 TEXT` (the task definition the run's first attempt started with, as JSON; cleared when
-the run finishes),
+the run finishes), `wait_origin TEXT` (the origin of the first event with one that ended
+a wait of the run, written by the dispatcher's `endWait`, migration 14;
+[`architecture.md`](architecture.md#chat-origin-and-the-veto)),
 `UNIQUE (task, event_id)`. Indexes `runs_task_status(task, status)`,
 `runs_status_created(status, created_at)`, `runs_event(event_id)`. Inserted by the
 dispatcher as `queued`; status, attempt, timings, result, error, progress and config written by
-the executor. `RunRecord` leaves `progress` and `config` out; the executor reads them
-with `runs.progress(id)` and `runs.config(id)`, hands the progress to the next attempt
+the executor. `RunRecord` leaves `progress`, `config` and `wait_origin` out; the executor
+reads them with `runs.progress(id)`, `runs.config(id)` and `runs.waitOrigin(id)`, hands the progress to the next attempt
 and runs every attempt under the config.
 
 **`cursors`**: `name TEXT PRIMARY KEY`, `seq INTEGER`; seeded with `('dispatch', 0)`.

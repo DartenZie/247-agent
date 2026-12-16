@@ -92,7 +92,8 @@ export class ApiClient {
     return this.parse(status === 503 ? 200 : status, text) as HealthBody;
   }
 
-  emit(event: NewEvent): Promise<EmitResponse> {
+  /** `POST /v1/events`. There is no `origin`: only the core sets it. */
+  emit(event: Omit<NewEvent, 'origin'>): Promise<EmitResponse> {
     return this.request<EmitResponse>('POST', '/v1/events', event);
   }
 
