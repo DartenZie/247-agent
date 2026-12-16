@@ -18,8 +18,9 @@ export class InvalidEventError extends Error {
 /**
  * Appends an event. Assigns `id` and `ts`; inherits `correlation_id` and `depth + 1` from
  * `parent_id` when given, otherwise starts a new correlation. The parent's chain root is
- * recorded too, also across an `each` item's new correlation. A `dedup_key` collision drops
- * the event and reports `duplicate`.
+ * recorded too, also across an `each` item's new correlation, and so is its `origin` unless
+ * the input sets one (`null` included): the core's only ways to start or end a chat chain
+ * (`bus/origin.ts`). A `dedup_key` collision drops the event and reports `duplicate`.
  */
 export function publishEvent(
   store: Store,
@@ -35,6 +36,7 @@ export function publishEvent(
     let correlationId = input.correlation_id;
     let depth = 0;
     let rootId: string | undefined;
+    let origin = input.origin ?? null;
     if (input.parent_id !== undefined) {
       const parent = store.events.getById(input.parent_id);
       if (parent === undefined) {
@@ -43,6 +45,9 @@ export function publishEvent(
       correlationId ??= parent.correlation_id;
       depth = parent.depth + 1;
       rootId = store.events.rootOf(parent.id);
+      if (input.origin === undefined) {
+        origin = parent.origin;
+      }
     }
     const now = clock.now();
     const event: Omit<EventRecord, 'seq'> = {
@@ -54,6 +59,7 @@ export function publishEvent(
       parent_id: input.parent_id ?? null,
       dedup_key: input.dedup_key ?? null,
       depth,
+      origin,
       payload: input.payload ?? null,
     };
     const res = store.events.insert(event, rootId);

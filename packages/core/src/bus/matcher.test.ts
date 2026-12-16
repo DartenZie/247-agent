@@ -16,6 +16,7 @@ function ev(over: Partial<EventRecord>): EventRecord {
     parent_id: null,
     dedup_key: null,
     depth: 0,
+    origin: null,
     payload: null,
     ...over,
   };

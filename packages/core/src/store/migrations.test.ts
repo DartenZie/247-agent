@@ -99,6 +99,11 @@ const SEEDS: readonly string[] = [
     VALUES ('run_3', 1, 'failed', '2026-01-01T00:00:01.200Z', '2026-01-01T00:00:01.300Z', 'exit 1', 'partial', 'boom'),
            ('run_3', 3, 'interrupted', '2026-01-01T00:00:01.800Z', NULL, NULL, NULL, NULL);
   `,
+  // 14: events.origin; rows from before it keep NULL (no chain began in chat).
+  `
+  INSERT INTO events (id, type, source, ts, correlation_id, parent_id, depth, payload, root_id, origin)
+    VALUES ('evt_5', 'note.requested', 'task:assistant', '2026-01-01T00:00:06.000Z', 'cor_5', NULL, 0, '{}', 'evt_5', 'chat:assistant');
+  `,
 ];
 
 /**
@@ -106,7 +111,7 @@ const SEEDS: readonly string[] = [
  * it must read. A migration that adds a column to an existing table adds it here.
  */
 const ADDED_COLUMNS: Readonly<Record<string, Readonly<Record<string, unknown>>>> = {
-  events: { root_id: null },
+  events: { root_id: null, origin: null },
   runs: { progress: null, config: null },
   waits: { consumed: '[]' },
 };
@@ -312,6 +317,8 @@ describe('migrations with data', () => {
       expect(store.cursors.get('connector:email')).toBe(41);
       expect(store.events.getById('evt_2')?.payload).toEqual({ label: 'urgent' });
       expect(store.events.rootOf('evt_4')).toBe('evt_4');
+      // An event stored before `origin` existed has none.
+      expect(store.events.getById('evt_2')?.origin).toBeNull();
       expect(store.state.get('triage', 'seen')?.value).toEqual({ 'mail:1': true });
       expect(store.waits.get('run_2')?.consumed).toEqual(['evt_9']);
       // A wait written before `consumed` existed reads the default.

@@ -193,6 +193,11 @@ export const MIGRATIONS: readonly string[] = [
     PRIMARY KEY (run_id, attempt)
   );
   `,
+  `
+  -- \`chat:<task>\` when the event's causal chain began in that \`chat\` task, inherited
+  -- through parent_id; NULL otherwise, and on every row older than this migration.
+  ALTER TABLE events ADD COLUMN origin TEXT;
+  `,
 ];
 
 /**

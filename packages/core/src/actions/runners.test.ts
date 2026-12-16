@@ -19,6 +19,7 @@ const event: EventRecord = {
   parent_id: null,
   dedup_key: null,
   depth: 1,
+  origin: null,
   payload: { summary: 'new event', diff: '+1' },
 };
 
