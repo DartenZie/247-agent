@@ -1,6 +1,6 @@
 /**
- * The Matrix backend: the same `send` and `ask` ops and the same `chat.message` and
- * `chat.reply` events as the Telegram bot, over the Client-Server API.
+ * The Matrix backend: the same `send`, `ask` and `typing` ops and the same `chat.message`,
+ * `chat.reply` and `chat.sent` events as the Telegram bot, over the Client-Server API.
  *
  * Matrix has no inline buttons, so `ask` lists the options with a keycap each (1️⃣ 2️⃣ …)
  * and reacts to its own question with those keycaps: tapping one is the answer. A reply to
@@ -11,7 +11,7 @@
  * id → correlation id and options). Encrypted rooms are not supported: the bot sees only
  * `m.room.encrypted` there, which it reports once per room and otherwise ignores.
  */
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
 
 import type { JsonValue } from '@247-agent/connector-sdk';
@@ -25,9 +25,13 @@ import {
   type CoreLike,
   type SendArgs,
   type SentMessage,
+  type SentText,
+  type TypingArgs,
 } from './bot.js';
 import { allowedChats, mayAnswer, type MatrixConfig } from './config.js';
 import { MatrixError, seg, type MatrixApi } from './matrix.js';
+import { firstId, Outbox, type Outgoing } from './outbox.js';
+import { splitText, utf8Bytes } from './split.js';
 import type { ChatMessagePayload, ChatReplyPayload, From } from './types.js';
 import { matchOption } from './updates.js';
 
@@ -48,6 +52,13 @@ const TIMELINE_LIMIT = 50;
 const GAP_PAGE_LIMIT = 100;
 /** Pages fetched for one gap at most; a longer gap keeps only its newest part. */
 const GAP_MAX_PAGES = 20;
+/**
+ * A message's text limit in UTF-8 bytes. A whole event may be 65,536 bytes; half of that
+ * leaves room for JSON escaping and what the homeserver adds.
+ */
+export const MATRIX_TEXT_LIMIT = 32_000;
+/** How long one `typing` call shows the indicator, as on Telegram. */
+const TYPING_MS = 5000;
 /** The event types the bot reads, for the sync filter and for `/messages`. */
 const EVENT_TYPES = ['m.room.message', 'm.reaction', 'm.room.encrypted'];
 
@@ -73,6 +84,8 @@ interface Pending {
   correlation_id: string | null;
   options: string[];
   chat_id: string;
+  /** Questions stored before `tap_only` existed lack it: read `=== true`. */
+  tap_only: boolean;
   asked_at: string;
   [key: string]: JsonValue;
 }
@@ -106,6 +119,9 @@ export class MatrixBot {
   private readonly warnedEncrypted = new Set<string>();
   /** Serialises read-modify-write of `pending` between `ask` and the sync loop. */
   private pendingLock: Promise<void> = Promise.resolve();
+  private readonly outbox: Outbox;
+  /** Room → when the typing indicator the bot set there runs out (ms since the epoch). */
+  private readonly typingUntil = new Map<string, number>();
 
   constructor(
     private readonly config: MatrixConfig,
@@ -113,7 +129,9 @@ export class MatrixBot {
     private readonly core: CoreLike,
     private readonly log: (line: string) => void,
     private readonly sleepFn: (ms: number) => Promise<void> = (ms) => sleep(ms),
-  ) {}
+  ) {
+    this.outbox = new Outbox(core, log, config.emit_sent);
+  }
 
   /**
    * Who the bot is, and joins every configured room (a no-op when already joined), which
@@ -133,16 +151,63 @@ export class MatrixBot {
     return this.me;
   }
 
-  /** Posts a message; `reply_to` (an event id) quotes an earlier message of the same room. */
-  async send(args: SendArgs): Promise<SentMessage> {
+  /**
+   * Posts a message; `reply_to` (an event id) quotes an earlier message of the same room.
+   * Plain text over `MATRIX_TEXT_LIMIT` goes out in parts (`split.ts`), only the first
+   * quoting; text with a `parse_mode` is never split. With a `ref`, each part's
+   * transaction id derives from it.
+   */
+  async send(args: SendArgs): Promise<SentText> {
     const room = this.targetRoom(args.chat_id);
-    const content = messageContent(args.text, args.parse_mode, 'm.text');
     const replyTo = replyTarget(args.reply_to);
-    if (replyTo !== undefined) {
-      content['m.relates_to'] = { 'm.in_reply_to': { event_id: replyTo } };
-    }
-    const eventId = await this.sendEvent(room, 'm.room.message', content);
-    return { message_id: eventId, chat_id: room };
+    const parts =
+      args.parse_mode === undefined
+        ? splitText(args.text, MATRIX_TEXT_LIMIT, utf8Bytes)
+        : [args.text];
+    const out = await this.outbox.once(args.ref, 'send', (stored) =>
+      this.outbox.deliver(
+        {
+          kind: 'message',
+          ref: args.ref,
+          chat_id: room,
+          parts,
+          options: null,
+          tap_only: false,
+          correlation_id: args.correlation_id,
+          reply_to: replyTo,
+        },
+        stored,
+        async (text, i) => {
+          const target = stored?.chat_id ?? room;
+          const content = messageContent(text, args.parse_mode, 'm.text');
+          if (replyTo !== undefined && i === 0) {
+            content['m.relates_to'] = { 'm.in_reply_to': { event_id: replyTo } };
+          }
+          const eventId = await this.sendEvent(
+            target,
+            'm.room.message',
+            content,
+            refTxn(args.ref, `p${String(i)}`),
+          );
+          await this.stopTyping(target);
+          return eventId;
+        },
+      ),
+    );
+    return { message_id: firstId(out.message_ids), ...out };
+  }
+
+  /**
+   * Shows "typing…" in the room for five seconds; the bot's next message through `send`
+   * or `ask` clears it, as on Telegram.
+   */
+  async typing(args: TypingArgs): Promise<{ chat_id: string }> {
+    const room = this.targetRoom(args.chat_id);
+    await this.api.call('PUT', `/rooms/${seg(room)}/typing/${seg(this.me)}`, {
+      body: { typing: true, timeout: TYPING_MS },
+    });
+    this.typingUntil.set(room, Date.now() + TYPING_MS);
+    return { chat_id: room };
   }
 
   /**
@@ -159,6 +224,37 @@ export class MatrixBot {
     if (options.length > OPTION_KEYS.length) {
       throw new Error(`ask: Matrix questions take at most ${String(OPTION_KEYS.length)} options`);
     }
+    const replyTo = replyTarget(args.reply_to);
+    const tap_only = args.tap_only === true;
+    return this.outbox.once(args.ref, 'ask', async (stored) => {
+      const question = {
+        kind: 'question' as const,
+        ref: args.ref,
+        chat_id: stored?.chat_id ?? room,
+        parts: [args.text],
+        options: stored?.options ?? options,
+        tap_only,
+        correlation_id: args.correlation_id,
+        reply_to: replyTo,
+      };
+      const first = stored?.message_ids[0];
+      if (stored !== undefined && first !== undefined) {
+        await this.outbox.emit(question, first, 0, stored.at);
+        return { message_id: first, chat_id: question.chat_id, options: question.options };
+      }
+      return this.postQuestion(room, args, options, tap_only, question);
+    });
+  }
+
+  /** `ask` past the ref check: posts, stores the question, emits, then adds the keycaps. */
+  private async postQuestion(
+    room: string,
+    args: AskArgs,
+    options: string[],
+    tap_only: boolean,
+    question: Outgoing,
+  ): Promise<SentMessage & { options: string[] }> {
+    const at = new Date().toISOString();
     const listing = options.map((o, i) => `${OPTION_KEYS[i] ?? ''} ${o}`).join('\n');
     const hint = 'React with an option, or reply with its text.';
     const plain = `${args.text}\n\n${listing}\n${hint}`;
@@ -173,25 +269,41 @@ export class MatrixBot {
               .join('<br>')}<br><i>${hint}</i>`,
           }
         : { msgtype: 'm.text', body: plain };
-    const replyTo = replyTarget(args.reply_to);
-    if (replyTo !== undefined) {
-      content['m.relates_to'] = { 'm.in_reply_to': { event_id: replyTo } };
+    if (question.reply_to !== undefined) {
+      content['m.relates_to'] = { 'm.in_reply_to': { event_id: question.reply_to } };
     }
-    const eventId = await this.sendEvent(room, 'm.room.message', content);
+    const eventId = await this.sendEvent(room, 'm.room.message', content, refTxn(args.ref, 'p0'));
+    await this.stopTyping(room);
+    // Inside the lock, so an answer the sync loop handles comes after this chat.sent.
     await this.withPending(async (pending) => {
       pending[eventId] = {
         correlation_id: args.correlation_id ?? null,
         options,
         chat_id: room,
-        asked_at: new Date().toISOString(),
+        tap_only,
+        asked_at: at,
       };
       await this.savePending(pending);
-    });
-    for (const key of OPTION_KEYS.slice(0, options.length)) {
-      try {
-        await this.sendEvent(room, 'm.reaction', {
-          'm.relates_to': { rel_type: 'm.annotation', event_id: eventId, key },
+      if (args.ref !== undefined) {
+        await this.outbox.remember(args.ref, {
+          op: 'ask',
+          chat_id: room,
+          message_ids: [eventId],
+          parts: 1,
+          options,
+          at,
         });
+      }
+      await this.outbox.emit(question, eventId, 0, at);
+    });
+    for (const [i, key] of OPTION_KEYS.slice(0, options.length).entries()) {
+      try {
+        await this.sendEvent(
+          room,
+          'm.reaction',
+          { 'm.relates_to': { rel_type: 'm.annotation', event_id: eventId, key } },
+          refTxn(args.ref, `r${String(i)}`),
+        );
       } catch (err) {
         this.log(`chat: could not add the ${key} reaction: ${errorText(err)}`);
       }
@@ -561,18 +673,43 @@ export class MatrixBot {
     return run;
   }
 
+  /**
+   * Sends one event. `txn` (from `refTxn`) makes a repeat of the request one the
+   * homeserver answers with the first event instead of posting again; without it the
+   * transaction id is new.
+   */
   private async sendEvent(
     room: string,
     type: string,
     content: Record<string, unknown>,
+    txn?: string,
   ): Promise<string> {
-    const txn = `oa${Date.now().toString(36)}${randomBytes(6).toString('hex')}`;
+    const id = txn ?? `oa${Date.now().toString(36)}${randomBytes(6).toString('hex')}`;
     const r = await this.api.call<{ event_id: string }>(
       'PUT',
-      `/rooms/${seg(room)}/send/${seg(type)}/${txn}`,
-      { body: content },
+      `/rooms/${seg(room)}/send/${seg(type)}/${id}`,
+      { body: content, idempotent: txn !== undefined },
     );
     return r.event_id;
+  }
+
+  /** Clears the typing indicator the bot set in `room`, if it still shows; best effort. */
+  private async stopTyping(room: string): Promise<void> {
+    const until = this.typingUntil.get(room);
+    if (until === undefined) {
+      return;
+    }
+    this.typingUntil.delete(room);
+    if (until <= Date.now()) {
+      return;
+    }
+    try {
+      await this.api.call('PUT', `/rooms/${seg(room)}/typing/${seg(this.me)}`, {
+        body: { typing: false },
+      });
+    } catch (err) {
+      this.log(`chat: could not clear the typing indicator: ${errorText(err)}`);
+    }
   }
 
   private targetRoom(chatId: string | number | undefined): string {
@@ -649,6 +786,17 @@ export class MatrixBot {
   private async savePending(pending: PendingMap): Promise<void> {
     await savePendingState(this.core, pending, this.config.pending_limit);
   }
+}
+
+/**
+ * A transaction id derived from `ref` and the event's place in the op (`p0`, `p1` for
+ * parts, `r0` for reactions), so a repeat after a crash reuses it; undefined without a ref.
+ */
+function refTxn(ref: string | undefined, slot: string): string | undefined {
+  if (ref === undefined) {
+    return undefined;
+  }
+  return `oaref${createHash('sha256').update(ref).digest('hex').slice(0, 32)}${slot}`;
 }
 
 /** The option a typed answer names: its text (as on Telegram), its number, or its keycap. */

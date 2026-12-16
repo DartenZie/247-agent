@@ -1,6 +1,7 @@
 /**
- * The chat connector: a Telegram bot or a Matrix user (`backend`). Ops `send` and `ask`;
- * events `chat.message` and `chat.reply`, the same shapes on both backends. Spawned by the
+ * The chat connector: a Telegram bot or a Matrix user (`backend`). Ops `send`, `ask` and
+ * `typing`; events `chat.message`, `chat.reply` and, with `emit_sent`, `chat.sent`, the
+ * same shapes on both backends. Spawned by the
  * core with the manifest's `config` in `OA_CONFIG_JSON`; see README.md.
  */
 import { runConnector } from '@247-agent/connector-sdk';

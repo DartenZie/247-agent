@@ -11,6 +11,7 @@ import { netProxySocket } from '../actions/sandbox-net.js';
 import type { AgentActionConfig } from '../actions/agent.js';
 import type { ShellActionConfig } from '../actions/shell.js';
 import { socketPathProblem } from '../api/socket-path.js';
+import { compileTypePattern, isTypePattern } from '../expr/glob.js';
 import {
   DecideDefaults,
   type DecideDefaultsConfig,
@@ -213,6 +214,53 @@ export function agentToolWarnings(
           'the ops in the manifest or in this grant',
       });
     });
+  });
+  return out;
+}
+
+/** The event the chat connector emits for each message it posts, with `emit_sent: true`. */
+const SENT_EVENT = 'chat.sent';
+
+/**
+ * Warns about an event trigger whose wildcard pattern matches `chat.sent` while a
+ * connector's config has `emit_sent: true`. A connector event has no parent, so a task on
+ * `chat.*` that also posts would start itself with every message it sends, and neither
+ * the depth guard nor the chain cap would see a chain. An exact `chat.sent` trigger is
+ * taken as meant. Run by `oa validate agent.yaml` and logged by the core in `activate()`.
+ */
+export function sentEventWarnings(
+  tasks: readonly TaskConfig[],
+  manifests: readonly ConnectorConfig[],
+): ConfigIssue[] {
+  const emitting = manifests.filter((m) => m.config.emit_sent === true).map((m) => m.name);
+  if (emitting.length === 0) {
+    return [];
+  }
+  const by = emitting.map((n) => `"${n}"`).join(', ');
+  const out: ConfigIssue[] = [];
+  tasks.forEach((task, i) => {
+    const t = task.trigger;
+    if (t.kind !== 'event') {
+      return;
+    }
+    const patterns =
+      t.type !== undefined
+        ? [{ p: t.type, path: 'type' }]
+        : (t.type_any ?? []).map((p, j) => ({ p, path: `type_any[${String(j)}]` }));
+    for (const { p, path } of patterns) {
+      if (!isTypePattern(p) || !compileTypePattern(p)(SENT_EVENT)) {
+        continue;
+      }
+      out.push({
+        path: `tasks[${String(i)}].trigger.${path}`,
+        task: task.name,
+        message:
+          `"${p}" matches ${SENT_EVENT}, which connector ${by} emits for every message it ` +
+          'posts (emit_sent: true): if this task posts through it, every message starts the ' +
+          'task again, and neither limits.max_event_depth nor limits.max_runs_per_chain ' +
+          `stops that; list the types it needs, or filter ${SENT_EVENT} out`,
+      });
+    }
   });
   return out;
 }

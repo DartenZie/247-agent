@@ -90,3 +90,31 @@ export interface ChatReplyPayload {
   answer_message_id: number | string | null;
   [key: string]: unknown;
 }
+
+/**
+ * Payload of a `chat.sent` event: one message the connector posted through `send` or
+ * `ask`, one event per part of a split message. Emitted only with `emit_sent: true`.
+ */
+export interface ChatSentPayload {
+  /** `question` for an `ask`, `message` for a `send`. */
+  kind: 'message' | 'question';
+  /** This part's text; for a question, the text `ask` received, without the option list. */
+  text: string;
+  message_id: number | string;
+  chat_id: string;
+  /** The question's options; null for a message. */
+  options: string[] | null;
+  /** Whether the question may be answered only by a tap; false for a message. */
+  tap_only: boolean;
+  correlation_id: string | null;
+  /** The `ref` the op received, unchanged; null without one. */
+  ref: string | null;
+  /** What the message quotes; only the first part of a split message quotes. */
+  reply_to: number | string | null;
+  /** This part's number, from 1, and how many parts the message has. */
+  part: number;
+  parts: number;
+  /** When the first part went out. */
+  date: string;
+  [key: string]: unknown;
+}

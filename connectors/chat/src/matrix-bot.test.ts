@@ -1,9 +1,11 @@
+import { isTransient } from '@247-agent/connector-sdk';
 import { describe, expect, it } from 'vitest';
 
 import { parseConfig, type MatrixConfig } from './config.js';
 import { createMatrixApi, MatrixError } from './matrix.js';
 import {
   matchAnswer,
+  MATRIX_TEXT_LIMIT,
   MatrixBot,
   OPTION_KEYS,
   STATE_PENDING,
@@ -12,6 +14,7 @@ import {
   type MxEvent,
   type MxSync,
 } from './matrix-bot.js';
+import { STATE_REFS } from './outbox.js';
 import { FakeCore } from './test-helpers.js';
 
 const TOKEN = 'syt_secret';
@@ -34,6 +37,10 @@ class FakeMatrix {
   readonly pages: ({ chunk: MxEvent[]; end?: string } | { status: number; body: unknown })[] = [];
   /** Called on every /sync with the number of syncs so far. */
   onSync: (count: number) => void = () => undefined;
+  /** Transaction id → event id, as a homeserver remembers them: a repeated PUT posts nothing. */
+  readonly txns = new Map<string, string>();
+  /** One entry per coming room message: `undefined` succeeds, else that status, posted or not. */
+  failSends: ({ status: number; posted: boolean } | undefined)[] = [];
   private eventSeq = 0;
   private batch = 0;
 
@@ -91,8 +98,22 @@ class FakeMatrix {
         : Response.json({ start: call.query.from, ...page });
     }
     if (path.includes('/send/')) {
-      this.eventSeq += 1;
+      const known = this.txns.get(path);
+      if (known !== undefined) {
+        return Response.json({ event_id: known });
+      }
+      const failure = path.includes('/send/m.room.message/') ? this.failSends.shift() : undefined;
+      if (failure === undefined || failure.posted) {
+        this.eventSeq += 1;
+        this.txns.set(path, `$sent${String(this.eventSeq)}`);
+      }
+      if (failure !== undefined) {
+        return Response.json({ errcode: 'M_UNKNOWN' }, { status: failure.status });
+      }
       return Response.json({ event_id: `$sent${String(this.eventSeq)}` });
+    }
+    if (path.includes('/typing/')) {
+      return Response.json({});
     }
     if (path === '/sync') {
       this.onSync(this.of('GET', '/sync').length);
@@ -245,7 +266,11 @@ describe('init', () => {
 describe('send', () => {
   it('posts to the room, as HTML when asked, quoting reply_to', async () => {
     const { bot, mx } = await setup();
-    expect(await bot.send({ text: 'Hello' })).toEqual({ message_id: '$sent1', chat_id: ROOM });
+    expect(await bot.send({ text: 'Hello' })).toEqual({
+      message_id: '$sent1',
+      chat_id: ROOM,
+      message_ids: ['$sent1'],
+    });
     await bot.send({ text: '<b>Hi</b> &amp; bye', parse_mode: 'HTML', reply_to: '$q' });
     const [plain, html] = mx.sentMessages();
     expect(plain?.body).toEqual({ msgtype: 'm.text', body: 'Hello' });
@@ -772,5 +797,138 @@ describe('helpers', () => {
     expect(matchAnswer('4', options)).toBeUndefined();
     expect(matchAnswer(OPTION_KEYS[1] ?? '', options)).toBe('Tomorrow');
     expect(matchAnswer('maybe', options)).toBeUndefined();
+  });
+});
+
+describe('chat.sent, ref, splitting and typing', () => {
+  const sentTxns = (mx: FakeMatrix) => mx.sentMessages().map((c) => c.path.split('/').at(-1));
+
+  it('reports what send and ask post, with emit_sent on', async () => {
+    const { bot, core } = await setup({ emit_sent: true });
+    await bot.send({ text: 'Hello', ref: 'r1', correlation_id: 'cor_1' });
+    await bot.ask({ text: 'Deploy?', correlation_id: 'cor_q', tap_only: true });
+    expect(core.ofType('chat.sent').map((e) => [e.dedup_key, e.correlation_id, e.payload])).toEqual(
+      [
+        [
+          `chat:sent:${ROOM}:$sent1`,
+          'cor_1',
+          {
+            kind: 'message',
+            text: 'Hello',
+            message_id: '$sent1',
+            chat_id: ROOM,
+            options: null,
+            tap_only: false,
+            correlation_id: 'cor_1',
+            ref: 'r1',
+            reply_to: null,
+            part: 1,
+            parts: 1,
+            date: expect.any(String) as string,
+          },
+        ],
+        [
+          `chat:sent:${ROOM}:$sent2`,
+          'cor_q',
+          expect.objectContaining({
+            kind: 'question',
+            text: 'Deploy?',
+            options: ['Approve', 'Reject'],
+            tap_only: true,
+          }),
+        ],
+      ],
+    );
+    expect(core.state.get(STATE_PENDING)).toMatchObject({ $sent2: { tap_only: true } });
+  });
+
+  it('derives the transaction id from the ref, so the homeserver drops a repeat', async () => {
+    const { bot, mx, core } = await setup();
+    const first = await bot.send({ text: 'Hello', ref: 'r1' });
+    await bot.send({ text: 'Hello', ref: 'r2' });
+    await bot.send({ text: 'Hello' });
+    const [t1, t2, t3] = sentTxns(mx);
+    expect(t1).toMatch(/^oaref[0-9a-f]{32}p0$/);
+    expect(t2).not.toBe(t1);
+    expect(t3).not.toMatch(/^oaref/);
+
+    // The process died after posting, before the ref reached the core: a restart forgets it.
+    core.state.delete(STATE_REFS);
+    const cfg = config();
+    const restarted = new MatrixBot(cfg, mx.api(cfg), core, () => undefined);
+    await restarted.init();
+    expect(await restarted.send({ text: 'Hello', ref: 'r1' })).toEqual(first);
+    expect(sentTxns(mx).at(-1)).toBe(t1);
+    expect(mx.sentMessages()).toHaveLength(4); // the repeat reached the homeserver, which posted nothing
+  });
+
+  it('marks a failed send with a ref transient, one without not', async () => {
+    const { bot, mx } = await setup();
+    mx.failSends.push({ status: 502, posted: true }, { status: 502, posted: true });
+    const withRef = await bot.send({ text: 'x', ref: 'r1' }).catch((e: unknown) => e);
+    expect(isTransient(withRef)).toBe(true);
+    const without = await bot.send({ text: 'x' }).catch((e: unknown) => e);
+    expect(isTransient(without)).toBe(false);
+    // The retry with the ref gets the event the failed attempt posted.
+    expect(await bot.send({ text: 'x', ref: 'r1' })).toMatchObject({ message_id: '$sent1' });
+  });
+
+  it('uses ref-derived transaction ids for a question and its reactions', async () => {
+    const { bot, mx, core } = await setup();
+    const asked = await bot.ask({ text: 'Deploy?', ref: 'q1' });
+    core.state.delete(STATE_REFS);
+    const cfg = config();
+    const restarted = new MatrixBot(cfg, mx.api(cfg), core, () => undefined);
+    await restarted.init();
+    expect(await restarted.ask({ text: 'Deploy?', ref: 'q1' })).toEqual(asked);
+    const reactions = mx.of('PUT', `/rooms/${encodeURIComponent(ROOM)}/send/m.reaction/`);
+    const txns = reactions.map((c) => c.path.split('/').at(-1));
+    expect(txns.slice(0, 2)).toEqual(txns.slice(2));
+    expect(new Set(mx.txns.values()).size).toBe(3); // one question, two reactions
+  });
+
+  it('splits plain text over the size limit, resuming after a failed part', async () => {
+    const { bot, mx, core } = await setup({ emit_sent: true });
+    // Two bytes per "é": each paragraph fits, two of them do not.
+    const para = 'é'.repeat(MATRIX_TEXT_LIMIT / 2 - 10);
+    const text = `${para}\n\n${para}\n\n${para}`;
+    // The second part times out after the homeserver posted it.
+    mx.failSends.push(undefined, { status: 504, posted: true });
+    const err = await bot.send({ text, ref: 'long', reply_to: '$q' }).catch((e: unknown) => e);
+    expect(isTransient(err)).toBe(true);
+    const sent = await bot.send({ text, ref: 'long', reply_to: '$q' });
+    expect(sent).toEqual({
+      message_id: '$sent1',
+      chat_id: ROOM,
+      message_ids: ['$sent1', '$sent2', '$sent3'],
+    });
+    const calls = mx.sentMessages();
+    expect(calls.map((c) => c.body?.body)).toEqual([para, para, para, para]);
+    expect(sentTxns(mx)).toEqual([
+      expect.stringMatching(/p0$/) as string,
+      expect.stringMatching(/p1$/) as string,
+      expect.stringMatching(/p1$/) as string,
+      expect.stringMatching(/p2$/) as string,
+    ]);
+    expect(calls[0]?.body?.['m.relates_to']).toEqual({ 'm.in_reply_to': { event_id: '$q' } });
+    expect(calls[3]?.body).not.toHaveProperty('m.relates_to');
+    expect(
+      core.ofType('chat.sent').map((e) => (e.payload as { part: number; parts: number }).part),
+    ).toEqual([1, 2, 3]);
+  });
+
+  it('shows typing for five seconds, and clears it with the next message', async () => {
+    const { bot, mx } = await setup();
+    expect(await bot.typing({ chat_id: '#ops:example.org' })).toEqual({ chat_id: OTHER });
+    await bot.typing({});
+    await bot.send({ text: 'done' });
+    await bot.send({ text: 'and again' });
+    const typing = mx.of('PUT', '/rooms/').filter((c) => c.path.includes('/typing/'));
+    expect(typing.map((c) => [decodeURIComponent(c.path), c.body])).toEqual([
+      [`/rooms/${OTHER}/typing/${ME}`, { typing: true, timeout: 5000 }],
+      [`/rooms/${ROOM}/typing/${ME}`, { typing: true, timeout: 5000 }],
+      [`/rooms/${ROOM}/typing/${ME}`, { typing: false }],
+    ]);
+    await expect(bot.typing({ chat_id: '!evil:x' })).rejects.toThrow(/not the configured/);
   });
 });

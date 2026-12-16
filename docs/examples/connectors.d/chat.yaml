@@ -11,8 +11,8 @@
 name: chat
 exec: ["247-agent-connector-chat"]
 transport: stdio
-emits: [chat.message, chat.reply]
-ops: [send, ask]
+emits: [chat.message, chat.reply, chat.sent]   # chat.sent only with emit_sent: true
+ops: [send, ask, typing]
 config:
   token: "${secrets.chat_token}"        # from @BotFather
   chat_id: "${secrets.chat_id}"         # the one chat the bot listens to and posts in
@@ -22,4 +22,5 @@ config:
   # poll_timeout: 30                    # getUpdates long-poll seconds (0..50)
   # initial: none                       # first start: skip the backlog, or `all`
   # ask_options: [Approve, Reject]      # default buttons; the first one means approved
+  # emit_sent: false                    # true: a chat.sent event for every message send/ask post
 restart: { base: 1s, max: 60s }

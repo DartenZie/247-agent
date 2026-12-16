@@ -16,7 +16,10 @@ describe('parseConfig', () => {
       pending_limit: 200,
       api_base: 'https://api.telegram.org',
       timeout: 30_000,
+      emit_sent: false,
     });
+    expect(parseConfig({ token: 't', chat_id: 42, emit_sent: true }).emit_sent).toBe(true);
+    expect(() => parseConfig({ token: 't', chat_id: 42, emit_sent: 'yes' })).toThrow(/emit_sent/);
   });
 
   it('normalises chat ids to strings and accepts groups and channels', () => {
@@ -85,6 +88,7 @@ describe('parseConfig, matrix', () => {
       ask_options: ['Approve', 'Reject'],
       pending_limit: 200,
       timeout: 30_000,
+      emit_sent: false,
     });
   });
 

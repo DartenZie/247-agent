@@ -14,6 +14,7 @@ import {
   checkLlmTasks,
   checkSandboxes,
   isInside,
+  sentEventWarnings,
   type LlmCheckContext,
   type SandboxCheckContext,
 } from './crosscheck.js';
@@ -282,6 +283,46 @@ describe('agentToolWarnings', () => {
         manifests,
       ),
     ).toEqual([]);
+  });
+});
+
+describe('sentEventWarnings', () => {
+  const chat = (emit_sent: unknown) =>
+    manifest({ name: 'chat', exec: ['247-agent-connector-chat'], config: { emit_sent } });
+  const on = (name: string, trigger: Record<string, unknown>) =>
+    Task.parse({
+      name,
+      trigger: { kind: 'event', ...trigger },
+      action: { kind: 'shell', cmd: ['x'] },
+    });
+
+  it('warns about a wildcard trigger that matches chat.sent while emit_sent is on', () => {
+    const tasks = [
+      on('all_chat', { type: 'chat.*' }),
+      on('any_sent', { type_any: ['email.received', '*.sent'] }),
+      on('exact', { type: 'chat.sent' }),
+      on('messages', { type: 'chat.message' }),
+      on('other', { type: 'email.*' }),
+      shell,
+    ];
+    expect(sentEventWarnings(tasks, [chat(true)])).toEqual([
+      {
+        path: 'tasks[0].trigger.type',
+        task: 'all_chat',
+        message:
+          '"chat.*" matches chat.sent, which connector "chat" emits for every message it ' +
+          'posts (emit_sent: true): if this task posts through it, every message starts the ' +
+          'task again, and neither limits.max_event_depth nor limits.max_runs_per_chain ' +
+          'stops that; list the types it needs, or filter chat.sent out',
+      },
+      expect.objectContaining({ path: 'tasks[1].trigger.type_any[1]', task: 'any_sent' }),
+    ]);
+  });
+
+  it('is quiet while emit_sent is off or unset', () => {
+    const tasks = [on('all_chat', { type: 'chat.*' })];
+    expect(sentEventWarnings(tasks, [chat(false)])).toEqual([]);
+    expect(sentEventWarnings(tasks, manifests)).toEqual([]);
   });
 });
 

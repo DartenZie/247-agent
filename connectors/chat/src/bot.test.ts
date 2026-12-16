@@ -1,6 +1,8 @@
+import { isTransient } from '@247-agent/connector-sdk';
 import { describe, expect, it } from 'vitest';
 
-import { ChatBot, STATE_OFFSET, STATE_PENDING, whoAmI } from './bot.js';
+import { ChatBot, STATE_OFFSET, STATE_PENDING, TELEGRAM_TEXT_LIMIT, whoAmI } from './bot.js';
+import { REF_LIMIT, STATE_REFS } from './outbox.js';
 import { createTelegramApi, TelegramError } from './telegram.js';
 import {
   buttonData,
@@ -50,7 +52,7 @@ describe('send', () => {
   it('posts to the configured chat and returns the message id', async () => {
     const { tg, bot } = setup();
     const sent = await bot.send({ text: 'hi', parse_mode: 'HTML', reply_to: 3 });
-    expect(sent).toEqual({ message_id: 100, chat_id: '42' });
+    expect(sent).toEqual({ message_id: 100, chat_id: '42', message_ids: [100] });
     expect(tg.of('sendMessage')[0]?.params).toEqual({
       chat_id: '42',
       text: 'hi',
@@ -136,6 +138,7 @@ describe('ask and reply', () => {
         options: ['Approve', 'Reject'],
         nonce: expect.stringMatching(/^[0-9a-f]{8}$/) as string,
         chat_id: '42',
+        tap_only: false,
         asked_at: expect.any(String) as string,
       },
     });
@@ -472,5 +475,280 @@ describe('whoAmI', () => {
   it('reports the bot username', async () => {
     const { tg } = setup();
     expect(await whoAmI(tg.api)).toBe('@ops_bot');
+  });
+});
+
+describe('chat.sent', () => {
+  it('is off by default: send and ask emit nothing', async () => {
+    const { core, bot } = setup();
+    await bot.send({ text: 'hi' });
+    await bot.ask({ text: 'Deploy?' });
+    expect(core.events).toEqual([]);
+  });
+
+  it('reports every message send posts, with emit_sent on', async () => {
+    const { core, bot } = setup({ emit_sent: true });
+    const sent = await bot.send({
+      text: 'Published.',
+      reply_to: 7,
+      correlation_id: 'cor_1',
+      ref: 'turn-1',
+    });
+    expect(sent).toEqual({ message_id: 100, chat_id: '42', message_ids: [100] });
+    expect(core.events).toEqual([
+      {
+        type: 'chat.sent',
+        correlation_id: 'cor_1',
+        dedup_key: 'chat:sent:42:100',
+        payload: {
+          kind: 'message',
+          text: 'Published.',
+          message_id: 100,
+          chat_id: '42',
+          options: null,
+          tap_only: false,
+          correlation_id: 'cor_1',
+          ref: 'turn-1',
+          reply_to: 7,
+          part: 1,
+          parts: 1,
+          date: expect.any(String) as string,
+        },
+      },
+    ]);
+  });
+
+  it('reports a question with its options and tap_only, before any answer to it', async () => {
+    const { tg, core, bot } = setup({ emit_sent: true });
+    const asked = await bot.ask({
+      text: 'Deploy?',
+      correlation_id: 'cor_q',
+      options: ['Yes', 'No'],
+      tap_only: true,
+    });
+    await bot.handleUpdate(callbackUpdate(buttonData(tg), { message_id: asked.message_id }));
+    expect(core.events.map((e) => e.type)).toEqual(['chat.sent', 'chat.reply']);
+    expect(core.events[0]).toMatchObject({
+      correlation_id: 'cor_q',
+      dedup_key: 'chat:sent:42:100',
+      payload: {
+        kind: 'question',
+        text: 'Deploy?',
+        message_id: 100,
+        options: ['Yes', 'No'],
+        tap_only: true,
+        correlation_id: 'cor_q',
+        ref: null,
+        reply_to: null,
+        part: 1,
+        parts: 1,
+      },
+    });
+  });
+
+  it('never fails a message that was posted when the event cannot be emitted', async () => {
+    const { tg, core, lines, bot } = setup({ emit_sent: true });
+    core.emitEvent = () => Promise.reject(new Error('core down'));
+    await expect(bot.send({ text: 'hi' })).resolves.toMatchObject({ message_id: 100 });
+    await expect(bot.ask({ text: 'Deploy?' })).resolves.toMatchObject({ message_id: 101 });
+    expect(tg.of('sendMessage')).toHaveLength(2);
+    expect(lines.filter((l) => l.includes('could not emit chat.sent'))).toHaveLength(2);
+    expect(Object.keys(core.state.get(STATE_PENDING) as object)).toEqual(['42:101']);
+  });
+});
+
+describe('ref', () => {
+  it('returns the first result for a repeated ref and posts nothing', async () => {
+    const { tg, bot } = setup();
+    const first = await bot.send({ text: 'hi', ref: 'r1' });
+    const again = await bot.send({ text: 'hi', ref: 'r1' });
+    expect(again).toEqual(first);
+    expect(tg.of('sendMessage')).toHaveLength(1);
+    await bot.send({ text: 'hi', ref: 'r2' });
+    await bot.send({ text: 'hi' });
+    await bot.send({ text: 'hi' });
+    expect(tg.of('sendMessage')).toHaveLength(4);
+  });
+
+  it('remembers refs across a restart', async () => {
+    const { cfg, tg, core, bot } = setup();
+    const first = await bot.send({ text: 'hi', ref: 'r1' });
+    const asked = await bot.ask({ text: 'Deploy?', ref: 'q1' });
+    const restarted = new ChatBot(cfg, tg.api, core, () => undefined);
+    expect(await restarted.send({ text: 'hi', ref: 'r1' })).toEqual(first);
+    expect(await restarted.ask({ text: 'Deploy?', ref: 'q1' })).toEqual(asked);
+    expect(tg.of('sendMessage')).toHaveLength(2);
+    expect(core.state.get(STATE_REFS)).toMatchObject({
+      r1: { op: 'send', chat_id: '42', message_ids: [100], parts: 1 },
+      q1: { op: 'ask', chat_id: '42', message_ids: [101], options: ['Approve', 'Reject'] },
+    });
+  });
+
+  it('posts once when two calls with the same ref race', async () => {
+    const { tg, core, bot } = setup();
+    slowCore(core);
+    const [a, b] = await Promise.all([
+      bot.send({ text: 'hi', ref: 'r1' }),
+      bot.send({ text: 'hi', ref: 'r1' }),
+    ]);
+    expect(a).toEqual(b);
+    expect(tg.of('sendMessage')).toHaveLength(1);
+  });
+
+  it('posts again after a failed first attempt', async () => {
+    const { tg, bot } = setup();
+    tg.failNext('sendMessage', 429, 'Too Many Requests');
+    await expect(bot.send({ text: 'hi', ref: 'r1' })).rejects.toThrow(/Too Many Requests/);
+    await expect(bot.send({ text: 'hi', ref: 'r1' })).resolves.toMatchObject({ message_id: 100 });
+  });
+
+  it('refuses a ref that another op used', async () => {
+    const { bot } = setup();
+    await bot.send({ text: 'hi', ref: 'r1' });
+    await expect(bot.ask({ text: 'Deploy?', ref: 'r1' })).rejects.toThrow(
+      /ref "r1" was used by send/,
+    );
+  });
+
+  it('re-emits the chat.sent a crash may have lost, which the core deduplicates', async () => {
+    const { cfg, tg, core, bot } = setup({ emit_sent: true });
+    const emit = core.emitEvent.bind(core);
+    core.emitEvent = () => Promise.reject(new Error('the process died here'));
+    await bot.send({ text: 'hi', ref: 'r1' });
+    await bot.ask({ text: 'Deploy?', ref: 'q1', correlation_id: 'cor_q' });
+    expect(core.events).toEqual([]);
+    core.emitEvent = emit;
+    const restarted = new ChatBot(cfg, tg.api, core, () => undefined);
+    await restarted.send({ text: 'hi', ref: 'r1' });
+    await restarted.ask({ text: 'Deploy?', ref: 'q1', correlation_id: 'cor_q' });
+    await restarted.send({ text: 'hi', ref: 'r1' });
+    expect(tg.of('sendMessage')).toHaveLength(2);
+    expect(core.ofType('chat.sent').map((e) => [e.dedup_key, e.payload])).toEqual([
+      ['chat:sent:42:100', expect.objectContaining({ kind: 'message', ref: 'r1', text: 'hi' })],
+      [
+        'chat:sent:42:101',
+        expect.objectContaining({ kind: 'question', ref: 'q1', options: ['Approve', 'Reject'] }),
+      ],
+    ]);
+  });
+
+  it('keeps the newest refs only', async () => {
+    const { tg, core, bot } = setup();
+    for (let i = 0; i <= REF_LIMIT; i++) {
+      await bot.send({ text: 'x', ref: `r${String(i)}` });
+    }
+    const refs = core.state.get(STATE_REFS) as Record<string, unknown>;
+    expect(Object.keys(refs)).toHaveLength(REF_LIMIT);
+    expect(refs).not.toHaveProperty('r0');
+    await bot.send({ text: 'x', ref: `r${String(REF_LIMIT)}` });
+    expect(tg.of('sendMessage')).toHaveLength(REF_LIMIT + 1);
+  });
+
+  it('still answers the call when the ref cannot be stored', async () => {
+    const { core, lines, bot } = setup();
+    core.putState = () => Promise.reject(new Error('core down'));
+    await expect(bot.send({ text: 'hi', ref: 'r1' })).resolves.toMatchObject({ message_id: 100 });
+    expect(lines.some((l) => l.includes('could not store'))).toBe(true);
+  });
+});
+
+describe('splitting', () => {
+  const para = (c: string) => c.repeat(3000);
+
+  it('splits plain text over 4096 characters at paragraphs, one chat.sent per part', async () => {
+    const { tg, core, bot } = setup({ emit_sent: true });
+    const text = [para('a'), para('b'), para('c')].join('\n\n');
+    const sent = await bot.send({ text, reply_to: 5, ref: 'long', correlation_id: 'cor_l' });
+    expect(sent).toEqual({ message_id: 100, chat_id: '42', message_ids: [100, 101, 102] });
+    const calls = tg.of('sendMessage').map((c) => c.params);
+    expect(calls.map((p) => p.text)).toEqual([para('a'), para('b'), para('c')]);
+    expect(calls[0]).toHaveProperty('reply_parameters', { message_id: 5 });
+    expect(calls[1]).not.toHaveProperty('reply_parameters');
+    expect(
+      core.ofType('chat.sent').map((e) => {
+        const p = e.payload as Record<string, unknown>;
+        return [p.message_id, p.ref, p.part, p.parts, p.reply_to, e.correlation_id];
+      }),
+    ).toEqual([
+      [100, 'long', 1, 3, 5, 'cor_l'],
+      [101, 'long', 2, 3, null, 'cor_l'],
+      [102, 'long', 3, 3, null, 'cor_l'],
+    ]);
+    expect(TELEGRAM_TEXT_LIMIT).toBe(4096);
+  });
+
+  it('sends text with a parse_mode as one message, never split', async () => {
+    const { tg, bot } = setup();
+    const text = `<b>${'x'.repeat(5000)}</b>`;
+    tg.failNext('sendMessage', 400, 'Bad Request: message is too long');
+    await expect(bot.send({ text, parse_mode: 'HTML' })).rejects.toThrow(/too long/);
+    expect(tg.of('sendMessage').map((c) => c.params.text)).toEqual([text]);
+  });
+
+  /** Fails the `n`th sendMessage (1-based) as a refused connection, a transient error. */
+  function failSend(tg: FakeTelegram, n: number): void {
+    let calls = 0;
+    tg.respond('sendMessage', () => {
+      calls += 1;
+      if (calls === n) {
+        throw Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED' });
+      }
+      return { message_id: 100 + calls };
+    });
+  }
+
+  it('resumes a split message after the part that was posted last', async () => {
+    const { tg, core, bot } = setup({ emit_sent: true });
+    const text = [para('a'), para('b'), para('c')].join('\n\n');
+    failSend(tg, 2);
+    const err = await bot.send({ text, ref: 'long' }).catch((e: unknown) => e);
+    expect(isTransient(err)).toBe(true);
+    const sent = await bot.send({ text, ref: 'long' });
+    expect(tg.of('sendMessage').map((c) => String(c.params.text)[0])).toEqual(['a', 'b', 'b', 'c']);
+    expect(sent).toEqual({ message_id: 101, chat_id: '42', message_ids: [101, 103, 104] });
+    expect(core.ofType('chat.sent').map((e) => (e.payload as { part: number }).part)).toEqual([
+      1, 2, 3,
+    ]);
+  });
+
+  it('without a ref, fails a partly posted message for good', async () => {
+    const { tg, bot } = setup();
+    failSend(tg, 2);
+    const err = await bot
+      .send({ text: [para('a'), para('b')].join('\n\n') })
+      .catch((e: unknown) => e);
+    expect((err as Error).message).toMatch(/posted 1 of 2 parts.*ECONNREFUSED/);
+    expect(isTransient(err)).toBe(false);
+  });
+});
+
+describe('typing', () => {
+  it('shows the typing indicator in the configured or an allowed chat', async () => {
+    const { tg, bot } = setup({ allowed_chat_ids: [43] });
+    expect(await bot.typing({})).toEqual({ chat_id: '42' });
+    expect(await bot.typing({ chat_id: 43 })).toEqual({ chat_id: '43' });
+    expect(tg.of('sendChatAction').map((c) => c.params)).toEqual([
+      { chat_id: '42', action: 'typing' },
+      { chat_id: '43', action: 'typing' },
+    ]);
+    await expect(bot.typing({ chat_id: 44 })).rejects.toThrow(/not the configured/);
+  });
+});
+
+describe('tap_only', () => {
+  it('is stored with the question; a tap or a quoted reply still answers it', async () => {
+    const { tg, core, bot } = setup();
+    const a = await bot.ask({ text: 'A?', correlation_id: 'cor_a', tap_only: true });
+    const b = await bot.ask({ text: 'B?', correlation_id: 'cor_b', tap_only: true });
+    await bot.ask({ text: 'C?' });
+    const pending = core.state.get(STATE_PENDING) as Record<string, { tap_only: boolean }>;
+    expect(Object.values(pending).map((q) => q.tap_only)).toEqual([true, true, false]);
+    const tapB = firstButton(tg.of('sendMessage')[1]?.params ?? {}) ?? '';
+    await bot.handleUpdate(callbackUpdate(tapB, { message_id: b.message_id }));
+    await bot.handleUpdate(messageUpdate('reject', { reply_to: a.message_id }));
+    expect(core.ofType('chat.reply').map((e) => [e.correlation_id, e.payload])).toEqual([
+      ['cor_b', expect.objectContaining({ choice: 'Approve' })],
+      ['cor_a', expect.objectContaining({ choice: 'Reject' })],
+    ]);
   });
 });
