@@ -29,7 +29,7 @@ defaults:
   agent: { connector: claude, max_tool_calls: 30, budget: { max_usd: 1.0 } }   # agent actions; work_dir defaults to work/ next to db
 secrets: { backend: systemd-credentials }
 budgets: { daily_usd: 10 }          # global cap per UTC day on model spend
-retention: { events: 90d, runs: 90d, workspaces: 7d, interval: 1h }   # + ledger (defaults to runs); `never` keeps a kind forever
+retention: { events: 90d, runs: 90d, workspaces: 7d, interval: 1h }   # + ledger (defaults to runs), conversations (never); `never` keeps a kind forever
 ```
 
 Relative `db`, `socket`, `tasks` and `connectors` paths resolve against the directory

@@ -12,7 +12,7 @@ const keepFor = z.union([
 
 /**
  * `retention:` in agent.yaml (docs/internal/config.md): how long finished runs, ledger rows,
- * events and agent workspaces are kept before the retention pass deletes them. A run's
+ * events, agent workspaces and conversation entries are kept before the retention pass deletes them. A run's
  * ledger rows go with the run at the latest, so `ledger` cannot exceed `runs`; an event
  * stays as long as a kept run references it, whatever `events` says.
  */
@@ -26,6 +26,11 @@ export const Retention = z
     ledger: keepFor.optional(),
     /** `work/<run_id>` directories of runs finished longer ago than this (or with no run). */
     workspaces: keepFor.default('7d'),
+    /**
+     * Conversation entries of the `chat` action older than this, except those of a
+     * conversation a turn holds. The same text also lives in events and model inputs.
+     */
+    conversations: keepFor.default('never'),
     /** How often the pass runs; it also runs once at start. */
     interval: z.string().regex(DURATION, 'durations look like 30m, 1h, 24h').default('1h'),
   })
@@ -69,6 +74,7 @@ export interface RetentionPolicy {
   runsMs: number | undefined;
   ledgerMs: number | undefined;
   workspacesMs: number | undefined;
+  conversationsMs: number | undefined;
   intervalMs: number;
 }
 
@@ -82,6 +88,7 @@ export function retentionPolicy(cfg: RetentionConfig): RetentionPolicy {
     runsMs: ms(cfg.runs),
     ledgerMs: ms(cfg.ledger ?? cfg.runs),
     workspacesMs: ms(cfg.workspaces),
+    conversationsMs: ms(cfg.conversations),
     intervalMs: parseDuration(cfg.interval),
   };
 }

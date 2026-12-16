@@ -1,0 +1,857 @@
+import type { Database, Statement } from 'better-sqlite3';
+
+import { ACTIVE_STATUSES, type JsonValue, type RunRecord } from './types.js';
+
+/**
+ * Conversations of the `chat` action (docs/internal/store.md): one per connector and chat,
+ * with the position up to which its chat events were read, a rolling summary and the run
+ * that holds it; their entries are append-only and searchable. Runners reach this only
+ * through `ConversationsPort` (`ctx.conversations`).
+ */
+
+/** The event types a conversation reads, in dispatch order, after its cursor. */
+export const CONVERSATION_EVENT_TYPES = ['chat.message', 'chat.reply', 'chat.sent'] as const;
+
+/**
+ * Who an entry is from: a person in the chat (`chat.message`, `chat.reply`), the
+ * conversation's model, a tool result, or the daemon itself (what other tasks posted to
+ * the chat, a note the runner adds).
+ */
+export type ConversationRole = 'user' | 'assistant' | 'tool' | 'daemon';
+
+/** A conversation is the action's connector plus the chat's id. */
+export interface ConversationKey {
+  connector: string;
+  chat_id: string;
+}
+
+export interface ConversationRecord {
+  id: number;
+  connector: string;
+  chat_id: string;
+  /** The `seq` of the last event the conversation has read. */
+  cursor: number;
+  summary: string | null;
+  /** The id of the last entry the summary covers; null before the first compaction. */
+  summary_upto: number | null;
+  /** The run that holds the conversation; null when free. */
+  held_by: string | null;
+  /** The input size the provider reported for the conversation's last model call. */
+  input_tokens: number | null;
+  /** When an entry was last added. */
+  last_activity: string;
+  created_at: string;
+}
+
+export interface ConversationEntry {
+  id: number;
+  conversation_id: number;
+  role: ConversationRole;
+  /**
+   * What the entry is. The port records `message` (`chat.message`), `reply` (`chat.reply`)
+   * and `sent` (`chat.sent` of another sender); a runner names its own (`text`,
+   * `tool_call`, `tool_result`, `note`, …).
+   */
+  kind: string;
+  /** The plain text; this is what history search indexes. */
+  text: string | null;
+  /** Structured details: the event's payload without its text, a tool call's input. */
+  content: JsonValue | null;
+  /** The provider's raw content, so a turn can be replayed as the provider requires. */
+  raw: JsonValue | null;
+  /** The chat's message id, as text (Telegram numbers and Matrix ids alike). */
+  message_id: string | null;
+  /** The idempotency `ref` the message was sent with. */
+  ref: string | null;
+  /** The event the entry was read from. */
+  event_id: string | null;
+  /** The run that read or wrote the entry; it may since have been deleted by retention. */
+  run_id: string | null;
+  tool_call_id: string | null;
+  ts: string;
+}
+
+/** What a runner appends; the port sets the conversation, the run and the time. */
+export interface NewConversationEntry {
+  role: ConversationRole;
+  kind: string;
+  text?: string | null | undefined;
+  content?: JsonValue | undefined;
+  raw?: JsonValue | undefined;
+  message_id?: string | number | null | undefined;
+  ref?: string | null | undefined;
+  event_id?: string | null | undefined;
+  tool_call_id?: string | null | undefined;
+}
+
+export interface EntryFilter {
+  /** Entries with `id > after`. */
+  after?: number | undefined;
+  /** Only the entries this run read or wrote. */
+  run_id?: string | undefined;
+  /** Capped at 5000; default 1000. */
+  limit?: number | undefined;
+}
+
+export type AcquireResult =
+  | {
+      /** The calling run holds the conversation (it took it, or held it already). */
+      status: 'held';
+      conversation: ConversationRecord;
+      /** The run that held it before and is no longer queued, running or waiting (or gone). */
+      taken_from?: string | undefined;
+      /**
+       * Before this call the run read or wrote an entry, or took over messages: an earlier
+       * attempt started its turn, and what it did is in `entries(id, { run_id })`. Resume it;
+       * do not repeat an effect it already recorded.
+       */
+      turn_started: boolean;
+    }
+  | {
+      /**
+       * Another active run holds it. Park on that run's lifecycle event
+       * (`task.<holder_task>.*` with `payload.run_id == holder`) and `acquire` again.
+       */
+      status: 'busy';
+      holder: string;
+      holder_task: string;
+      conversation: ConversationRecord;
+    }
+  | {
+      /**
+       * The caller was absorbed: `by` answers its trigger. That is the run that read it, or
+       * the run that took it over from a reader that was cancelled; it is active, succeeded,
+       * failed (its failure message covers the message) or no longer exists.
+       */
+      status: 'read';
+      by: string;
+      conversation: ConversationRecord;
+    };
+
+export interface CatchUpOptions {
+  /**
+   * Stop before the first unread `chat.message`: it belongs to its own run, which will
+   * answer it. An event turn reads this way, since it may not act on a person's message.
+   */
+  stopBeforeMessage?: boolean | undefined;
+}
+
+/**
+ * `ctx.conversations`: the only way a runner reaches conversations. Bound to the run, so
+ * every write names it; reads and writes that need the hold throw when another run has it.
+ */
+export interface ConversationsPort {
+  /**
+   * Finds or creates the conversation and takes its hold (docs/internal/store.md). Answers
+   * `read` when another run answers the run's trigger, `busy` when another active run
+   * holds the conversation, `held` otherwise. A hold left by a run that is no longer
+   * queued, running or waiting (or no longer exists) is taken over. A new conversation
+   * starts just before the earliest chat event of this chat that triggered an active run of
+   * the caller's task, not at the start of the event history. When it holds, the caller's
+   * own trigger is recorded if the cursor had already passed it, so it is never skipped.
+   * A caller whose trigger is a `chat.message` also takes over every person's message that
+   * a cancelled run had read: they are in its window, and it answers them.
+   *
+   * The trigger may therefore already be in the window when the turn starts, and `catchUp`
+   * then returns nothing new: a runner builds its turn from `entries`, never from what
+   * `catchUp` returned.
+   */
+  acquire(key: ConversationKey): AcquireResult;
+  /**
+   * Holder only. Reads the conversation's chat events after its cursor in dispatch order
+   * (`chat.message`, `chat.reply`, `chat.sent` with its `chat_id`, from its connector or
+   * from a source that is no configured connector), records them and moves the cursor, in
+   * one transaction. Returns the new entries.
+   */
+  catchUp(conversationId: number, opts?: CatchUpOptions): ConversationEntry[];
+  /**
+   * Holder only. Appends an entry. Idempotent: when an entry with the same chat message id,
+   * the same `ref` (appended by a runner), the same event, or the same tool call id and kind
+   * exists, that entry is returned with `created: false`; it throws when that entry's role,
+   * kind or text differ. Append a message before sending it: a `chat.sent` with its `ref` is
+   * then not recorded. Read either way, an entry read from a `chat.sent` whose `ref` names an
+   * entry a runner appended is left out of `entries` and `search`.
+   */
+  append(
+    conversationId: number,
+    entry: NewConversationEntry,
+  ): { entry: ConversationEntry; created: boolean };
+  /** Lets the conversation go. Does nothing when the run does not hold it. */
+  release(conversationId: number): void;
+  get(conversationId: number): ConversationRecord | undefined;
+  /** Entries in order, oldest first. */
+  entries(conversationId: number, filter?: EntryFilter): ConversationEntry[];
+  /**
+   * Full-text search over the entries' text, best match first: case and diacritics are
+   * ignored and each word matches as a prefix. The input is words, never query syntax.
+   */
+  search(
+    conversationId: number,
+    query: string,
+    opts?: { limit?: number | undefined },
+  ): ConversationEntry[];
+  /** Holder only. The rolling summary and the id of the last entry it covers. */
+  setSummary(conversationId: number, summary: string | null, upto: number | null): void;
+  /** Holder only. The input size the provider reported for the last model call. */
+  setInputTokens(conversationId: number, tokens: number): void;
+  /**
+   * The conversation of `connector` that the chain of `eventId` belongs to: the one whose
+   * chat event (`chat.message`, `chat.reply`, `chat.sent`) is the root of the chain, when
+   * that root is one `connector`'s conversations read. Undefined otherwise, or when the
+   * root is gone. This is how an event turn finds its conversation.
+   */
+  keyFor(eventId: string, connector: string): ConversationKey | undefined;
+}
+
+interface EntryRow extends Omit<ConversationEntry, 'content' | 'raw'> {
+  content: string | null;
+  raw: string | null;
+}
+
+function rowToEntry(row: unknown): ConversationEntry {
+  const r = row as EntryRow;
+  return {
+    ...r,
+    content: r.content === null ? null : (JSON.parse(r.content) as JsonValue),
+    raw: r.raw === null ? null : (JSON.parse(r.raw) as JsonValue),
+  };
+}
+
+function json(value: JsonValue | undefined): string | null {
+  return value === undefined || value === null ? null : JSON.stringify(value);
+}
+
+function idText(value: unknown): string | null {
+  return typeof value === 'number' || typeof value === 'string' ? String(value) : null;
+}
+
+/**
+ * Turns what a person typed into an FTS5 query: every run of letters, digits and marks
+ * becomes a quoted prefix term, the terms joined by AND. Quoting leaves no operator, column
+ * filter or parenthesis for the input to smuggle in. Undefined when there is no word.
+ */
+export function ftsQuery(input: string): string | undefined {
+  const words = input.normalize('NFC').match(/[\p{L}\p{N}\p{M}]+/gu) ?? [];
+  if (words.length === 0) {
+    return undefined;
+  }
+  return words
+    .slice(0, 32)
+    .map((w) => `"${w.replaceAll('"', '""')}"*`)
+    .join(' ');
+}
+
+const ACTIVE = ACTIVE_STATUSES.map((s) => `'${s}'`).join(',');
+const TYPES = CONVERSATION_EVENT_TYPES.map((t) => `'${t}'`).join(',');
+
+/** The chat events of one conversation: its chat, from its connector or from no configured one. */
+const BELONGS = (e: string): string => `${e}.type IN (${TYPES})
+  AND CAST(json_extract(${e}.payload, '$.chat_id') AS TEXT) = @chat_id
+  AND (${e}.source = @connector OR ${e}.source NOT IN (SELECT value FROM json_each(@connectors)))`;
+
+/**
+ * Leaves out an entry read from a `chat.sent` whose `ref` names an entry a runner appended:
+ * the runner's entry is that message (its parts were read before it was appended).
+ */
+const VISIBLE = `NOT (e.event_id IS NOT NULL AND e.ref IS NOT NULL AND EXISTS (
+  SELECT 1 FROM conversation_entries o
+  WHERE o.conversation_id = e.conversation_id AND o.ref = e.ref AND o.event_id IS NULL))`;
+
+/** The run a port is bound to. */
+export interface BoundRun {
+  id: string;
+  task: string;
+  event_id: string;
+}
+
+interface EventRow {
+  seq: number;
+  id: string;
+  type: string;
+  source: string;
+  ts: string;
+  payload: string;
+}
+
+export class ConversationStore {
+  private readonly byKeyStmt: Statement;
+  private readonly byIdStmt: Statement;
+  private readonly listStmt: Statement;
+  private readonly createStmt: Statement;
+  private readonly holdStmt: Statement;
+  private readonly releaseStmt: Statement;
+  private readonly cursorStmt: Statement;
+  private readonly activityStmt: Statement;
+  private readonly summaryStmt: Statement;
+  private readonly inputStmt: Statement;
+  private readonly runStmt: Statement;
+  private readonly answererStmt: Statement;
+  private readonly didStmt: Statement;
+  private readonly orphansStmt: Statement;
+  private readonly handOverStmt: Statement;
+  private readonly eventStmt: Statement;
+  private readonly rootStmt: Statement;
+  private readonly maxSeqStmt: Statement;
+  private readonly startStmt: Statement;
+  private readonly unreadStmt: Statement;
+  private readonly insertEntryStmt: Statement;
+  private readonly entryByIdStmt: Statement;
+  private readonly entryByRefStmt: Statement;
+  private readonly entryByMessageStmt: Statement;
+  private readonly entryByEventStmt: Statement;
+  private readonly entryByToolStmt: Statement;
+  private readonly entriesStmt: Statement;
+  private readonly entriesOfRunStmt: Statement;
+  private readonly searchStmt: Statement;
+  private readonly purgeStmt: Statement;
+  private readonly db: Database;
+
+  constructor(db: Database) {
+    this.db = db;
+    this.byKeyStmt = db.prepare('SELECT * FROM conversations WHERE connector = ? AND chat_id = ?');
+    this.byIdStmt = db.prepare('SELECT * FROM conversations WHERE id = ?');
+    this.listStmt = db.prepare(
+      'SELECT * FROM conversations ORDER BY last_activity DESC, id DESC LIMIT ?',
+    );
+    this.createStmt = db.prepare(
+      `INSERT INTO conversations (connector, chat_id, cursor, last_activity, created_at)
+       VALUES (@connector, @chat_id, @cursor, @now, @now)`,
+    );
+    this.holdStmt = db.prepare('UPDATE conversations SET held_by = ? WHERE id = ?');
+    this.releaseStmt = db.prepare(
+      'UPDATE conversations SET held_by = NULL WHERE id = ? AND held_by = ?',
+    );
+    this.cursorStmt = db.prepare('UPDATE conversations SET cursor = ? WHERE id = ?');
+    this.activityStmt = db.prepare('UPDATE conversations SET last_activity = ? WHERE id = ?');
+    this.summaryStmt = db.prepare(
+      'UPDATE conversations SET summary = ?, summary_upto = ? WHERE id = ?',
+    );
+    this.inputStmt = db.prepare('UPDATE conversations SET input_tokens = ? WHERE id = ?');
+    this.runStmt = db.prepare('SELECT task, status FROM runs WHERE id = ?');
+    this.answererStmt = db.prepare('SELECT run_id FROM conversation_handovers WHERE entry_id = ?');
+    this.didStmt = db.prepare(
+      `SELECT EXISTS (SELECT 1 FROM conversation_entries WHERE conversation_id = @id AND run_id = @run)
+           OR EXISTS (SELECT 1 FROM conversation_handovers h
+                      JOIN conversation_entries e ON e.id = h.entry_id
+                      WHERE e.conversation_id = @id AND h.run_id = @run) AS did`,
+    );
+    // A person's message whose answering run (the reader, or the run it was handed to) was
+    // cancelled: nobody answers it unless the next holder takes it over.
+    this.orphansStmt = db
+      .prepare(
+        `SELECT e.id FROM conversation_entries e
+       LEFT JOIN conversation_handovers h ON h.entry_id = e.id
+       JOIN runs r ON r.id = COALESCE(h.run_id, e.run_id)
+       WHERE e.conversation_id = ? AND e.role = 'user' AND e.kind = 'message'
+         AND r.status = 'cancelled'`,
+      )
+      .pluck();
+    this.handOverStmt = db.prepare(
+      `INSERT INTO conversation_handovers (entry_id, run_id) VALUES (?, ?)
+       ON CONFLICT (entry_id) DO UPDATE SET run_id = excluded.run_id`,
+    );
+    this.eventStmt = db.prepare(
+      'SELECT seq, id, type, source, ts, payload FROM events WHERE id = ?',
+    );
+    this.rootStmt = db.prepare('SELECT COALESCE(root_id, id) AS root FROM events WHERE id = ?');
+    this.maxSeqStmt = db.prepare('SELECT MAX(seq) AS seq FROM events');
+    // Where a new conversation starts: the earliest of its chat events that started an
+    // active run of the caller's task, so a run adopted before an earlier one loses nothing.
+    this.startStmt = db.prepare(
+      `SELECT MIN(e.seq) AS seq FROM runs r JOIN events e ON e.id = r.event_id
+       WHERE r.task = @task AND r.status IN (${ACTIVE}) AND ${BELONGS('e')}`,
+    );
+    // `events_type_seq` serves the type and seq range; the chat and the source are checked
+    // on those rows, so a read behind many events of other chats costs a scan of them.
+    this.unreadStmt = db.prepare(
+      `SELECT seq, id, type, source, ts, payload FROM events e
+       WHERE e.seq > @cursor AND ${BELONGS('e')} ORDER BY e.seq`,
+    );
+    this.insertEntryStmt = db.prepare(
+      `INSERT INTO conversation_entries
+         (conversation_id, role, kind, text, content, raw, message_id, ref, event_id, run_id, tool_call_id, ts)
+       VALUES (@conversation_id, @role, @kind, @text, @content, @raw, @message_id, @ref, @event_id, @run_id, @tool_call_id, @ts)
+       ON CONFLICT DO NOTHING`,
+    );
+    this.entryByIdStmt = db.prepare('SELECT * FROM conversation_entries WHERE id = ?');
+    this.entryByRefStmt = db.prepare(
+      `SELECT * FROM conversation_entries
+       WHERE conversation_id = ? AND ref = ? AND event_id IS NULL`,
+    );
+    this.entryByMessageStmt = db.prepare(
+      'SELECT * FROM conversation_entries WHERE conversation_id = ? AND message_id = ?',
+    );
+    this.entryByEventStmt = db.prepare(
+      'SELECT * FROM conversation_entries WHERE conversation_id = ? AND event_id = ?',
+    );
+    this.entryByToolStmt = db.prepare(
+      `SELECT * FROM conversation_entries
+       WHERE conversation_id = ? AND tool_call_id = ? AND kind = ?`,
+    );
+    this.entriesStmt = db.prepare(
+      `SELECT * FROM conversation_entries e WHERE e.conversation_id = ? AND e.id > ? AND ${VISIBLE}
+       ORDER BY e.id LIMIT ?`,
+    );
+    this.entriesOfRunStmt = db.prepare(
+      `SELECT * FROM conversation_entries e
+       WHERE e.conversation_id = ? AND e.id > ? AND e.run_id = ? AND ${VISIBLE}
+       ORDER BY e.id LIMIT ?`,
+    );
+    this.searchStmt = db.prepare(
+      `SELECT e.* FROM conversation_entries_fts f
+       JOIN conversation_entries e ON e.id = f.rowid
+       WHERE conversation_entries_fts MATCH @query AND e.conversation_id = @conversation_id
+         AND ${VISIBLE}
+       ORDER BY f.rank, e.id DESC LIMIT @limit`,
+    );
+    // Never the entries of a conversation an active run holds: its turn may be reading them.
+    this.purgeStmt = db.prepare(
+      `DELETE FROM conversation_entries WHERE id IN (
+         SELECT e.id FROM conversation_entries e
+         WHERE e.ts < @before
+           AND e.conversation_id NOT IN (
+             SELECT c.id FROM conversations c JOIN runs r ON r.id = c.held_by
+             WHERE r.status IN (${ACTIVE}))
+         ORDER BY e.id LIMIT @limit)`,
+    );
+  }
+
+  private tx<T>(fn: () => T): T {
+    return this.db.transaction(fn).immediate();
+  }
+
+  find(key: ConversationKey): ConversationRecord | undefined {
+    return this.byKeyStmt.get(key.connector, key.chat_id) as ConversationRecord | undefined;
+  }
+
+  getById(id: number): ConversationRecord | undefined {
+    return this.byIdStmt.get(id) as ConversationRecord | undefined;
+  }
+
+  /** Most recently active first. Capped at 1000; default 100. */
+  list(limit = 100): ConversationRecord[] {
+    return this.listStmt.all(Math.min(Math.max(limit, 1), 1000)) as ConversationRecord[];
+  }
+
+  /** The task of `runId` when it is queued, running or waiting; undefined otherwise or when gone. */
+  private activeTask(runId: string): string | undefined {
+    const row = this.runStmt.get(runId) as { task: string; status: string } | undefined;
+    return row !== undefined && (ACTIVE_STATUSES as readonly string[]).includes(row.status)
+      ? row.task
+      : undefined;
+  }
+
+  private params(key: ConversationKey, connectors: readonly string[]): Record<string, string> {
+    return {
+      chat_id: key.chat_id,
+      connector: key.connector,
+      connectors: JSON.stringify(connectors),
+    };
+  }
+
+  /** See `ConversationsPort.acquire`. */
+  acquire(
+    key: ConversationKey,
+    run: BoundRun,
+    connectors: readonly string[],
+    now: string,
+  ): AcquireResult {
+    return this.tx(() => {
+      const trigger = this.eventStmt.get(run.event_id) as EventRow | undefined;
+      let conv = this.find(key) ?? this.create(key, run, trigger, connectors, now);
+      const by = trigger === undefined ? undefined : this.answeredBy(conv.id, trigger.id, run.id);
+      if (conv.held_by !== run.id) {
+        if (by !== undefined) {
+          return { status: 'read', by, conversation: conv };
+        }
+        const previous = conv.held_by;
+        const holderTask = previous === null ? undefined : this.activeTask(previous);
+        if (previous !== null && holderTask !== undefined) {
+          return { status: 'busy', holder: previous, holder_task: holderTask, conversation: conv };
+        }
+        this.holdStmt.run(run.id, conv.id);
+        conv = { ...conv, held_by: run.id };
+        if (previous !== null) {
+          return { ...this.held(conv, run, trigger, connectors, now), taken_from: previous };
+        }
+      } else if (by !== undefined) {
+        // Held already, yet another run answers the trigger: it is that run's, not this turn's.
+        this.releaseStmt.run(conv.id, run.id);
+        return { status: 'read', by, conversation: conv };
+      }
+      return this.held(conv, run, trigger, connectors, now);
+    });
+  }
+
+  /**
+   * The run other than `runId` that answers the trigger's entry: the run it was handed over
+   * to, or else the run that read it, unless that run was cancelled. Undefined when there is
+   * no entry, or nobody else answers it.
+   */
+  private answeredBy(conversationId: number, eventId: string, runId: string): string | undefined {
+    const entry = this.entryByEvent(conversationId, eventId);
+    if (entry === undefined) {
+      return undefined;
+    }
+    const handedTo = (this.answererStmt.get(entry.id) as { run_id: string } | undefined)?.run_id;
+    const answerer = handedTo ?? entry.run_id;
+    if (answerer === null || answerer === runId) {
+      return undefined;
+    }
+    const status = (this.runStmt.get(answerer) as { status: string } | undefined)?.status;
+    return status === 'cancelled' ? undefined : answerer;
+  }
+
+  /**
+   * The `held` answer. Records the trigger when the cursor passed it unread (a run of an
+   * earlier message took the hold first), so a holder's own message is never skipped, and,
+   * for a person's message, takes over the messages a cancelled run read and never answered.
+   */
+  private held(
+    conv: ConversationRecord,
+    run: BoundRun,
+    trigger: EventRow | undefined,
+    connectors: readonly string[],
+    now: string,
+  ): Extract<AcquireResult, { status: 'held' }> {
+    const started = (this.didStmt.get({ id: conv.id, run: run.id }) as { did: number }).did === 1;
+    if (trigger !== undefined && this.belongs(conv, trigger, connectors)) {
+      if (
+        trigger.seq <= conv.cursor &&
+        this.entryByEvent(conv.id, trigger.id) === undefined &&
+        this.fromEvent(conv.id, trigger, run.id) !== undefined
+      ) {
+        this.activityStmt.run(now, conv.id);
+      }
+      if (trigger.type === 'chat.message') {
+        for (const id of this.orphansStmt.all(conv.id) as number[]) {
+          this.handOverStmt.run(id, run.id);
+        }
+      }
+    }
+    return {
+      status: 'held',
+      conversation: this.getById(conv.id) ?? conv,
+      turn_started: started,
+    };
+  }
+
+  private create(
+    key: ConversationKey,
+    run: BoundRun,
+    trigger: EventRow | undefined,
+    connectors: readonly string[],
+    now: string,
+  ): ConversationRecord {
+    const earliest = (
+      this.startStmt.get({ ...this.params(key, connectors), task: run.task }) as {
+        seq: number | null;
+      }
+    ).seq;
+    const at = Math.min(
+      trigger?.seq ?? Number.POSITIVE_INFINITY,
+      earliest ?? Number.POSITIVE_INFINITY,
+    );
+    const cursor = Number.isFinite(at)
+      ? at - 1
+      : ((this.maxSeqStmt.get() as { seq: number | null }).seq ?? 0);
+    const id = Number(this.createStmt.run({ ...key, cursor, now }).lastInsertRowid);
+    return {
+      id,
+      connector: key.connector,
+      chat_id: key.chat_id,
+      cursor,
+      summary: null,
+      summary_upto: null,
+      held_by: null,
+      input_tokens: null,
+      last_activity: now,
+      created_at: now,
+    };
+  }
+
+  private entryByEvent(conversationId: number, eventId: string): EntryRow | undefined {
+    return this.entryByEventStmt.get(conversationId, eventId) as EntryRow | undefined;
+  }
+
+  /** Whether `event` is one the conversation reads (the `BELONGS` conditions). */
+  private belongs(key: ConversationKey, event: EventRow, connectors: readonly string[]): boolean {
+    if (!(CONVERSATION_EVENT_TYPES as readonly string[]).includes(event.type)) {
+      return false;
+    }
+    const p = JSON.parse(event.payload) as JsonValue;
+    if (p === null || typeof p !== 'object' || Array.isArray(p)) {
+      return false;
+    }
+    if (idText(p.chat_id) !== key.chat_id) {
+      return false;
+    }
+    return event.source === key.connector || !connectors.includes(event.source);
+  }
+
+  /** See `ConversationsPort.keyFor`. */
+  keyFor(
+    eventId: string,
+    connector: string,
+    connectors: readonly string[],
+  ): ConversationKey | undefined {
+    const root = (this.rootStmt.get(eventId) as { root: string } | undefined)?.root;
+    const event =
+      root === undefined ? undefined : (this.eventStmt.get(root) as EventRow | undefined);
+    if (event === undefined) {
+      return undefined;
+    }
+    const p = JSON.parse(event.payload) as JsonValue;
+    const chatId =
+      p !== null && typeof p === 'object' && !Array.isArray(p) ? idText(p.chat_id) : null;
+    if (chatId === null) {
+      return undefined;
+    }
+    const key = { connector, chat_id: chatId };
+    return this.belongs(key, event, connectors) ? key : undefined;
+  }
+
+  /** Throws unless `runId` holds the conversation; returns it. */
+  private holding(conversationId: number, runId: string): ConversationRecord {
+    const conv = this.getById(conversationId);
+    if (conv === undefined) {
+      throw new Error(`conversation ${String(conversationId)} does not exist`);
+    }
+    if (conv.held_by !== runId) {
+      throw new Error(
+        `conversation ${String(conversationId)} is held by ${conv.held_by ?? 'no run'}, not ${runId}`,
+      );
+    }
+    return conv;
+  }
+
+  /** See `ConversationsPort.catchUp`. */
+  catchUp(
+    conversationId: number,
+    runId: string,
+    connectors: readonly string[],
+    now: string,
+    opts: CatchUpOptions = {},
+  ): ConversationEntry[] {
+    return this.tx(() => {
+      const conv = this.holding(conversationId, runId);
+      const rows = this.unreadStmt.all({
+        ...this.params(conv, connectors),
+        cursor: conv.cursor,
+      }) as EventRow[];
+      const out: ConversationEntry[] = [];
+      let cursor = conv.cursor;
+      for (const event of rows) {
+        if (opts.stopBeforeMessage === true && event.type === 'chat.message') {
+          break;
+        }
+        cursor = event.seq;
+        const entry = this.fromEvent(conv.id, event, runId);
+        if (entry !== undefined) {
+          out.push(entry);
+        }
+      }
+      if (cursor !== conv.cursor) {
+        this.cursorStmt.run(cursor, conv.id);
+      }
+      if (out.length > 0) {
+        this.activityStmt.run(now, conv.id);
+      }
+      return out;
+    });
+  }
+
+  /** Records one chat event; undefined when it is an entry the conversation already has. */
+  private fromEvent(
+    conversationId: number,
+    event: EventRow,
+    runId: string,
+  ): ConversationEntry | undefined {
+    const payload = JSON.parse(event.payload) as Record<string, JsonValue>;
+    const { text, ...rest } = payload;
+    const base = {
+      conversation_id: conversationId,
+      text: typeof text === 'string' ? text : null,
+      content: JSON.stringify(rest),
+      raw: null,
+      ref: null as string | null,
+      event_id: event.id,
+      run_id: runId,
+      tool_call_id: null,
+      ts: event.ts,
+    };
+    let row: typeof base & { role: ConversationRole; kind: string; message_id: string | null };
+    if (event.type === 'chat.message') {
+      row = { ...base, role: 'user', kind: 'message', message_id: idText(payload.message_id) };
+    } else if (event.type === 'chat.reply') {
+      // `message_id` is the question's (a bot message); the answer's own id, if typed, is ours.
+      row = { ...base, role: 'user', kind: 'reply', message_id: idText(payload.answer_message_id) };
+    } else {
+      const ref = typeof payload.ref === 'string' ? payload.ref : null;
+      if (ref !== null && this.entryByRefStmt.get(conversationId, ref) !== undefined) {
+        return undefined; // what a runner appended and then sent, maybe in parts
+      }
+      row = { ...base, role: 'daemon', kind: 'sent', ref, message_id: idText(payload.message_id) };
+    }
+    const info = this.insertEntryStmt.run(row);
+    if (info.changes === 0) {
+      return undefined;
+    }
+    return rowToEntry(this.entryByIdStmt.get(Number(info.lastInsertRowid)));
+  }
+
+  /** See `ConversationsPort.append`. */
+  append(
+    conversationId: number,
+    runId: string,
+    entry: NewConversationEntry,
+    now: string,
+  ): { entry: ConversationEntry; created: boolean } {
+    return this.tx(() => {
+      this.holding(conversationId, runId);
+      const row = {
+        conversation_id: conversationId,
+        role: entry.role,
+        kind: entry.kind,
+        text: entry.text ?? null,
+        content: json(entry.content),
+        raw: json(entry.raw),
+        message_id: idText(entry.message_id),
+        ref: entry.ref ?? null,
+        event_id: entry.event_id ?? null,
+        run_id: runId,
+        tool_call_id: entry.tool_call_id ?? null,
+        ts: now,
+      };
+      const info = this.insertEntryStmt.run(row);
+      if (info.changes === 1) {
+        this.activityStmt.run(now, conversationId);
+        return {
+          entry: rowToEntry(this.entryByIdStmt.get(Number(info.lastInsertRowid))),
+          created: true,
+        };
+      }
+      const found =
+        (row.message_id === null
+          ? undefined
+          : this.entryByMessageStmt.get(conversationId, row.message_id)) ??
+        (row.ref === null || row.event_id !== null
+          ? undefined
+          : this.entryByRefStmt.get(conversationId, row.ref)) ??
+        (row.event_id === null ? undefined : this.entryByEvent(conversationId, row.event_id)) ??
+        (row.tool_call_id === null
+          ? undefined
+          : this.entryByToolStmt.get(conversationId, row.tool_call_id, row.kind));
+      if (found === undefined) {
+        throw new Error('conversation entry neither inserted nor found');
+      }
+      const existing = rowToEntry(found);
+      if (existing.role !== row.role || existing.kind !== row.kind || existing.text !== row.text) {
+        throw new Error(
+          `conversation ${String(conversationId)} already has entry ${String(existing.id)} ` +
+            'with the same key but a different role, kind or text',
+        );
+      }
+      return { entry: existing, created: false };
+    });
+  }
+
+  /** See `ConversationsPort.release`. */
+  release(conversationId: number, runId: string): void {
+    this.releaseStmt.run(conversationId, runId);
+  }
+
+  entries(conversationId: number, filter: EntryFilter = {}): ConversationEntry[] {
+    const limit = Math.min(Math.max(filter.limit ?? 1000, 1), 5000);
+    const after = filter.after ?? 0;
+    const rows =
+      filter.run_id === undefined
+        ? this.entriesStmt.all(conversationId, after, limit)
+        : this.entriesOfRunStmt.all(conversationId, after, filter.run_id, limit);
+    return rows.map(rowToEntry);
+  }
+
+  /** See `ConversationsPort.search`. Capped at 50; default 10. */
+  search(conversationId: number, query: string, limit = 10): ConversationEntry[] {
+    const q = ftsQuery(query);
+    if (q === undefined) {
+      return [];
+    }
+    return this.searchStmt
+      .all({ query: q, conversation_id: conversationId, limit: Math.min(Math.max(limit, 1), 50) })
+      .map(rowToEntry);
+  }
+
+  /** The rolling summary and the last entry it covers; no hold check (the API's own). */
+  setSummary(conversationId: number, summary: string | null, upto: number | null): void {
+    this.summaryStmt.run(summary, upto, conversationId);
+  }
+
+  /** Holder-checked `setSummary`, for the port. */
+  setSummaryAs(
+    conversationId: number,
+    runId: string,
+    summary: string | null,
+    upto: number | null,
+  ): void {
+    this.tx(() => {
+      this.holding(conversationId, runId);
+      this.setSummary(conversationId, summary, upto);
+    });
+  }
+
+  setInputTokensAs(conversationId: number, runId: string, tokens: number): void {
+    this.tx(() => {
+      this.holding(conversationId, runId);
+      this.inputStmt.run(tokens, conversationId);
+    });
+  }
+
+  /**
+   * Retention: deletes up to `limit` entries with `ts < beforeIso`, with their search index
+   * rows, except those of a conversation an active run holds. Returns how many went.
+   */
+  deleteEntriesBefore(beforeIso: string, limit: number): number {
+    return this.purgeStmt.run({ before: beforeIso, limit }).changes;
+  }
+}
+
+export interface BindOptions {
+  /** The names of the configured connectors, read at every call (a reload changes them). */
+  connectorNames: () => readonly string[];
+  /** The time to stamp, as an ISO string. */
+  now: () => string;
+}
+
+/** The port for one run: every write names `run`, and its trigger decides a new cursor. */
+export function bindConversations(
+  store: ConversationStore,
+  run: RunRecord,
+  opts: BindOptions,
+): ConversationsPort {
+  const bound: BoundRun = { id: run.id, task: run.task, event_id: run.event_id };
+  return {
+    acquire: (key) =>
+      store.acquire(
+        { connector: key.connector, chat_id: key.chat_id },
+        bound,
+        opts.connectorNames(),
+        opts.now(),
+      ),
+    catchUp: (id, o) => store.catchUp(id, bound.id, opts.connectorNames(), opts.now(), o),
+    append: (id, entry) => store.append(id, bound.id, entry, opts.now()),
+    release: (id) => {
+      store.release(id, bound.id);
+    },
+    get: (id) => store.getById(id),
+    entries: (id, filter) => store.entries(id, filter),
+    search: (id, query, o) => store.search(id, query, o?.limit),
+    setSummary: (id, summary, upto) => {
+      store.setSummaryAs(id, bound.id, summary, upto);
+    },
+    setInputTokens: (id, tokens) => {
+      store.setInputTokensAs(id, bound.id, tokens);
+    },
+    keyFor: (eventId, connector) => store.keyFor(eventId, connector, opts.connectorNames()),
+  };
+}

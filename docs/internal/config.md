@@ -248,7 +248,7 @@ The `configure()` seams, and what each one takes:
 | `Dispatcher` (`bus/dispatcher.ts`) | `configure` | `limits.max_event_depth`, `limits.max_runs_per_chain` |
 | `ConnectorSupervisor` (`connectors/supervisor.ts`) | `configure`, `apply` | `defaults.agent` (`work_dir` changed restarts every sandboxed acp connector); `apply` adds, removes and respawns connectors by manifest key, and logs `connector.unit_restart_needed` for a changed `managed_by: systemd` manifest without ops |
 | pollers (`core.ts`) | swapped | every `builtin: poller` manifest is rebuilt |
-| `Retention` (`retention.ts`) | `configure` | the five durations and `work_dir`; the timer is rearmed only when the interval changed |
+| `Retention` (`retention.ts`) | `configure` | the six durations and `work_dir`; the timer is rearmed only when the interval changed |
 | scheduler (`scheduler/cron.ts`) | rearmed | every cron task from scratch |
 | logger (`daemon.ts`, `Daemon.log`) | `setLevel` | `log.level`; `main.ts` writes its signal lines through `Daemon.log` and hands the systemd notifier a logger that forwards to it once the daemon is up, so no second logger keeps the start level |
 | `MetricsServer` (`api/metrics-server.ts`) | `configure` | `metrics.listen`: the same address keeps the listener; a new one is bound before the old closes, except when the old listener holds the same port and the new host is refused for it (`EADDRINUSE`, on Linux), where the old one closes first and comes back on its port if the bind still fails (`metrics.restore_failed` if it cannot); after `close()` (daemon stop) a late reload opens nothing; a failed bind rejects and keeps the old one, which `daemon.reload()` logs as `metrics.listen_failed` without failing the reload (at start it fails the start) |

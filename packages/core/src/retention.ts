@@ -40,7 +40,7 @@ export interface RetentionReport extends PurgeCounts {
 /**
  * The retention pass (docs/internal/config.md, `retention:`): once at start and then every
  * `interval`, delete what the policy says is old: finished runs with their ledger rows,
- * stale ledger rows, dispatched events nothing references, and `work/<run_id>` directories
+ * stale ledger rows, conversation entries, dispatched events nothing references, and `work/<run_id>` directories
  * of runs finished long enough ago (or of no run at all). Workspaces of runs still queued,
  * running or waiting are never touched, nor is a git worktree whose branch holds a commit
  * not pushed yet; such a worktree is published once as `retention.workspace_kept`. Errors
@@ -137,10 +137,17 @@ export class RetentionJob {
       this.metrics.retentionDeleted.inc({ kind: 'ledger' }, counts.ledger);
       this.metrics.retentionDeleted.inc({ kind: 'transcripts' }, counts.transcripts);
       this.metrics.retentionDeleted.inc({ kind: 'events' }, counts.events);
+      this.metrics.retentionDeleted.inc({ kind: 'conversations' }, counts.conversations);
       this.metrics.retentionDeleted.inc({ kind: 'workspaces' }, workspaces);
       this.metrics.retentionRuns.inc({ result: 'ok' });
       this.metrics.retentionLastSuccess.set(undefined, Math.floor(now.getTime() / 1000));
-      const deleted = counts.runs + counts.ledger + counts.transcripts + counts.events + workspaces;
+      const deleted =
+        counts.runs +
+        counts.ledger +
+        counts.transcripts +
+        counts.events +
+        counts.conversations +
+        workspaces;
       const level = deleted > 0 ? 'info' : 'debug';
       this.log[level]('retention.purged', { ...report });
       return report;

@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import { retentionPolicy } from '../config/retention.js';
+import { bindConversations } from './conversations.js';
 import { purgeStore } from './retention.js';
 import { openStore, type Store } from './store.js';
 import type { RunStatus } from './types.js';
@@ -82,6 +83,7 @@ const policy = (over: Record<string, string> = {}) =>
     events: '30d',
     runs: '10d',
     workspaces: '7d',
+    conversations: 'never',
     interval: '1h',
     ...over,
   });
@@ -115,7 +117,7 @@ describe('purgeStore', () => {
     store.attempts.start(running.runId ?? '', 1, ago(50));
 
     const counts = await purgeStore(store, NOW, policy());
-    expect(counts).toEqual({ runs: 2, ledger: 1, transcripts: 2, events: 2 });
+    expect(counts).toEqual({ runs: 2, ledger: 1, transcripts: 2, events: 2, conversations: 0 });
     expect(store.attempts.listByRun(oldDone.runId ?? '')).toEqual([]);
     expect(store.attempts.listByRun(running.runId ?? '')).toHaveLength(1);
     expect(store.transcripts.countByRun(oldDone.runId ?? '')).toBe(0);
@@ -143,6 +145,7 @@ describe('purgeStore', () => {
       ledger: 0,
       transcripts: 0,
       events: 0,
+      conversations: 0,
     });
   });
 
@@ -157,12 +160,14 @@ describe('purgeStore', () => {
       ledger: 0,
       transcripts: 0,
       events: 0,
+      conversations: 0,
     });
     expect(await purgeStore(store, NOW, policy({ runs: 'never' }))).toEqual({
       runs: 0,
       ledger: 0,
       transcripts: 0,
       events: 0,
+      conversations: 0,
     });
     // `ledger` shorter than `runs`: rows go while the run stays.
     expect(await purgeStore(store, NOW, policy({ runs: 'never', ledger: '20d' }))).toEqual({
@@ -170,6 +175,7 @@ describe('purgeStore', () => {
       ledger: 1,
       transcripts: 0,
       events: 0,
+      conversations: 0,
     });
     expect(store.ledger.sumForRun(kept.runId ?? '')).toBe(1);
     expect(store.events.getById(kept.eventId)).toBeDefined();
@@ -185,6 +191,7 @@ describe('purgeStore', () => {
       ledger: 0,
       transcripts: 0,
       events: 1203,
+      conversations: 0,
     });
     expect(store.runs.list({ limit: 1 })).toEqual([]);
   });
@@ -210,8 +217,68 @@ describe('purgeStore', () => {
     const tick = setInterval(() => (ticks += 1), 0);
     const counts = await purgeStore(store, NOW, policy({ runs: 'never', ledger: '20d' }));
     clearInterval(tick);
-    expect(counts).toEqual({ runs: 0, ledger: 1203, transcripts: 0, events: 0 });
+    expect(counts).toEqual({ runs: 0, ledger: 1203, transcripts: 0, events: 0, conversations: 0 });
     expect(store.ledger.sumForRun(runId ?? '')).toBe(0);
     expect(ticks).toBeGreaterThan(0);
+  });
+
+  it('deletes conversation entries past retention.conversations, not those an active run holds', async () => {
+    /** A chat message at `ts` and a run in `status` that read it into its conversation. */
+    const turn = (chatId: string, ts: string, status: RunStatus): string => {
+      const { eventId, runId } = seed({ ts, status: 'running' });
+      store.events.getById(eventId); // keep the seed's event as the trigger
+      store.db
+        .prepare(
+          "UPDATE events SET type = 'chat.message', source = 'chat', payload = ? WHERE id = ?",
+        )
+        .run(
+          JSON.stringify({
+            text: `said in ${chatId} at ${ts}`,
+            chat_id: chatId,
+            message_id: eventId,
+          }),
+          eventId,
+        );
+      const run = store.runs.getById(runId ?? '');
+      if (run === undefined) {
+        throw new Error('no run');
+      }
+      const port = bindConversations(store.conversations, run, {
+        connectorNames: () => ['chat'],
+        now: () => ts,
+      });
+      const r = port.acquire({ connector: 'chat', chat_id: chatId });
+      port.catchUp(r.conversation.id);
+      if (status !== 'running') {
+        port.release(r.conversation.id);
+        store.runs.setStatus(run.id, status, { finished_at: ts });
+      }
+      return run.id;
+    };
+    turn('1', ago(40), 'succeeded');
+    turn('1', ago(2), 'succeeded');
+    turn('2', ago(40), 'running');
+    const texts = () =>
+      store.db
+        .prepare('SELECT text FROM conversation_entries ORDER BY id')
+        .pluck()
+        .all() as string[];
+    const all = texts();
+    expect(all).toHaveLength(3);
+
+    // The default keeps them all.
+    expect((await purgeStore(store, NOW, policy())).conversations).toBe(0);
+    const counts = await purgeStore(store, NOW, policy({ conversations: '30d', runs: 'never' }));
+    expect(counts.conversations).toBe(1);
+    expect(texts()).toEqual([all[1], all[2]]);
+    // The deleted entry is gone from the search index too.
+    expect(
+      store.db
+        .prepare(
+          'SELECT COUNT(*) FROM conversation_entries_fts WHERE conversation_entries_fts MATCH \'"said"\'',
+        )
+        .pluck()
+        .get(),
+    ).toBe(2);
   });
 });

@@ -9,8 +9,8 @@ migration, or retention.
 `store/db.ts` opens the file with `better-sqlite3` and sets `journal_mode = WAL`,
 `synchronous = NORMAL`, `foreign_keys = ON`, `busy_timeout = 5000`. Migrations
 (`store/migrations.ts`) run in order, all pending ones in one transaction, and set
-`PRAGMA user_version` to the number applied; thirteen ship, so a current database reads
-`user_version = 13`. A failed migration leaves the file at the version it had. A
+`PRAGMA user_version` to the number applied; fifteen ship, so a current database reads
+`user_version = 15`. A failed migration leaves the file at the version it had. A
 `user_version` above the number this build ships means a newer release migrated the file:
 `migrate` throws before it runs a migration, `openDatabase` closes the handle, and the
 daemon exits 1 with both numbers in the message. `store.transaction(fn)` is
@@ -139,6 +139,96 @@ run's `runs.error`, which can quote a shell step's stderr. A run keeps at most
 flight is kept by retention instead, and a batch whose run is gone is still settled
 (`llm.batch_orphaned`) so the provider's bill is accounted for.
 
+**`conversations`**: `id INTEGER PRIMARY KEY AUTOINCREMENT`, `connector`, `chat_id`,
+`cursor` (the `seq` of the last chat event the conversation read), `summary`,
+`summary_upto` (the id of the last entry the summary covers), `held_by` (the run whose turn
+holds it, or null), `input_tokens` (what the provider reported for the last model call),
+`last_activity`, `created_at`, `UNIQUE (connector, chat_id)`. One per chat of a `chat`
+action's connector. No foreign key to `runs`: retention deletes runs, and a hold whose run
+is gone is simply free.
+
+**`conversation_entries`**: `id INTEGER PRIMARY KEY AUTOINCREMENT`, `conversation_id
+REFERENCES conversations(id)`, `role` (`user`, `assistant`, `tool`, `daemon`), `kind`,
+`text`, `content` (JSON), `raw` (the provider's content, JSON), `message_id` (text, so a
+Telegram number and a Matrix id both fit), `ref`, `event_id`, `run_id`, `tool_call_id`,
+`ts`. Indexes `conversation_entries_conversation(conversation_id, id)`,
+`conversation_entries_run(conversation_id, run_id)`, `conversation_entries_ts(ts)`, and four partial unique indexes that make recording
+idempotent: `(conversation_id, message_id)`, `(conversation_id, ref)` where `event_id IS
+NULL` (what a runner appended), `(conversation_id, event_id)`, `(conversation_id,
+tool_call_id, kind)`. A `BEFORE UPDATE` trigger refuses every update: entries are
+append-only, and compaction writes a summary on the conversation instead. `run_id` and
+`event_id` carry no foreign key, so an entry outlives the run and the event it names.
+Written only through `ctx.conversations` (`store/conversations.ts`, below).
+
+**`conversation_handovers`**: `entry_id INTEGER PRIMARY KEY REFERENCES
+conversation_entries(id) ON DELETE CASCADE`, `run_id`. The run that answers a person's
+message instead of the run that read it, because that one was cancelled. Written by
+`acquire`; a row is replaced when its run is cancelled too, and goes with its entry.
+
+**`conversation_entries_fts`**: an FTS5 table over `conversation_entries.text` (external
+content, `content_rowid = 'id'`), tokenizer `unicode61 remove_diacritics 2`, kept by an
+insert and a delete trigger on the entries. Case and diacritics fold, so `zlutoucky kun`
+finds "žluťoučký kůň". `ftsQuery()` turns what a person typed into quoted prefix terms
+joined by AND, so no input is read as query syntax.
+
+## Conversations
+
+`store/conversations.ts` holds the SQL; `bindConversations()` makes the port the
+executor hands each run as `ctx.conversations`, bound to that run's id, task and trigger.
+Each call is one `BEGIN IMMEDIATE` transaction, and better-sqlite3 runs it without a yield,
+so a check and the write that depends on it cannot be split by another turn.
+
+- `acquire(key)` finds or creates the conversation and takes its hold. It answers:
+  - `read` with the run that answers the caller's trigger: an entry for the trigger exists,
+    and the run it was handed over to (`conversation_handovers`), or else the run that read
+    it, is another run that was not cancelled: active, succeeded, failed (its failure
+    message covers the message) or gone. The caller was absorbed and ends.
+  - `busy` with the holder's run id and task: another run that is `queued`, `running` or
+    `waiting` holds it.
+  - `held` otherwise. `taken_from` names a previous holder that is no longer active or no
+    longer exists. `turn_started` says the caller read or wrote an entry, or took messages
+    over, before this call: an earlier attempt started its turn, and it resumes from
+    `entries(id, { run_id })` without repeating an effect it recorded.
+
+  A new conversation starts just before the earliest of its chat events that started an
+  active run of the caller's task, or before the trigger, not at the start of the event
+  history. So a run adopted before the run of an earlier message loses nothing. When the
+  caller holds and the cursor already passed its trigger unread, the trigger is recorded
+  then: a holder's own message is never skipped, though it may then follow later entries.
+  A caller whose trigger is a `chat.message` also takes over every person's message whose
+  answering run was cancelled (a `conversation_handovers` row each): they are in its
+  window, so its turn answers them, and their own runs then get `read` with the caller.
+  Two runs parked behind a holder that read both messages and was cancelled therefore make
+  one turn. An event turn takes nothing over, since it may not act on a person's message.
+  Because a turn may start with its trigger already in the window, a runner builds the
+  turn from `entries` (after the summary), never from what `catchUp` returned.
+- `catchUp(id, { stopBeforeMessage })` (holder only) reads `chat.message`, `chat.reply` and
+  `chat.sent` events past the cursor whose `payload.chat_id` is the chat's, from the
+  conversation's connector or from a source that is no configured connector (the API, `oa
+  emit`), in `seq` order, records each and moves the cursor. With `stopBeforeMessage` it
+  stops before the first unread `chat.message`, which belongs to that message's own run: an
+  event turn reads this way, since it may not act on a person's message. A `chat.sent`
+  whose `ref` matches an entry a runner appended adds nothing; if its parts were read before
+  the runner appended the entry, `entries` and `search` leave them out. `chat.reply` keys on
+  the answer's own message id, since its `message_id` is the question's. The read scans the
+  chat events past the cursor of every chat: about 130 ms behind 300,000 events of other
+  chats, inside the write lock.
+- `append(id, entry)` (holder only) returns `{ entry, created }`: an entry under a used key
+  comes back with `created: false`, and a different role, kind or text under that key throws.
+- `release(id)` lets go; it does nothing when the run does not hold it.
+- `keyFor(eventId, connector)` resolves an event to the conversation whose chat event is the
+  root of its chain (`events.root_id`), for an event turn.
+
+The `chat` runner's protocol keeps every message answered without a turn lock. A run
+told `busy` does not end: it parks through `ctx.suspend` on `task.<holder_task>.*` with
+`payload.run_id == '<holder>'`, which the executor publishes however the holder ends
+(succeeded, failed, cancelled, failed by recovery), and acquires again when it resumes. The
+wait's backlog check covers a holder that ended between the answer and the park. A holder
+reads every message that arrived before it calls `catchUp`; the run of such a message
+then gets `read` and ends, unless the holder is cancelled: then the first such run to
+resume takes the hold and the others' messages over, and answers them. A message that arrives after the holder's last `catchUp` stays
+unread until its own run takes the hold.
+
 ## Ids
 
 `ids.ts`: `<prefix>_` plus 26 Crockford base32 characters, 10 from a 48-bit millisecond
@@ -148,7 +238,7 @@ millisecond; `seq` orders events, `id` orders ledger and transcript rows.
 ## Retention
 
 Policy from `retention:` in `agent.yaml` (`config/retention.ts`): `events` 90d, `runs`
-90d, `ledger` = `runs`, `workspaces` 7d, `interval` 1h; `never` keeps a kind forever;
+90d, `ledger` = `runs`, `workspaces` 7d, `conversations` never, `interval` 1h; `never` keeps a kind forever;
 `runs` and `ledger` are at least 1d because the daily cap sums today's ledger rows, and
 `ledger` cannot outlive `runs` because a run's rows go with the run.
 
@@ -162,11 +252,16 @@ the write lock for long. The order and the conditions:
    `run_attempts`, their `waits` row, then the runs. Active runs are never selected.
 2. **Ledger** rows older than `ledger` whose run is not `queued`, `running` or
    `waiting`.
-3. **Events** already dispatched (`seq <=` the cursor), older than `events`, referenced
+3. **Conversation entries** older than `conversations` (default `never`, `ts < cutoff`),
+   with their search index rows (the delete trigger), except those of a conversation
+   whose `held_by` run is `queued`, `running` or `waiting`. The conversation row, its
+   summary and its cursor stay. The same text also lives in `events` (`chat.message`,
+   `chat.sent`) and in the model inputs kept with runs, which `events` and `runs` govern.
+4. **Events** already dispatched (`seq <=` the cursor), older than `events`, referenced
    by no `runs.event_id` and no `waits.event_id`. A kept run therefore keeps its
    trigger event whatever `events` says, and `dedup_key` uniqueness spans only the
    events still kept.
-4. **Workspaces**: every `<work_dir>/run_*` directory whose run is unknown and whose
+5. **Workspaces**: every `<work_dir>/run_*` directory whose run is unknown and whose
    mtime is past the cutoff, or whose run is terminal and finished past the cutoff
    (`actions/agent-workspace.ts`): a git worktree is removed with `worktree remove
    --force`, the directory deleted, `worktree prune` run and the `agent/<run_id>`
@@ -199,7 +294,8 @@ the rest for the next one.
   new index goes in `INDEXES`.
 - A new table that references runs either carries a foreign key to `runs(id)` and is
   deleted in step 1 before the runs, or is kept alive like `llm_batches` and documented
-  here.
+  here, or, like `conversations` and `conversation_entries`, reads a missing run as
+  finished and is documented here.
 - The retention order stays dependency-first: children before parents, events last,
   and nothing that an active run or a pending wait references.
 - Rows the daily cap needs (today's ledger) are never deletable: the 1d floor on `runs`

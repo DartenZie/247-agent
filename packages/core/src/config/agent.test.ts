@@ -368,16 +368,17 @@ describe('checkConfigFile', () => {
 });
 
 describe('retention in agent.yaml', () => {
-  it('defaults to 90d/90d/7d hourly, takes never, and refuses a ledger outliving its runs', () => {
+  it('defaults to 90d/90d/7d, conversations never, hourly, takes never, and refuses a ledger outliving its runs', () => {
     const d = parseAgent('', '/x/agent.yaml');
     expect(d.ok && d.config.retention).toEqual({
       events: '90d',
       runs: '90d',
       workspaces: '7d',
+      conversations: 'never',
       interval: '1h',
     });
     const r = parseAgent(
-      'retention: { events: never, runs: 30d, ledger: 7d, workspaces: 1d, interval: 30m }\n',
+      'retention: { events: never, runs: 30d, ledger: 7d, workspaces: 1d, conversations: 2h, interval: 30m }\n',
       '/x/agent.yaml',
     );
     expect(r.ok && r.config.retention).toEqual({
@@ -385,8 +386,11 @@ describe('retention in agent.yaml', () => {
       runs: '30d',
       ledger: '7d',
       workspaces: '1d',
+      conversations: '2h',
       interval: '30m',
     });
+    const conv = parseAgent('retention: { conversations: 1y }\n', '/x/agent.yaml');
+    expect(!conv.ok && conv.issues[0]?.path).toBe('retention.conversations');
     const bad = parseAgent('retention: { runs: 30d, ledger: 60d }\n', '/x/agent.yaml');
     expect(!bad.ok && bad.issues).toEqual([
       expect.objectContaining({

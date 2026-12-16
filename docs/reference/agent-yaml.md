@@ -32,7 +32,7 @@ providers: {}
 pricing: {}
 budgets: {}                          # daily_usd has no default: no daily cap
 batches: { poll: 1m }
-retention: { events: 90d, runs: 90d, ledger: 90d, workspaces: 7d, interval: 1h }
+retention: { events: 90d, runs: 90d, ledger: 90d, workspaces: 7d, conversations: never, interval: 1h }
 ```
 
 Durations are an integer and a unit: `500ms`, `30s`, `15m`, `24h`, `7d`. `shutdown.grace`,
@@ -154,10 +154,16 @@ price on an `anthropic` or `openai` provider fails `oa validate`.
 | `retention.runs` | How long a finished run is kept, with its ledger rows and transcript. A duration of at least `1d`, or `never`. | `90d` |
 | `retention.ledger` | How long the ledger rows of finished runs are kept. At least `1d`; it cannot exceed `runs`. | the value of `runs` |
 | `retention.workspaces` | How long the `<work_dir>/<run_id>` directory of a finished run is kept. A git worktree with a commit not pushed yet is kept longer, until the commit is pushed or its branch reset. | `7d` |
+| `retention.conversations` | How long the entries of a chat conversation are kept: the messages, replies and tool calls a `chat` action recorded. The conversation's summary stays. A duration or `never`. | `never` |
 | `retention.interval` | How often the retention pass runs. It also runs once at start. | `1h` |
 
 Active runs, their events and their workspaces are never deleted, whatever the
-durations.
+durations. Neither are the entries of a conversation while a turn holds it.
+
+The text of a chat message is not only in its conversation. It is also in the
+`chat.message` and `chat.sent` events, which `retention.events` deletes, and in the model
+inputs kept with each run, which `retention.runs` deletes. To keep conversation data for at
+most a given time, set all three.
 
 ## What changes on reload
 

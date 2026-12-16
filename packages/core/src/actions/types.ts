@@ -4,6 +4,7 @@ import type { ToolGrant } from '../connectors/mcp-bridge.js';
 import { renderText, renderValue, type TemplateScope } from '../expr/template.js';
 import type { LlmPort } from '../llm/types.js';
 import type { Logger } from '../log.js';
+import type { ConversationsPort } from '../store/conversations.js';
 import type { StateSnapshot } from '../store/state.js';
 import type { TranscriptSink } from '../store/transcripts.js';
 import type { EventRecord, JsonValue, RunRecord } from '../store/types.js';
@@ -122,6 +123,11 @@ export interface ActionContext {
   readonly agents?: AgentClients | undefined;
   /** Where `agent` actions persist their session transcript (the store's `transcripts`). */
   readonly transcripts?: TranscriptSink | undefined;
+  /**
+   * Conversations of the `chat` action, bound to this run: hold one, read its chat events,
+   * append entries, search them (docs/internal/store.md).
+   */
+  readonly conversations?: ConversationsPort | undefined;
   /** The attempt's output tail; a `shell` step writes its stdout and stderr here. */
   readonly output?: RunOutput | undefined;
   /**

@@ -25,7 +25,7 @@ is strict; unknown keys are rejected.
 | `pricing` | `model: {input, output, cache_read?, cache_write?}` USD per Mtok, merged over the built-in table (Claude, current OpenAI, Jev); a model without a price fails validation unless its provider reports cost | `{}` |
 | `budgets.daily_usd` | Global cap per UTC day; once crossed, model calls fail fast until midnight and `budget.exceeded` is emitted once | none |
 | `batches.poll` | How often the Message Batches of `llm` actions with `batch: true` are checked (1s to 1h); an ended one is ledgered and published as `llm.batch.ended` | `1m` |
-| `retention` | `{events, runs, ledger, workspaces, interval}`: how long events, finished runs (with their ledger rows), ledger rows and `work/<run_id>` directories are kept; durations or `never`; `ledger` defaults to `runs` and cannot exceed it; a pass runs at start and every `interval`; active runs are never touched | `90d`, `90d`, `90d`, `7d`, `1h` |
+| `retention` | `{events, runs, ledger, workspaces, conversations, interval}`: how long events, finished runs (with their ledger rows), ledger rows, `work/<run_id>` directories and chat conversation entries are kept; durations or `never`; `ledger` defaults to `runs` and cannot exceed it; a pass runs at start and every `interval`; active runs, and the entries of a conversation a turn holds, are never touched; message text also lives in events and run inputs, so set `events` and `runs` too to bound it | `90d`, `90d`, `90d`, `7d`, `never`, `1h` |
 
 Durations: `500ms`, `30s`, `15m`, `24h`, `7d`.
 
