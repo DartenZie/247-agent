@@ -307,7 +307,7 @@ in [`security.md`](security.md); the metrics are `oa_sandbox_net_requests_total`
 |---|---|---|---|---|
 | `email` | imapflow (IMAP), an own POP3 client, nodemailer (SMTP), mailparser | poll-style: a cron task calls `fetch_new` and fans out `email.received` | `fetch_new`, `mark_read`, `send` | `uidvalidity` (IMAP), `seen_uidls` (POP3, capped at 20 000) and `pending_uidls` (POP3); the cursor is the calling task's state |
 | `ftp` | ssh2-sftp-client, basic-ftp | ops only, one connection per call, every path confined to `root`; `sync` is the one op that reads local disk, under `local_roots` | `list`, `stat`, `read`, `write`, `delete`, `rename`, `mkdir`, `sync` (eight) | none |
-| `chat` | Telegram Bot API, or the Matrix Client-Server API with `backend: matrix` | push-style: long polls and emits `chat.message` and `chat.reply`; `ask` stores the question | `send`, `ask` | `offset` (Telegram) or `since` (Matrix), `pending` |
+| `chat` | Telegram Bot API, or the Matrix Client-Server API with `backend: matrix` | push-style: long polls and emits `chat.message` and `chat.reply`; `ask` stores the question; with `emit_sent`, `send` and `ask` emit `chat.sent` per message part | `send`, `ask`, `typing` | `offset` (Telegram) or `since` (Matrix), `pending`, `refs` |
 | `webhook` | `node:http` | push-style, `transport: none`: one event per verified request | none | none |
 | `github` | GitHub REST | ops only, confined to `repos`; list ops return `{repo, <items>: […]}` for the poller | 15 ops | none |
 | `jira` | Jira REST v3 (Cloud, ADF converted) or v2 (Data Center) | ops only, confined to `projects`; JQL wrapped as `project in (…) AND (…)` | 8 ops | none |
@@ -316,9 +316,25 @@ Transient errors per connector, each with tests on its failure paths:
 
 | Connector | Transient |
 |---|---|
-| `github`, `jira`, `chat` | the client's error (`GitHubError`, `JiraError`, `TelegramError`, `MatrixError`) sets `transient` from `isTransientHttpError`, with `fetch`'s error as `cause` for status `0`. Idempotent: GET, HEAD, PUT, DELETE on GitHub and Jira, plus Jira's `POST /search…`; Telegram's `get…` methods; Matrix's GET only (a send's transaction id is new per call). `github` adds a `403` with `x-ratelimit-remaining: 0` or `retry-after` |
+| `github`, `jira`, `chat` | the client's error (`GitHubError`, `JiraError`, `TelegramError`, `MatrixError`) sets `transient` from `isTransientHttpError`, with `fetch`'s error as `cause` for status `0`. Idempotent: GET, HEAD, PUT, DELETE on GitHub and Jira, plus Jira's `POST /search…`; Telegram's `get…` methods; Matrix's GET, and a send whose transaction id derives from a `ref` (`MatrixCallOptions.idempotent`); any other send's transaction id is new per call. `github` adds a `403` with `x-ratelimit-remaining: 0` or `retry-after` |
 | `email` | `errors.ts`, `isTransientMailError`, passed as `runConnector({transient})`: network codes; nodemailer's `ECONNECTION`, `ETIMEDOUT`, `ESOCKET` with a network `originalCode`, an SMTP `4xx` `responseCode`; imapflow's connection, timeout and `ETHROTTLE` codes and `UNAVAILABLE`/`INUSE`; the POP3 client throws `TransientError` for a timeout, a closed connection and `-ERR [IN-USE]`/`[SYS/TEMP]` |
 | `ftp` | `errors.ts`, `isTransientFileError(err, {repeatable})`, applied in `describe()` of `ftp.ts` and `sftp.ts`, which wraps the library error as `cause`: for `connect` and the read-only steps an FTP `4xx`, network codes and basic-ftp's and ssh2's timeout and broken-connection errors; for a write only `425` and `450`, which come before anything changed |
+
+The chat connector's outgoing path (`connectors/chat/src/outbox.ts`, shared by both
+backends) keeps three invariants the `chat` action relies on. Per message part the order
+is post, store the `ref`'s progress in the `refs` state key, emit `chat.sent`, so a
+repeat with the same `ref` either finds the part or posts it again, and re-emits every
+`chat.sent` it finds (the core drops the duplicates by `dedup_key`). Neither a failed
+`refs` write nor a failed `chat.sent` fails an op whose message is out. `ask` stores the
+question, its `ref` and its `chat.sent` inside the `pending` lock, so the poll loop's
+`chat.reply` for that question comes after its `chat.sent`. Splitting (`split.ts`) is
+pure and deterministic, so a resumed message posts the same parts; text with a
+`parse_mode` is never split. Without a `ref`, a failure after the first part is thrown
+without `cause`, so it is not transient. Matrix transaction ids derive from the `ref`
+and the event's slot (`p<i>` for parts, `r<i>` for reactions), which is what makes such
+a send idempotent at the homeserver. `emit_sent` is opt-in because a connector event has
+no parent: `sentEventWarnings` (`config/crosscheck.ts`) flags a wildcard trigger that
+would loop on it.
 
 Each `connectors/<name>/` is an npm workspace package with its zod `config.ts`, a
 `main.ts` on `runConnector`, for a connector with ops a `tools.ts` that returns its

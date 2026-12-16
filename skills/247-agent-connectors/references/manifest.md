@@ -165,13 +165,19 @@ A Telegram bot (`token`, `chat_id`; optional `allowed_chat_ids`, `approvers`, `p
 as a quoted room id `"!…:server"` or alias `"#…:server"`; unencrypted rooms only). Push-style: long-polls the Bot API with the offset in state and emits
 `chat.message` (`{text, from: {id, name, username}, message_id, chat_id, date, reply_to}`)
 for every message in the configured chat, ignoring other chats. Ops `send`
-(`{text, parse_mode?, reply_to?}` → `{message_id, chat_id}`) and `ask` (`{text,
-correlation_id, options?}` → `{message_id, chat_id, options}`), which posts inline buttons
-(`Approve`/`Reject` by default) and stores the question in state; the tap, or a reply
+(`{text, parse_mode?, reply_to?, correlation_id?, ref?}` → `{message_id, chat_id,
+message_ids}`; plain text over the backend's limit goes out in parts), `typing`
+(`{chat_id?}`) and `ask` (`{text, correlation_id, options?, tap_only?, ref?}` →
+`{message_id, chat_id, options}`), which posts inline buttons
+(`Approve`/`Reject` by default) and stores the question in state; a repeated `ref`
+returns the first result and posts nothing; the tap, or a reply
 naming an option, is emitted as `chat.reply` with `{correlation_id, approved, choice, text,
 from, message_id, chat_id}` and the same `correlation_id` on the event. `approved` is true
 for the first option. With `approvers` (Telegram user ids, or Matrix user ids `@…:server`),
-only those users can answer; other answers are logged and ignored. On Matrix, ids are strings (event ids `$…`, room ids, user ids
+only those users can answer; other answers are logged and ignored. With `emit_sent: true`
+every posted message (each part of a split one) is also emitted as `chat.sent`
+(`{kind, text, message_id, chat_id, options, tap_only, correlation_id, ref, reply_to,
+part, parts, date}`); never trigger a task that posts on `chat.*` then, or it loops. On Matrix, ids are strings (event ids `$…`, room ids, user ids
 `@…`) and `ask` lists the options with keycap reactions (1️⃣ 2️⃣ …, at most 10) that
 the user taps, or replies with an option's text or number. Full reference:
 `docs/connectors/chat.md`.

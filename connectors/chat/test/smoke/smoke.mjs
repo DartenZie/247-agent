@@ -3,8 +3,8 @@
 // `prepare` registers the `bot` and `human` users and lets the human make two rooms and
 // invite the bot; the bot's access token becomes the connector's `token`. Then this module
 // is the human: it reads what `send` and `ask` put in the rooms, posts messages, reactions
-// and replies, and checks the `chat.message` and `chat.reply` events they become, across a
-// connector restart. Telegram has no server one can run, so that backend stays on its unit
+// and replies, and checks the `chat.message`, `chat.reply` and `chat.sent` events they
+// become, across connector restarts, and the typing indicator `typing` shows. Telegram has no server one can run, so that backend stays on its unit
 // tests. Everything the bot says is read back over the Client-Server API as the human.
 /* global fetch, AbortSignal */
 import { randomBytes } from 'node:crypto';
@@ -182,8 +182,8 @@ export function setup(rig) {
   rig.connector({
     name: 'chat_matrix',
     exec: ['247-agent-connector-chat'],
-    emits: ['chat.message', 'chat.reply'],
-    ops: ['send', 'ask'],
+    emits: ['chat.message', 'chat.reply', 'chat.sent'],
+    ops: ['send', 'ask', 'typing'],
     config: {
       backend: 'matrix',
       homeserver: HOMESERVER,
@@ -192,6 +192,7 @@ export function setup(rig) {
       allowed_chat_ids: [SIDE_ALIAS],
       poll_timeout: 5,
       initial: 'none',
+      emit_sent: true,
     },
   });
   rig.op('chat_send', 'chat_matrix', 'send', ['text']);
@@ -200,6 +201,14 @@ export function setup(rig) {
   rig.op('chat_send_to', 'chat_matrix', 'send', ['text', 'chat_id']);
   rig.op('chat_ask', 'chat_matrix', 'ask', ['text', 'correlation_id', 'options']);
   rig.op('chat_ask_default', 'chat_matrix', 'ask', ['text', 'correlation_id']);
+  rig.op('chat_send_ref', 'chat_matrix', 'send', ['text', 'ref', 'correlation_id']);
+  rig.op('chat_ask_tap', 'chat_matrix', 'ask', ['text', 'correlation_id', 'tap_only', 'ref']);
+  rig.op('chat_typing', 'chat_matrix', 'typing', []);
+  // What a crash between posting and storing the ref leaves: the core without the ref.
+  // (A harmless op; the state update is the point.)
+  rig.op('chat_forget_refs', 'chat_matrix', 'typing', [], {
+    state_updates: { 'chat_matrix.refs': {} },
+  });
 }
 
 /** Users, rooms and the bot's token: what the connector needs to join at start. */
@@ -566,9 +575,170 @@ async function restart(rig) {
   );
 }
 
+/** Whether the bot shows as typing in the main room, as the human's sync sees it. */
+async function botTyping() {
+  const filter = JSON.stringify({
+    presence: { types: [] },
+    account_data: { types: [] },
+    room: {
+      rooms: [rooms.main],
+      timeline: { limit: 0 },
+      state: { types: [] },
+      ephemeral: { types: ['m.typing'] },
+    },
+  });
+  const sync = await mx('GET', '/sync', { token: human.token, query: { timeout: 0, filter } });
+  const ephemeral = sync.rooms?.join?.[rooms.main]?.ephemeral?.events ?? [];
+  return ephemeral.some((e) => e.type === 'm.typing' && e.content.user_ids.includes(BOT_ID));
+}
+
+/** Until `pred()` holds or `ms` pass; returns its last value. */
+async function eventually(pred, ms = 5000) {
+  const deadline = Date.now() + ms;
+  for (;;) {
+    const ok = await pred();
+    if (ok || Date.now() > deadline) {
+      return ok;
+    }
+    await sleep(200);
+  }
+}
+
+async function sent(rig, first) {
+  rig.section(
+    'chat_matrix: chat.sent, ref, a split message, tap_only and typing (emit_sent: true)',
+  );
+  const [hello] = await eventsUntil(rig, 'chat.sent', byMessageId(first));
+  rig.check(
+    'the first send already emitted chat.sent',
+    hello?.payload.kind === 'message' &&
+      hello.payload.text === 'hello from the daemon' &&
+      hello.payload.ref === null &&
+      hello.dedup_key === `chat:sent:${rooms.main}:${first}`,
+    JSON.stringify(hello?.payload),
+  );
+
+  const body = 'sent once, whatever happens';
+  const once = rig.succeeded(
+    'send with a ref',
+    rig.call('chat_send_ref', { text: body, ref: 'smoke-ref-1', correlation_id: 'cor_ref' }),
+  );
+  const [ev] = await eventsUntil(rig, 'chat.sent', byMessageId(once.message_id));
+  rig.check(
+    'chat.sent carries the ref, the correlation id and the part',
+    ev?.payload.ref === 'smoke-ref-1' &&
+      ev.correlation_id === 'cor_ref' &&
+      ev.payload.correlation_id === 'cor_ref' &&
+      ev.payload.part === 1 &&
+      ev.payload.parts === 1,
+    JSON.stringify(ev),
+  );
+  const again = rig.succeeded(
+    'the same ref again',
+    rig.call('chat_send_ref', { text: body, ref: 'smoke-ref-1', correlation_id: 'cor_ref' }),
+  );
+  rig.check(
+    'returns the first result',
+    again.message_id === once.message_id,
+    JSON.stringify(again),
+  );
+
+  rig.succeeded('drop the remembered refs', rig.call('chat_forget_refs'));
+  const status = rig.restart('chat_matrix');
+  rig.check('restart after losing the refs', status.state === 'up', JSON.stringify(status));
+  const replayed = rig.succeeded(
+    'the same ref after the connector forgot it',
+    rig.call('chat_send_ref', { text: body, ref: 'smoke-ref-1', correlation_id: 'cor_ref' }),
+  );
+  rig.check(
+    'Synapse answered the ref-derived transaction id with the first event',
+    replayed.message_id === once.message_id,
+    JSON.stringify(replayed),
+  );
+  const copies = (await messages(rooms.main)).filter(
+    (e) => e.sender === BOT_ID && e.content?.body === body,
+  );
+  rig.check('the room holds the message once', copies.length === 1, String(copies.length));
+
+  // 3 paragraphs of 15,000 two-byte characters: each fits in 32,000 bytes, two do not.
+  const para = (c) => c.repeat(15_000);
+  const long = rig.succeeded(
+    'send a text over the size limit',
+    rig.call('chat_send_ref', {
+      text: [para('é'), para('ü'), para('ö')].join('\n\n'),
+      ref: 'smoke-long',
+      correlation_id: 'cor_long',
+    }),
+  );
+  rig.check(
+    'three parts, message_id the first',
+    Array.isArray(long.message_ids) &&
+      long.message_ids.length === 3 &&
+      long.message_id === long.message_ids[0],
+    JSON.stringify(long),
+  );
+  const partsInRoom = [];
+  for (const id of long.message_ids ?? []) {
+    partsInRoom.push((await event(rooms.main, id)).content?.body);
+  }
+  rig.check(
+    'each part landed as its own message',
+    JSON.stringify(partsInRoom) === JSON.stringify([para('é'), para('ü'), para('ö')]),
+    partsInRoom.map((b) => `${String(b?.length)} chars`).join(', '),
+  );
+  const longEvents = await eventsUntil(rig, 'chat.sent', (e) => e.payload.ref === 'smoke-long', 3);
+  rig.check(
+    'one chat.sent per part, same ref, numbered',
+    JSON.stringify(longEvents.map((e) => [e.payload.part, e.payload.parts])) ===
+      '[[1,3],[2,3],[3,3]]',
+    JSON.stringify(longEvents.map((e) => [e.payload.part, e.payload.parts])),
+  );
+
+  const q = rig.succeeded(
+    'ask with tap_only',
+    rig.call('chat_ask_tap', {
+      text: 'Tap only?',
+      correlation_id: 'cor_tap',
+      tap_only: true,
+      ref: 'smoke-tap',
+    }),
+  );
+  const [qe] = await eventsUntil(rig, 'chat.sent', byMessageId(q.message_id));
+  rig.check(
+    'chat.sent says question, tap_only, the options',
+    qe?.payload.kind === 'question' &&
+      qe.payload.tap_only === true &&
+      JSON.stringify(qe.payload.options) === '["Approve","Reject"]' &&
+      qe.payload.text === 'Tap only?',
+    JSON.stringify(qe?.payload),
+  );
+  await post(
+    rooms.main,
+    { 'm.relates_to': { rel_type: 'm.annotation', event_id: q.message_id, key: '1️⃣' } },
+    'm.reaction',
+  );
+  const [tapped] = await eventsUntil(rig, 'chat.reply', byMessageId(q.message_id));
+  rig.check(
+    'a tap still answers a tap-only question',
+    tapped?.payload.approved === true && tapped.correlation_id === 'cor_tap',
+    JSON.stringify(tapped?.payload),
+  );
+
+  rig.succeeded('typing', rig.call('chat_typing'));
+  rig.check('the human sees the bot typing', await eventually(botTyping), '');
+  rig.succeeded('send after typing', rig.call('chat_send', { text: 'done typing' }));
+  // Well inside the indicator's five seconds, so only the message can have cleared it.
+  rig.check(
+    'the message cleared the indicator',
+    await eventually(async () => !(await botTyping()), 1500),
+    '',
+  );
+}
+
 export async function run(rig) {
   const first = await sends(rig);
   await incoming(rig, first);
   await questions(rig);
   await restart(rig);
+  await sent(rig, first);
 }
