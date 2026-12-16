@@ -32,6 +32,12 @@ export interface EventRecord {
   dedup_key: string | null;
   /** Hops from the root of the causal chain; the dispatcher stops runaway loops by depth. */
   depth: number;
+  /**
+   * `chat:<task>` when the causal chain began in that `chat` task, else `null`. Set by the
+   * core only and inherited through `parent_id`; a task with `chat: false` starts no run
+   * from such an event and its waits do not end on one (`bus/origin.ts`).
+   */
+  origin: string | null;
   payload: JsonValue;
 }
 
@@ -43,6 +49,11 @@ export interface NewEvent {
   dedup_key?: string | undefined;
   parent_id?: string | undefined;
   correlation_id?: string | undefined;
+  /**
+   * Core only, never from the API or a connector: `undefined` inherits the parent's origin
+   * (none for a root), a string sets it, `null` publishes a child without it.
+   */
+  origin?: string | null | undefined;
 }
 
 export interface RunRecord {

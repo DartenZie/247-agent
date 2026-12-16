@@ -115,17 +115,29 @@ export {
   LLM_BATCH_ENDED,
   RETENTION_WORKSPACE_KEPT,
   LOOP_DETECTED,
+  CHAT_REFUSED,
   type CompiledConfig,
   type CompiledTask,
 } from './bus/matcher.js';
 export { Dispatcher, type DispatchResult, type QueuedListener } from './bus/dispatcher.js';
 export {
   runTaskManually,
+  ChainLimitError,
   InvalidParamsError,
   TaskPausedError,
+  TaskVetoedError,
   UnknownTaskError,
+  type ManualChain,
   type ManualInput,
 } from './bus/manual.js';
+export {
+  chatOrigin,
+  chatVetoes,
+  isChatTask,
+  runOrigins,
+  runVetoesChat,
+  type RunOrigins,
+} from './bus/origin.js';
 export { listTasks, pauseTask, resumeTask, type TaskEntry, type TaskInfo } from './bus/pause.js';
 export type { EventExplanation, SkipReason, TaskMatch } from './bus/explain.js';
 export type { MatchVerdict, NoMatchReason } from './bus/matcher.js';

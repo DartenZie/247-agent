@@ -682,6 +682,39 @@ describe('oa events', () => {
   });
 });
 
+describe('oa events with a chat origin (#318)', () => {
+  it('prints the origin and explains a chat: false skip as a veto', async () => {
+    writeFileSync(
+      join(dir, 'tasks.yaml'),
+      `${TASKS}  - name: guarded
+    trigger: { kind: event, type: x.deploy }
+    action: { kind: shell, cmd: ["true"] }
+    chat: false
+`,
+    );
+    expect(await oa('reload')).toBe(0);
+    const r = daemon.core.bus.publish({
+      type: 'x.deploy',
+      source: 'task:assistant',
+      origin: 'chat:assistant',
+    });
+    if (r.status !== 'inserted') {
+      throw new Error('dup');
+    }
+    daemon.core.bus.dispatcher.drain();
+    out = [];
+    expect(await oa('events', 'tail', '--type', 'x.deploy')).toBe(0);
+    expect(out[0]).toMatch(
+      / x\.deploy {2}source=task:assistant {2}correlation=\S+ {2}origin=chat:assistant$/,
+    );
+    out = [];
+    expect(await oa('events', 'show', r.event.id)).toBe(0);
+    expect(out).toContain(
+      "  guarded  skipped   chat veto: the event's chain began in chat (origin chat:assistant) and the task sets chat: false",
+    );
+  });
+});
+
 describe('oa run with declared params (#93)', () => {
   const GREET = `${TASKS}  - name: greet
     trigger:

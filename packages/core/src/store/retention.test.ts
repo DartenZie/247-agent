@@ -42,6 +42,7 @@ function seed(opts: { ts: string; status?: RunStatus; finishedAt?: string; usd?:
     parent_id: null,
     dedup_key: `k${String(n)}`,
     depth: 0,
+    origin: null,
     payload: null,
   });
   if (opts.status === undefined) {

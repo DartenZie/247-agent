@@ -9,7 +9,14 @@ import type { Store } from '../store/store.js';
 import type { EventRecord, NewEvent, RunRecord } from '../store/types.js';
 import type { WaitRecord } from '../store/waits.js';
 import type { EventExplanation, SkipReason, TaskMatch } from './explain.js';
-import { CRON_TICK, LOOP_DETECTED, type CompiledConfig, type CompiledTask } from './matcher.js';
+import {
+  CHAT_REFUSED,
+  CRON_TICK,
+  LOOP_DETECTED,
+  type CompiledConfig,
+  type CompiledTask,
+} from './matcher.js';
+import { chatVetoes, runVetoesChat } from './origin.js';
 import { publishEvent, type PublishResult } from './publish.js';
 
 export interface DispatcherOptions {
@@ -23,7 +30,10 @@ export interface DispatcherOptions {
   /** Runs one causal chain may start; its later events start none (fan-out storm guard). */
   maxChainRuns?: number;
   metrics?: Metrics | undefined;
-  /** Publishes `loop.detected`; the bus passes its own so the event is counted and wakes. */
+  /**
+   * Publishes `loop.detected` and `chat.refused`; the bus passes its own so the event is
+   * counted and wakes.
+   */
   publish?: ((input: NewEvent) => PublishResult) | undefined;
 }
 
@@ -75,6 +85,13 @@ interface WaitIndex {
 
 const NO_WAITS: readonly CompiledWait[] = [];
 
+/** One refusal by `chat: false`: a run not started (`runId` null) or a wait not ended. */
+interface VetoSkip {
+  readonly event: EventRecord;
+  readonly task: string;
+  readonly runId: string | null;
+}
+
 /** Whether the wait's deadline had passed when the event was stored. */
 function expiredBy(w: CompiledWait, event: EventRecord): boolean {
   return w.wait.expires_at !== null && w.wait.expires_at <= event.ts;
@@ -92,7 +109,8 @@ function filterView(event: EventRecord): Omit<EventRecord, 'seq'> {
  * replays the batch; `UNIQUE(task, event_id)` makes the replay a no-op.
  *
  * A paused task (`store.pauses`) matches nothing: its events start no run, and they are
- * not replayed when it is resumed.
+ * not replayed when it is resumed. A task with `chat: false` starts no run from an event
+ * with a chat origin, and such an event ends none of its waits (`refuse`).
  *
  * Also ends waits (docs/internal/actions.md): an event matching a `waiting` run's wait, or a wait
  * past its `expires_at`, marks the wait resolved and re-queues the run, which is handed to
@@ -111,6 +129,10 @@ export class Dispatcher {
   private readonly reported = new Set<string>();
   /** Chains reported in the batch in flight, merged into `reported` once it commits. */
   private batchReported = new Set<string>();
+  /** Veto skips (`event:task:run`) logged and counted lately: each is reported once. */
+  private readonly skipsReported = new Set<string>();
+  /** Veto skips of the batch in flight, reported once it commits. */
+  private batchSkips: VetoSkip[] = [];
   private config: CompiledConfig = EMPTY_CONFIG;
   private readonly listeners = new Set<QueuedListener>();
   private wakePending = false;
@@ -284,7 +306,12 @@ export class Dispatcher {
     const waitingRuns = dispatched
       ? []
       : this.pendingWaits()
-          .all.filter((w) => !expiredBy(w, event) && this.waitMatches(w, event, true))
+          .all.filter(
+            (w) =>
+              !expiredBy(w, event) &&
+              this.waitMatches(w, event, true) &&
+              !this.waitVetoed(w.wait, event),
+          )
           .map((w) => w.wait.run_id);
     return { event_id: event.id, dispatched, runs, tasks, waiting_runs: waitingRuns };
   }
@@ -299,6 +326,12 @@ export class Dispatcher {
       return {
         reason: 'depth',
         detail: `depth ${String(event.depth)} is over limits.max_event_depth ${String(this.maxDepth)}`,
+      };
+    }
+    if (chatVetoes(task.config, event)) {
+      return {
+        reason: 'chat_veto',
+        detail: `the event's chain began in chat (origin ${String(event.origin)}) and the task sets chat: false`,
       };
     }
     const pausedAt = this.store.pauses.pausedAt(task.name);
@@ -332,6 +365,10 @@ export class Dispatcher {
       return undefined;
     }
     this.store.runs.setStatus(wait.run_id, 'queued');
+    if (event !== undefined && event.origin !== null) {
+      // What the resumed run publishes from now on carries it (`runOrigins`).
+      this.store.runs.setWaitOrigin(wait.run_id, event.origin);
+    }
     const run = this.store.runs.getById(wait.run_id);
     this.metrics.waitsEnded.inc({ task: wait.task, outcome });
     this.log.info(outcome === 'matched' ? 'wait.matched' : 'wait.timeout', {
@@ -378,6 +415,10 @@ export class Dispatcher {
       }
       for (const event of events) {
         if (!consumed.has(event.id) && this.waitMatches(compiled, event)) {
+          if (this.waitVetoed(wait, event)) {
+            this.refuse(event, wait.task, wait.run_id, false);
+            continue;
+          }
           const run = this.endWait(wait, 'matched', event);
           if (run !== undefined) {
             this.handOff([run]);
@@ -450,6 +491,67 @@ export class Dispatcher {
     }
   }
 
+  /** Whether `chat: false` keeps the event from ending the wait (`runVetoesChat`). */
+  private waitVetoed(wait: WaitRecord, event: EventRecord): boolean {
+    return (
+      event.origin !== null &&
+      runVetoesChat(this.store, this.config, { id: wait.run_id, task: wait.task })
+    );
+  }
+
+  /**
+   * `chat: false` kept the event from starting a run of `task` (`runId` null) or from
+   * ending the wait of `runId`. Publishes one `chat.refused`, a child of the event, per
+   * event and task (`dedup_key`), inside the caller's transaction; a `chat.refused` is
+   * never answered with another, so a vetoed listener cannot loop. Every skip is logged and
+   * counted once (`reportSkip`): in a batch after it commits, so a rolled-back batch's
+   * replay reports it once; from `matchWaitAgainstBacklog` right away, and a later check
+   * of the same wait finds it reported.
+   */
+  private refuse(event: EventRecord, task: string, runId: string | null, inBatch: boolean): void {
+    if (event.type !== CHAT_REFUSED) {
+      this.publish({
+        type: CHAT_REFUSED,
+        source: 'core',
+        parent_id: event.id,
+        dedup_key: `chat.refused:${event.id}:${task}`,
+        payload: {
+          task,
+          event_id: event.id,
+          event_type: event.type,
+          origin: event.origin,
+          run_id: runId,
+        },
+      });
+    }
+    const skip: VetoSkip = { event, task, runId };
+    if (inBatch) {
+      this.batchSkips.push(skip);
+    } else {
+      this.reportSkip(skip);
+    }
+  }
+
+  private reportSkip({ event, task, runId }: VetoSkip): void {
+    const key = `${event.id}:${task}:${runId ?? ''}`;
+    if (this.skipsReported.has(key)) {
+      return;
+    }
+    if (this.skipsReported.size >= 10_000) {
+      this.skipsReported.clear();
+    }
+    this.skipsReported.add(key);
+    this.metrics.eventsVetoed.inc({ task, kind: runId === null ? 'run' : 'wait' });
+    this.log.warn(runId === null ? 'task.skipped_chat_veto' : 'wait.skipped_chat_veto', {
+      task,
+      run_id: runId,
+      event_id: event.id,
+      event_type: event.type,
+      origin: event.origin,
+      correlation_id: event.correlation_id,
+    });
+  }
+
   private handOff(runs: readonly RunRecord[]): void {
     if (runs.length === 0) {
       return;
@@ -462,6 +564,7 @@ export class Dispatcher {
   dispatchOnce(): DispatchResult {
     // A batch that rolls back takes its `loop.detected` with it; its replay publishes again.
     this.batchReported = new Set();
+    this.batchSkips = [];
     const result = this.store.transaction((): DispatchResult => {
       const cursor = this.store.cursors.get('dispatch');
       const events = this.store.events.listAfter(cursor, this.batchSize);
@@ -506,6 +609,10 @@ export class Dispatcher {
               continue;
             }
             consumed = true;
+            if (this.waitVetoed(w.wait, event)) {
+              this.refuse(event, w.wait.task, w.wait.run_id, true);
+              continue;
+            }
             ended.add(w.wait.run_id);
             const run = this.endWait(w.wait, 'matched', event);
             if (run !== undefined) {
@@ -525,6 +632,10 @@ export class Dispatcher {
             continue;
           }
           consumed = true;
+          if (chatVetoes(task.config, event)) {
+            this.refuse(event, task.name, null, true);
+            continue;
+          }
           if (paused.has(task.name)) {
             this.log.info('task.skipped_paused', { task: task.name, event_id: event.id });
             continue;
@@ -595,6 +706,10 @@ export class Dispatcher {
       this.reported.clear();
     }
     this.batchReported.forEach((root) => this.reported.add(root));
+    this.batchSkips.forEach((skip) => {
+      this.reportSkip(skip);
+    });
+    this.batchSkips = [];
     this.handOff(result.queued);
     return result;
   }

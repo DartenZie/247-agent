@@ -193,6 +193,14 @@ export const MIGRATIONS: readonly string[] = [
     PRIMARY KEY (run_id, attempt)
   );
   `,
+  `
+  -- \`chat:<task>\` when the event's causal chain began in that \`chat\` task, inherited
+  -- through parent_id; NULL otherwise, and on every row older than this migration.
+  ALTER TABLE events ADD COLUMN origin TEXT;
+  -- The origin of the first event with one that ended a wait of the run: what the run
+  -- publishes afterwards carries it when its trigger has none. Kept until the run is deleted.
+  ALTER TABLE runs ADD COLUMN wait_origin TEXT;
+  `,
 ];
 
 /**

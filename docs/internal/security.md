@@ -232,6 +232,37 @@ child already runs as the daemon's uid and could kill or stall the daemon direct
 bwrap sandbox does not see `/run/systemd`. Sending from the main pid, which would allow
 `NotifyAccess=main`, needs a Unix datagram socket that Node does not offer.
 
+## Chat cannot reach a vetoed task
+
+A task with `chat: false` is never started by an event whose causal chain began in a
+`chat` task, and such an event never ends one of its runs' waits; the dispatcher
+enforces it in code for every event, whatever the model was told
+([`architecture.md`](architecture.md#chat-origin-and-the-veto)). The chain is tracked
+by the event `origin`, which only the core sets. It follows `parent_id`, and a run that a
+chat-origin event resumed publishes with that origin from then on. What a task does
+itself is not an event: a run of a task without the veto that chat resumed runs its
+remaining steps (the push in `approve_general_change` of the reference workflow), so a
+task whose steps after a wait act on the world needs `chat: false` itself.
+
+These carry no origin and pass the veto:
+
+- a chain that leaves the daemon and comes back: a mail an allowed task sends and that
+  is answered, a reply or a webhook a connector publishes as a new root event, a poller
+  that observes an effect chat caused;
+- a state key one task writes and another task reads;
+- `oa emit`, `oa run` or `POST /v1/events` called from a `shell` step, or any API caller
+  that does not name a chat-origin event as `parent_id`;
+- the core's alarms, which are roots: `loop.detected` and `budget.exceeded`, also when a
+  chat chain tripped them;
+- the lifecycle events of a chat turn a person's message opened.
+
+Close those paths in the configuration: give a task that reacts to them `chat: false`
+too, or keep chat's allowlist away from the tasks that open them. A human using `oa
+run`, `oa emit` or the API without a chat-origin parent is not affected by the veto.
+Code that lets chat end a wait or cancel a run outside the dispatcher (a tool that
+answers a question, one that cancels) records the origin on the run with
+`runs.setWaitOrigin` and asks `runVetoesChat` first.
+
 ## Invariants a change must keep
 
 - Nothing that runs as the daemon's uid executes untrusted content outside a sandbox.
@@ -246,3 +277,6 @@ bwrap sandbox does not see `/run/systemd`. Sending from the main pid, which woul
   grammar keeps that rule.
 - The API gains no secrets endpoint and no authentication substitute for the uid
   boundary.
+- Only the core sets an event's `origin`: no API body, connector message or manifest
+  field carries one, and every new way to publish a child event goes through
+  `publishEvent`, which inherits it.

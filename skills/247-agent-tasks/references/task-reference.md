@@ -17,6 +17,7 @@ tasks:
     state_updates: { email.last_uid: "${result.last_uid}" }   # after success only
     emit: [ ... ]                     # routing, see below
     budget: { max_usd: 0.5 }          # per run, for llm/decide/agent actions; the smaller of this and the action's own applies
+    chat: false                       # never started or resumed by anything a chat conversation set off (default true)
 ```
 
 Defaults for `timeout` and `retry` come from `defaults:` in `agent.yaml`
@@ -39,8 +40,19 @@ The event a task sees:
 { "id": "evt_…", "type": "email.received", "source": "email",
   "ts": "2026-09-19T10:00:00Z", "correlation_id": "cor_…",
   "parent_id": "evt_…", "dedup_key": "email:<msg-id>", "depth": 0,
-  "payload": { ... } }
+  "origin": null, "payload": { ... } }
 ```
+
+`origin` is `chat:<task>` when the causal chain began in that `chat` task, else `null`;
+it is inherited from the parent and only the daemon sets it. A run that a chat-origin
+event resumed from a `wait` publishes with that origin from then on. A task with `chat: false`
+starts no run from an event with an origin, `oa run` from a chat tool included, and such
+an event does not end one of its waits; the daemon publishes `chat.refused` (`source:
+core`, a child of the refused event, payload `{task, event_id, event_type, origin,
+run_id}`) instead. A mail that is answered, a state key another task reads, `oa emit`
+from a shell step, `loop.detected` and `budget.exceeded` carry no origin, so give the
+task at the end of such a path `chat: false` too. The veto stops events, not the steps
+of a run chat resumed: a task whose steps after a `wait` act needs `chat: false` itself.
 
 `source` is a connector name, `scheduler`, `manual`, or `task:<name>`. Events deeper
 than `limits.max_event_depth` (default 32) in a causal chain, or in a chain that already
