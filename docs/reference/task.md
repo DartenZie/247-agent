@@ -163,3 +163,9 @@ tool the connector exposes, including ones that send, create or delete, so the a
 call all of them. The warning names the task and the connector. To clear it, list the
 ops in the manifest or in the entry, as in `{ connector: email, ops: [fetch_new] }`.
 The daemon logs it too.
+
+It also warns about an event trigger whose wildcard pattern, such as `chat.*`, matches
+`chat.sent` while a connector's config has `emit_sent: true`. If the task posts to the
+chat, every message it sends starts it again, and no chain limit stops that. Name the
+types the task needs instead of the wildcard; a trigger `filter` does not clear the
+warning. See [the chat connector](../connectors/chat.md#chatsent).

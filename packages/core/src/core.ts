@@ -25,6 +25,7 @@ import {
   checkConnectorActions,
   checkLlmTasks,
   checkSandboxes,
+  sentEventWarnings,
   type SandboxCheckContext,
 } from './config/crosscheck.js';
 import { formatIssue } from './config/format.js';
@@ -555,6 +556,7 @@ export function createCore(opts: CoreOptions): Core {
       const warnings = [
         ...lintIssues(f.config.tasks, result.config.tasks),
         ...agentToolWarnings(f.config.tasks, manifests),
+        ...sentEventWarnings(f.config.tasks, manifests),
       ];
       for (const w of f.locate(warnings)) {
         log.warn('core.config_warning', {

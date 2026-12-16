@@ -140,6 +140,11 @@ manifest `ops` is empty, so every tool the server lists is reachable. Grants tha
 `checkAgentTools` refuses get no warning. `oa validate agent.yaml` adds it to
 `FileCheck.warnings` and, like `checkAgentTools`, skips it when a manifest failed to
 load. `activate()` logs it as `core.config_warning` with the active manifests.
+`sentEventWarnings` (`crosscheck.ts`) works the same way: while a manifest's `config`
+has `emit_sent: true`, it flags an event trigger whose wildcard pattern matches
+`chat.sent`, since that event has no parent and a task that posts would start itself
+with no chain limit to stop it. An exact `chat.sent` trigger is taken as intended; a
+trigger `filter` does not clear it, since the check cannot evaluate one.
 
 What is linted, both for suspect comparisons and for roots the position does not
 provide: every trigger `filter`, `emit` `when`, sequence step `when` and post gate

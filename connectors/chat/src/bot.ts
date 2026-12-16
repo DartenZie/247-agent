@@ -1,10 +1,11 @@
 /**
- * The bot: `send` and `ask` ops, the long-poll loop and the update handler that turns
- * messages into `chat.message` events and answers to questions into `chat.reply` events.
+ * The bot: `send`, `ask` and `typing` ops, the long-poll loop and the update handler that
+ * turns messages into `chat.message` events and answers to questions into `chat.reply`
+ * events; what it posts becomes `chat.sent` (`outbox.ts`).
  *
  * All state lives in the core so a restart neither replays updates nor forgets which
- * question a button belongs to: `offset` (the next `update_id`) and `pending` (question
- * message id → correlation id and options).
+ * question a button belongs to: `offset` (the next `update_id`), `pending` (question
+ * message id → correlation id and options) and `refs` (`outbox.ts`).
  */
 import { randomBytes } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -12,6 +13,8 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import type { EmitInput, EmitResult, JsonValue } from '@247-agent/connector-sdk';
 
 import { allowedChats, mayAnswer, type TelegramConfig } from './config.js';
+import { firstId, Outbox, sentHash, type Outgoing } from './outbox.js';
+import { splitText, utf16Length } from './split.js';
 import { TelegramError, type TelegramApi } from './telegram.js';
 import type { ChatMessagePayload, ChatReplyPayload, From, TgUpdate, TgUser } from './types.js';
 import { classifyUpdate, decodeCallback, inlineKeyboard, matchOption } from './updates.js';
@@ -29,11 +32,20 @@ export interface SendArgs {
   /** A Telegram message id, or a Matrix event id (`$…`). */
   reply_to?: number | string | undefined;
   chat_id?: string | number | undefined;
+  /** Carried in `chat.sent`, which threads under it. */
+  correlation_id?: string | undefined;
+  /** Idempotency key: a repeat returns the first result and posts nothing (`outbox.ts`). */
+  ref?: string | undefined;
 }
 
 export interface AskArgs extends SendArgs {
-  correlation_id?: string | undefined;
   options?: string[] | undefined;
+  /** Stored with the question and carried in `chat.sent`; the `answer` op refuses it. */
+  tap_only?: boolean | undefined;
+}
+
+export interface TypingArgs {
+  chat_id?: string | number | undefined;
 }
 
 export interface SentMessage {
@@ -42,11 +54,18 @@ export interface SentMessage {
   [key: string]: JsonValue;
 }
 
+/** `send`'s result: `message_id` is the first part's, `message_ids` every part's. */
+export interface SentText extends SentMessage {
+  message_ids: (number | string)[];
+}
+
 interface Pending {
   correlation_id: string | null;
   options: string[];
   nonce: string;
   chat_id: string;
+  /** Questions stored before `tap_only` existed lack it: read `=== true`. */
+  tap_only: boolean;
   asked_at: string;
   [key: string]: JsonValue;
 }
@@ -58,6 +77,8 @@ const REFUSED = Symbol('refused');
 
 export const STATE_OFFSET = 'offset';
 export const STATE_PENDING = 'pending';
+/** Telegram's limit for a message, in UTF-16 code units ("1-4096 characters"). */
+export const TELEGRAM_TEXT_LIMIT = 4096;
 
 const BACKOFF_MIN_MS = 1000;
 const BACKOFF_MAX_MS = 30_000;
@@ -85,6 +106,7 @@ export class ChatBot {
   private failing: { update_id: number; attempts: number } | undefined;
   /** Serialises read-modify-write of `pending` between `ask` and the poll loop. */
   private pendingLock: Promise<void> = Promise.resolve();
+  private readonly outbox: Outbox;
 
   constructor(
     private readonly config: TelegramConfig,
@@ -94,18 +116,49 @@ export class ChatBot {
     private readonly sleepFn: (ms: number) => Promise<void> = (ms) => sleep(ms),
   ) {
     this.allowed = allowedChats(config);
+    this.outbox = new Outbox(core, log, config.emit_sent, { sleep: sleepFn });
   }
 
-  /** Posts a message; `reply_to` quotes an earlier message of the same chat. */
-  async send(args: SendArgs): Promise<SentMessage & { message_id: number }> {
+  /**
+   * Posts a message; `reply_to` quotes an earlier message of the same chat. Plain text
+   * over `TELEGRAM_TEXT_LIMIT` goes out in parts (`split.ts`), only the first quoting;
+   * text with a `parse_mode` is never split.
+   */
+  async send(args: SendArgs): Promise<SentText & { message_id: number }> {
     const chat_id = this.targetChat(args.chat_id);
-    const result = await this.api.call<{ message_id: number }>('sendMessage', {
-      chat_id,
-      text: args.text,
-      ...(args.parse_mode === undefined ? {} : { parse_mode: args.parse_mode }),
-      ...replyParameters(args.reply_to),
-    });
-    return { message_id: result.message_id, chat_id };
+    replyParameters(args.reply_to); // refuse a bad reply_to before anything is posted
+    const parts =
+      args.parse_mode === undefined
+        ? splitText(args.text, TELEGRAM_TEXT_LIMIT, utf16Length)
+        : [args.text];
+    const out = await this.outbox.once(args.ref, 'send', (stored) =>
+      this.outbox.deliver(
+        {
+          kind: 'message',
+          ref: args.ref,
+          chat_id,
+          parts,
+          options: null,
+          tap_only: false,
+          correlation_id: args.correlation_id,
+          reply_to: args.reply_to,
+          parse_mode: args.parse_mode,
+        },
+        stored,
+        async (text, i) => {
+          const result = await this.api.call<{ message_id: number }>('sendMessage', {
+            chat_id,
+            text,
+            ...(args.parse_mode === undefined ? {} : { parse_mode: args.parse_mode }),
+            ...(i === 0 ? replyParameters(args.reply_to) : {}),
+          });
+          return result.message_id;
+        },
+        telegramRateLimit,
+      ),
+    );
+    // Telegram message ids are numbers, also those a ref remembered.
+    return { message_id: firstId(out.message_ids) as number, ...out };
   }
 
   /**
@@ -118,25 +171,69 @@ export class ChatBot {
     if (options.length === 0 || options.some((o) => o === '')) {
       throw new Error('ask: options must be non-empty strings');
     }
-    const nonce = randomBytes(4).toString('hex');
-    const result = await this.api.call<{ message_id: number }>('sendMessage', {
-      chat_id,
-      text: args.text,
-      ...(args.parse_mode === undefined ? {} : { parse_mode: args.parse_mode }),
-      ...replyParameters(args.reply_to),
-      reply_markup: { inline_keyboard: inlineKeyboard(options, nonce) },
-    });
-    await this.withPending(async (pending) => {
-      pending[pendingKey(chat_id, result.message_id)] = {
-        correlation_id: args.correlation_id ?? null,
-        options,
-        nonce,
+    const tap_only = args.tap_only === true;
+    return this.outbox.once(args.ref, 'ask', async (stored) => {
+      const question: Outgoing = {
+        kind: 'question',
+        ref: args.ref,
         chat_id,
-        asked_at: new Date().toISOString(),
+        parts: [args.text],
+        options,
+        tap_only,
+        correlation_id: args.correlation_id,
+        reply_to: args.reply_to,
+        parse_mode: args.parse_mode,
       };
-      await this.savePending(pending);
+      const repeat = this.outbox.repeat(stored, question);
+      if (stored !== undefined && repeat !== 'new') {
+        const first = firstId(stored.message_ids) as number;
+        if (repeat === 'same') {
+          await this.outbox.emit(question, first, 0, stored.at);
+        }
+        return { message_id: first, chat_id: stored.chat_id, options: stored.options ?? [] };
+      }
+      const nonce = randomBytes(4).toString('hex');
+      const at = new Date().toISOString();
+      const result = await this.api.call<{ message_id: number }>('sendMessage', {
+        chat_id,
+        text: args.text,
+        ...(args.parse_mode === undefined ? {} : { parse_mode: args.parse_mode }),
+        ...replyParameters(args.reply_to),
+        reply_markup: { inline_keyboard: inlineKeyboard(options, nonce) },
+      });
+      // Inside the lock, so an answer the poll loop handles comes after this chat.sent.
+      await this.withPending(async (pending) => {
+        pending[pendingKey(chat_id, result.message_id)] = {
+          correlation_id: args.correlation_id ?? null,
+          options,
+          nonce,
+          chat_id,
+          tap_only,
+          asked_at: at,
+        };
+        await this.savePending(pending);
+        if (args.ref !== undefined) {
+          await this.outbox.remember(args.ref, {
+            op: 'ask',
+            chat_id,
+            message_ids: [result.message_id],
+            parts: 1,
+            options,
+            hash: sentHash(question),
+            at,
+          });
+        }
+        await this.outbox.emit(question, result.message_id, 0, at);
+      });
+      return { message_id: result.message_id, chat_id, options };
     });
-    return { message_id: result.message_id, chat_id, options };
+  }
+
+  /** Shows "typing…" in the chat for about five seconds, or until the bot's next message. */
+  async typing(args: TypingArgs): Promise<{ chat_id: string }> {
+    const chat_id = this.targetChat(args.chat_id);
+    await this.api.call('sendChatAction', { chat_id, action: 'typing' });
+    return { chat_id };
   }
 
   /** Runs the long-poll loop until `stop()`; every failure is logged and backed off, never thrown. */
@@ -457,6 +554,13 @@ function chosenOption(
     return undefined;
   }
   return question.options[decoded.index];
+}
+
+/** The wait a 429 asks for (`retry_after`), in ms; undefined for any other error. */
+function telegramRateLimit(err: unknown): number | undefined {
+  return err instanceof TelegramError && err.code === 429 && err.retryAfter !== undefined
+    ? err.retryAfter * 1000
+    : undefined;
 }
 
 /** Telegram's `reply_parameters`; a Matrix-style event id is refused. */

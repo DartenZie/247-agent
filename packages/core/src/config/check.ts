@@ -14,6 +14,7 @@ import {
   checkConnectorActions,
   checkLlmTasks,
   checkSandboxes,
+  sentEventWarnings,
   type SandboxCheckContext,
 } from './crosscheck.js';
 import { formatIssue } from './format.js';
@@ -24,7 +25,8 @@ export type FileKind = 'tasks' | 'agent' | 'connector' | 'unknown';
 
 /**
  * One validated file, as `oa validate` reports it. `warnings` (`config/lint.ts`, and for
- * a tasks file checked through agent.yaml `agentToolWarnings`) never fail the file.
+ * a tasks file checked through agent.yaml `agentToolWarnings` and `sentEventWarnings`)
+ * never fail the file.
  */
 export type FileCheck =
   | { ok: true; file: string; kind: FileKind; summary: string; warnings?: ConfigIssue[] }
@@ -146,6 +148,7 @@ export function checkConfigFile(path: string): FileCheck[] {
     const warnings = lintIssues(f.config.tasks, allTasks);
     if (connectors.ok) {
       warnings.push(...agentToolWarnings(f.config.tasks, sandboxes.manifests));
+      warnings.push(...sentEventWarnings(f.config.tasks, sandboxes.manifests));
     }
     out.push({
       ...(issues.length === 0

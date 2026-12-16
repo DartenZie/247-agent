@@ -20,3 +20,27 @@ describe('chat tool registrations', () => {
     }
   });
 });
+
+describe('chat tool inputs', () => {
+  it('take ref on send and ask, correlation_id on send, tap_only on ask, chat_id on typing', async () => {
+    const tools = await listTools(chatTools({} as Bot));
+    const props = (name: string) =>
+      Object.keys(tools.find((t) => t.name === name)?.inputSchema.properties ?? {}).sort();
+    expect(props('send')).toEqual(
+      ['chat_id', 'correlation_id', 'parse_mode', 'ref', 'reply_to', 'text'].sort(),
+    );
+    expect(props('ask')).toEqual(
+      [
+        'chat_id',
+        'correlation_id',
+        'options',
+        'parse_mode',
+        'ref',
+        'reply_to',
+        'tap_only',
+        'text',
+      ].sort(),
+    );
+    expect(props('typing')).toEqual(['chat_id']);
+  });
+});

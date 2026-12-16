@@ -31,6 +31,10 @@ enable_registration: true
 enable_registration_without_verification: true
 presence:
   enabled: false
+# No cached /sync answers: smoke.mjs repeats the same sync to watch the typing indicator
+# come and go, and a cached answer (2 minutes by default) would show it long gone.
+caches:
+  sync_response_cache_duration: 0
 
 rc_message: { per_second: 1000, burst_count: 10000 }
 rc_registration: { per_second: 1000, burst_count: 10000 }

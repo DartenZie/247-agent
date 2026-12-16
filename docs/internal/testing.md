@@ -73,7 +73,7 @@ source, so a manifest can say `exec: [node, packages/core/test/fixtures/fake-ema
 |---|---|
 | `fake-email.ts` | the email connector: `fetch_new` from `config.mails`, `mark_read` |
 | `fake-ftp.ts` | the ftp connector: the seven ops over an in-memory tree from `config.files` |
-| `fake-chat.ts` | the chat connector: `send` records to state, `ask` answers itself after `delay_ms` with a `chat.reply` |
+| `fake-chat.ts` | the chat connector: `send` records to state, `ask` answers itself after `delay_ms` with a `chat.reply`, `typing` does nothing; `emit_sent: true` adds `chat.sent`, `split_at: <n>` splits with the real splitter, `auto_reply: false` leaves questions open, `allowed_chat_ids` and `ref` behave as on the real connector; every call is logged in the `calls` state key (read the file) |
 | `fake-mcp.ts` | a generic MCP server with scripted tools |
 | `fake-plain.ts` | a connector that only emits |
 | `fake-acp.ts` | an ACP agent scripted by markers in the prompt (`[[run: …]]`, `[[edit: …]]`, `[[result: {…}]]`, `[[cost: …]]`, `[[tools: N]]`, `[[slow: ms]]`, `[[refuse]]`, `[[crash]]`, `[[mcp: …]]` and more; read the file) |
