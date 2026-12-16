@@ -11,6 +11,7 @@ A tasks file is a `tasks` list. Unknown keys are rejected.
 ```yaml
 tasks:
   - name: fetch_email                 # [a-z][a-z0-9_]*, unique across every tasks file
+    description: Fetches new mail every two minutes.
     trigger: { kind: cron, schedule: "*/2 * * * *" }
     action: { kind: connector, connector: email, op: fetch_new }
     concurrency: 1
@@ -28,6 +29,7 @@ tasks:
 | Field | Meaning | Default |
 |---|---|---|
 | `name` | The task's name: `[a-z][a-z0-9_]*`, unique across all tasks files. It appears in the automatic `task.<name>.succeeded` and `task.<name>.failed` events, in run records and in logs. | required |
+| `description` | What the task does, in a sentence or two, up to 500 characters. `oa tasks ls` and `GET /v1/tasks` show it, and a [`chat`](../tasks/chat.md) assistant reads it when it lists the tasks. | none |
 | `trigger` | `{ kind: cron }`, `{ kind: event }` or `{ kind: manual }`. See [Triggers](../tasks/triggers.md). | required |
 | `action` | One of [`shell`](../tasks/shell.md), [`connector`](../tasks/connector.md), [`wait`](../tasks/wait.md), [`sequence`](../tasks/sequence.md), [`llm`](../tasks/llm.md), [`decide`](../tasks/decide.md), [`agent`](../tasks/agent.md) or [`chat`](../tasks/chat.md). Templates in the action may use `secrets.<name>`. | required |
 | `concurrency` | Runs of this task executing at the same time. The daemon's `workers` cap applies on top. | `1` |
@@ -101,8 +103,9 @@ wildcard. Templates are `${ <JMESPath> }`; see [Templates](../tasks/templates.md
   twice in `mcp_servers`.
 - A `chat` task has `concurrency: 1`, no `retry.attempts` below 2, and an event trigger
   that matches `chat.message` but not `chat.sent`; its action has `system` or
-  `system_file` but not both, and no `${` anywhere. A `chat` action is not a `sequence`
-  step.
+  `system_file` but not both, and no `${` anywhere; its `tools` names only tools the
+  assistant has, each once; its `inspect` holds task name patterns. A `chat` action is
+  not a `sequence` step.
 
 Validated from `agent.yaml`, which follows every tasks file and manifest it names,
 these checks are added:

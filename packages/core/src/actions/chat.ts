@@ -5,6 +5,7 @@ import { z } from 'zod';
 import { compileTask, type CompiledTask } from '../bus/matcher.js';
 import { parseDuration, timerDuration } from '../config/duration.js';
 import { errorMessage } from '../errors.js';
+import { validateNamePattern } from '../expr/glob.js';
 import { EFFORTS, type Effort } from '../llm/config.js';
 import { BudgetExceededError } from '../llm/errors.js';
 import type {
@@ -86,6 +87,22 @@ export const ChatAction = z
     budget: ChatBudget.optional(),
     context: ChatContext.optional(),
     messages: ChatMessages.optional(),
+    /**
+     * The tools the model is offered, by name; absent: every tool the extensions offer. A
+     * name no extension registers fails validation (`checkChatTask` in `config/schema.ts`).
+     */
+    tools: z.array(z.string().min(1)).optional(),
+    /** Task name patterns whose tasks and runs the read tools show; absent: every task. */
+    inspect: z
+      .array(
+        z.string().superRefine((p, ctx) => {
+          const problem = validateNamePattern(p);
+          if (problem !== null) {
+            ctx.addIssue({ code: 'custom', message: problem });
+          }
+        }),
+      )
+      .optional(),
   })
   .superRefine((a, ctx) => {
     if (a.system !== undefined && a.system_file !== undefined) {
@@ -112,6 +129,11 @@ export const ChatAction = z
         });
       }
     }
+    a.tools?.forEach((name, i) => {
+      if (a.tools?.indexOf(name) !== i) {
+        ctx.addIssue({ code: 'custom', path: ['tools', i], message: `"${name}" is listed twice` });
+      }
+    });
   });
 
 export type ChatActionConfig = z.infer<typeof ChatAction>;
@@ -357,10 +379,14 @@ class Turn {
       trigger: ctx.event,
       people: () => this.people(),
     };
+    // The action's `tools` list, when set, is the one switch over every extension's tools.
+    const listed = cfg.tools === undefined ? undefined : new Set(cfg.tools);
     const tools = new Map<string, ChatTool>();
     for (const ext of this.extensions) {
       for (const tool of ext.tools?.(this.turn, cfg, ctx) ?? []) {
-        tools.set(tool.name, tool);
+        if (listed === undefined || listed.has(tool.name)) {
+          tools.set(tool.name, tool);
+        }
       }
     }
     this.tools = tools;

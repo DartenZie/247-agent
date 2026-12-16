@@ -221,6 +221,27 @@ describe('chat tasks', () => {
     expect(messages(parse({}, { prompt: 'x' }))).toEqual([expect.stringMatching(/prompt/)]);
   });
 
+  it('takes a tools list of registered tools, and refuses an unknown or repeated name', () => {
+    expect(messages(parse({}, { tools: ['list_tasks', 'search_history'] }))).toEqual([]);
+    expect(messages(parse({}, { tools: [] }))).toEqual([]);
+    expect(messages(parse({}, { tools: ['list_task'] }))).toEqual([
+      expect.stringMatching(/^unknown tool "list_task": the tools are .*list_tasks/),
+    ]);
+    expect(messages(parse({}, { tools: ['get_run', 'get_run'] }))).toEqual([
+      '"get_run" is listed twice',
+    ]);
+  });
+
+  it('takes inspect patterns of task names', () => {
+    expect(messages(parse({}, { inspect: ['backup', 'site_*', '*'] }))).toEqual([]);
+    expect(messages(parse({}, { inspect: ['Backup'] }))).toEqual([
+      expect.stringMatching(/task name patterns/),
+    ]);
+    expect(messages(parse({}, { inspect: ['task.*'] }))).toEqual([
+      expect.stringMatching(/task name patterns/),
+    ]);
+  });
+
   it('is not a sequence step', () => {
     const r = TasksFile.safeParse({
       tasks: [
@@ -232,5 +253,16 @@ describe('chat tasks', () => {
       ],
     });
     expect(r.success).toBe(false);
+  });
+});
+
+describe('Task schema: description', () => {
+  it('takes a short description, trimmed', () => {
+    const r = Task.safeParse({ ...base, description: '  Backs up the database.  ' });
+    expect(r.data?.description).toBe('Backs up the database.');
+    expect(issues({ ...base, description: '' })).toEqual([expect.stringMatching(/^description:/)]);
+    expect(issues({ ...base, description: 'x'.repeat(501) })).toEqual([
+      expect.stringMatching(/^description:/),
+    ]);
   });
 });

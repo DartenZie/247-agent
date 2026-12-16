@@ -8,7 +8,8 @@ export const TASKS_USAGE = `usage: oa tasks <ls|pause <name>|resume <name>> [opt
 
 ls              the configured tasks, one per line: name, trigger (cron, event, manual),
                 active or paused since <time>, the cron schedule and next fire or the
-                event types and filter, the last run and how many runs the task has
+                event types and filter, the last run, how many runs the task has, and
+                its description
 pause <name>    start no new run of the task, whatever triggers it, until it is resumed;
                 oa run refuses it; runs already queued, running or waiting carry on
                 (end them with oa runs cancel); survives a reload and a restart
@@ -36,6 +37,9 @@ function taskLine(t: TaskEntry, width: number): string {
   fields.push(
     `runs=${String(t.runs.total)}` + (t.runs.failed > 0 ? ` failed=${String(t.runs.failed)}` : ''),
   );
+  if (t.description !== null) {
+    fields.push(`description=${JSON.stringify(t.description)}`);
+  }
   return [`${t.name.padEnd(width)}  ${t.trigger.padEnd(6)}  ${state}`, ...fields].join('  ');
 }
 

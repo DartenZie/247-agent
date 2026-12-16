@@ -86,7 +86,9 @@ The dispatcher's position. `GET /v1/health` also writes `('health', <epoch ms>)`
 
 **`state`**: `namespace`, `key`, `value TEXT` (JSON), `updated_at`, `PRIMARY KEY
 (namespace, key)`. Written by the executor (`state_updates`, after a successful run),
-by connectors and the API (`PUT /v1/state/<ns>/<key>`), and by pollers (`<name>/seen`).
+by connectors and the API (`PUT /v1/state/<ns>/<key>`), and by pollers (`<name>/seen`). A `chat`
+run writes its conversation's notes in `chat_notes_<conversation id>` through `ctx.notes`
+([`chat-action.md`](chat-action.md#notes-and-history-search)).
 
 **`waits`**: `run_id TEXT PRIMARY KEY REFERENCES runs(id)`, `task`, `type` (a pattern),
 `filter` (rendered JMESPath or null), `expires_at`, `on_timeout` (`fail`|`succeed`),

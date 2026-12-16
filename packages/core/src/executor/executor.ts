@@ -42,8 +42,10 @@ import type { Logger } from '../log.js';
 import { Metrics } from '../metrics.js';
 import { redact, redactions } from '../secrets/redact.js';
 import { SecretError, staticSecrets, type SecretsBackend } from '../secrets/secrets.js';
+import { bindNotes } from '../store/chat-notes.js';
 import { bindConversations } from '../store/conversations.js';
 import type { Store } from '../store/store.js';
+import { bindInspect } from './inspect-port.js';
 import { OutputTail } from './output-tail.js';
 import {
   ACTIVE_STATUSES,
@@ -947,6 +949,12 @@ export class Executor {
         connectorNames: () => this.connectors?.names() ?? [],
         now: () => this.clock.now().toISOString(),
       }),
+      ...(isChatTask(task.config)
+        ? {
+            inspect: bindInspect(this.store, this.config),
+            notes: bindNotes(this.store.state, () => this.clock.now().toISOString()),
+          }
+        : {}),
       output,
       suspend: (spec, data) => this.suspend(run, trigger, spec, data, log),
       resume,

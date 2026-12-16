@@ -48,3 +48,26 @@ export function compileTypePattern(pattern: string): TypeMatcher {
   const re = new RegExp(`^${source}$`);
   return (type) => re.test(type);
 }
+
+/**
+ * Task name patterns (a `chat` action's `inspect`): a task name in which `*` matches any
+ * run of characters, the empty one included. `site_*` matches `site_build` and `site_`;
+ * `*` matches every task.
+ */
+const NAME_PATTERN = /^[a-z0-9_*]+$/;
+
+/** Returns an error message, or null when `pattern` is a valid task name pattern. */
+export function validateNamePattern(pattern: string): string | null {
+  return NAME_PATTERN.test(pattern)
+    ? null
+    : `"${pattern}": task name patterns are a-z, 0-9 and "_", with "*" for any run of characters`;
+}
+
+/** Compiles a validated task name pattern into a predicate. */
+export function compileNamePattern(pattern: string): (name: string) => boolean {
+  if (!pattern.includes('*')) {
+    return (name) => name === pattern;
+  }
+  const re = new RegExp(`^${pattern.split('*').join('.*')}$`);
+  return (name) => re.test(name);
+}

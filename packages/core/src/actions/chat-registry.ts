@@ -1,5 +1,7 @@
 import { createChatRunner } from './chat.js';
 import type { ChatExtension } from './chat-extension.js';
+import { chatInspect } from './chat-inspect.js';
+import { chatMemory } from './chat-memory.js';
 import type { ActionRunner } from './types.js';
 
 /**
@@ -7,7 +9,12 @@ import type { ActionRunner } from './types.js';
  * system blocks appear (docs/internal/chat-action.md, "Extensions"). A feature is one module
  * exporting a `ChatExtension` and one line here.
  */
-export const CHAT_EXTENSIONS: readonly ChatExtension[] = [];
+export const CHAT_EXTENSIONS: readonly ChatExtension[] = [chatInspect, chatMemory];
+
+/** Every tool name the extensions register: what a `chat` action's `tools` list may name. */
+export function chatToolNames(): string[] {
+  return [...new Set(CHAT_EXTENSIONS.flatMap((e) => e.toolNames ?? []))].sort();
+}
 
 /** The `chat` runner the daemon registers. */
 export const runChat: ActionRunner = createChatRunner({ extensions: CHAT_EXTENSIONS });

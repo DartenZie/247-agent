@@ -263,6 +263,20 @@ Code that lets chat end a wait or cancel a run outside the dispatcher (a tool th
 answers a question, one that cancels) records the origin on the run with
 `runs.setWaitOrigin` and asks `runVetoesChat` first.
 
+## What the chat assistant reads and keeps
+
+The read tools show a `chat` model only the tasks its action's `inspect` names: a task,
+a run and a task name outside it get the answer of something that does not exist, and
+no field of a tool result names one ([`chat-action.md`](chat-action.md#read-tools)). The
+model still reads what visible runs return (results, output, errors), which may quote
+untrusted text; the preamble marks it as data, and the tools it could misuse are bounded
+by configuration, not by the prompt.
+
+A note persists into every later turn, so a note is where an injected instruction would
+live on. Notes are written only in a turn a person's message opened, are shown as data
+the assistant wrote down, never as instructions, and are state a person can read and
+delete with `oa state` ([`chat-action.md`](chat-action.md#notes-and-history-search)).
+
 ## Invariants a change must keep
 
 - Nothing that runs as the daemon's uid executes untrusted content outside a sandbox.

@@ -1,6 +1,12 @@
 import { describe, expect, it } from 'vitest';
 
-import { compileTypePattern, isTypePattern, validateTypePattern } from './glob.js';
+import {
+  compileTypePattern,
+  isTypePattern,
+  validateTypePattern,
+  compileNamePattern,
+  validateNamePattern,
+} from './glob.js';
 
 describe('compileTypePattern', () => {
   it('matches exactly one segment per wildcard', () => {
@@ -42,5 +48,28 @@ describe('validateTypePattern', () => {
     expect(validateTypePattern('task..failed', allow)).toMatch(/invalid segment/);
     expect(validateTypePattern('task.*.failed', deny)).toMatch(/wildcards are not allowed/);
     expect(validateTypePattern('a.b.c.d.e.f.g.h.i', allow)).toMatch(/too many segments/);
+  });
+});
+
+describe('task name patterns', () => {
+  it('match any run of characters, the empty one included, per *', () => {
+    const m = compileNamePattern('site_*');
+    expect([m('site_build'), m('site_'), m('site'), m('my_site_build')]).toEqual([
+      true,
+      true,
+      false,
+      false,
+    ]);
+    expect(compileNamePattern('*')('anything')).toBe(true);
+    expect(compileNamePattern('backup')('backup')).toBe(true);
+    expect(compileNamePattern('backup')('backups')).toBe(false);
+  });
+
+  it('are task names with *', () => {
+    expect(validateNamePattern('site_*')).toBeNull();
+    expect(validateNamePattern('*_deploy_*')).toBeNull();
+    expect(validateNamePattern('Site')).toMatch(/task name patterns/);
+    expect(validateNamePattern('task.*')).toMatch(/task name patterns/);
+    expect(validateNamePattern('')).toMatch(/task name patterns/);
   });
 });

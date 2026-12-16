@@ -379,6 +379,17 @@ describe('RunStore', () => {
     expect(store.runs.listByStatus('succeeded').map((r) => r.id)).toEqual(['run_1']);
   });
 
+  it('lists the runs of a set of tasks, newest first', () => {
+    store.runs.insertQueued(run('run_1', 'a'));
+    store.runs.insertQueued(run('run_2', 'b'));
+    store.runs.insertQueued(run('run_3', 'c'));
+    const ids = (tasks: string[], task?: string): string[] =>
+      store.runs.list({ tasks, task }).map((r) => r.id);
+    expect(ids(['a', 'c'])).toEqual(['run_3', 'run_1']);
+    expect(ids([])).toEqual([]);
+    expect(ids(['a', 'c'], 'c')).toEqual(['run_3']);
+  });
+
   it('keeps the first started_at and clears the error only on an explicit null (#88)', () => {
     store.runs.insertQueued(run('run_1'));
     store.runs.setStatus('run_1', 'running', { started_at: 't1', attempt: 1 });

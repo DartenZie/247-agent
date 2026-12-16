@@ -26,6 +26,8 @@ export interface NewRun {
 export interface RunFilter {
   status?: RunStatus | undefined;
   task?: string | undefined;
+  /** Only runs of these tasks (with `task`, of both). */
+  tasks?: readonly string[] | undefined;
   /** Capped at 1000; default 50. */
   limit?: number | undefined;
 }
@@ -146,6 +148,10 @@ export class RunStore {
     if (filter.task !== undefined) {
       where.push('task = ?');
       params.push(filter.task);
+    }
+    if (filter.tasks !== undefined) {
+      where.push('task IN (SELECT value FROM json_each(?))');
+      params.push(JSON.stringify(filter.tasks));
     }
     const clause = where.length === 0 ? '' : `WHERE ${where.join(' AND ')} `;
     const limit = Math.min(Math.max(filter.limit ?? 50, 1), 1000);

@@ -2,6 +2,7 @@ import { z } from 'zod';
 
 import { AgentAction } from '../actions/agent.js';
 import { ChatAction } from '../actions/chat.js';
+import { chatToolNames } from '../actions/chat-registry.js';
 import { ConnectorAction } from '../actions/connector.js';
 import { DecideAction } from '../actions/decide.js';
 import { LlmAction } from '../actions/llm.js';
@@ -25,6 +26,8 @@ import {
 const NAME = /^[a-z][a-z0-9_]*$/;
 const OWN_LIFECYCLE = /^task\.([a-z][a-z0-9_]*)\.(succeeded|failed|cancelled)$/;
 const STATE_KEY = /^[a-z0-9_-]+\.[a-z0-9_-]+$/;
+/** The longest task `description`. */
+export const DESCRIPTION_CHARS = 500;
 
 export const CronTrigger = z
   .strictObject({
@@ -180,6 +183,8 @@ function checkTemplates(
 
 const TaskShape = z.strictObject({
   name: z.string().regex(NAME, 'task names are [a-z][a-z0-9_]*'),
+  /** What the task does, in a sentence or two: shown by `oa tasks ls`, the API and `list_tasks`. */
+  description: z.string().trim().min(1).max(DESCRIPTION_CHARS).optional(),
   trigger: Trigger,
   action: Action,
   concurrency: z.number().int().positive().default(1),
@@ -258,6 +263,19 @@ export const Task = TaskShape.superRefine((task, ctx) => {
  * turn at a time, and a crash mid-turn needs a second attempt to finish it.
  */
 function checkChatTask(task: z.infer<typeof TaskShape>, ctx: z.RefinementCtx): void {
+  const action = task.action;
+  if (action.kind === 'chat' && action.tools !== undefined) {
+    const known = chatToolNames();
+    action.tools.forEach((name, i) => {
+      if (!known.includes(name)) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['action', 'tools', i],
+          message: `unknown tool "${name}": the tools are ${known.join(', ')}`,
+        });
+      }
+    });
+  }
   if (task.concurrency !== 1) {
     ctx.addIssue({
       code: 'custom',
