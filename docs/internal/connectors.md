@@ -329,8 +329,15 @@ repeat with the same `ref` either finds the part or posts it again, and re-emits
 question, its `ref` and its `chat.sent` inside the `pending` lock, so the poll loop's
 `chat.reply` for that question comes after its `chat.sent`. Splitting (`split.ts`) is
 pure and deterministic, so a resumed message posts the same parts; text with a
-`parse_mode` is never split. Without a `ref`, a failure after the first part is thrown
-without `cause`, so it is not transient. Matrix transaction ids derive from the `ref`
+`parse_mode` is never split. Each `ref` stores `sentHash` of the message (the parts as
+split and every field `chat.sent` carries, no text): a repeat with the same hash
+resumes and re-emits, one with another hash returns the first result when that message
+is complete and throws without `cause` when it is not, so parts of two texts never mix.
+A malformed `refs` entry is dropped on load. A `429` on a part is retried in `deliver`
+after its `retry_after`, within `RATE_LIMIT_ATTEMPTS` and `RATE_LIMIT_BUDGET_MS`, outside
+the `pending` lock. Without a `ref`, any other failure after the first part is thrown
+without `cause`, so it is not transient. Matrix measures text as its JSON string
+(`jsonBytes`) against 65,536 bytes less a 4,352-byte margin for the envelope. Matrix transaction ids derive from the `ref`
 and the event's slot (`p<i>` for parts, `r<i>` for reactions), which is what makes such
 a send idempotent at the homeserver. `emit_sent` is opt-in because a connector event has
 no parent: `sentEventWarnings` (`config/crosscheck.ts`) flags a wildcard trigger that

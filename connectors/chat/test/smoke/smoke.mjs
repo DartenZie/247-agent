@@ -660,8 +660,21 @@ async function sent(rig, first) {
   );
   rig.check('the room holds the message once', copies.length === 1, String(copies.length));
 
-  // 3 paragraphs of 15,000 two-byte characters: each fits in 32,000 bytes, two do not.
-  const para = (c) => c.repeat(15_000);
+  // Near the limit (61,184 bytes of JSON string), one message, and Synapse takes the event.
+  const whole = 'é'.repeat(30_590);
+  const big = rig.succeeded(
+    'send 61,182 bytes of JSON string',
+    rig.call('chat_send_ref', { text: whole, ref: 'smoke-whole', correlation_id: 'cor_whole' }),
+  );
+  rig.check(
+    'it went out whole',
+    big.message_ids?.length === 1 &&
+      (await event(rooms.main, big.message_id)).content?.body === whole,
+    JSON.stringify(big.message_ids),
+  );
+
+  // 3 paragraphs of 25,000 two-byte characters: each fits in 61,184 bytes, two do not.
+  const para = (c) => c.repeat(25_000);
   const long = rig.succeeded(
     'send a text over the size limit',
     rig.call('chat_send_ref', {

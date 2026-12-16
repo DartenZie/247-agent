@@ -170,7 +170,8 @@ message_ids}`; plain text over the backend's limit goes out in parts), `typing`
 (`{chat_id?}`) and `ask` (`{text, correlation_id, options?, tap_only?, ref?}` →
 `{message_id, chat_id, options}`), which posts inline buttons
 (`Approve`/`Reject` by default) and stores the question in state; a repeated `ref`
-returns the first result and posts nothing; the tap, or a reply
+returns the first result and posts nothing (another message under a `ref` whose first
+one went out partly fails); the tap, or a reply
 naming an option, is emitted as `chat.reply` with `{correlation_id, approved, choice, text,
 from, message_id, chat_id}` and the same `correlation_id` on the event. `approved` is true
 for the first option. With `approvers` (Telegram user ids, or Matrix user ids `@…:server`),

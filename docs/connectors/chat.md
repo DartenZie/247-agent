@@ -155,9 +155,15 @@ with a tag-stripped plain text; the Markdown modes are sent as typed.
 | `ref` | an idempotency key, up to 200 characters; see [Send once with `ref`](#send-once-with-ref) |
 
 **Long messages.** Plain text over the backend's limit goes out as several messages:
-4096 characters on Telegram, 32,000 bytes of UTF-8 on Matrix. The text is cut at the
+4096 characters on Telegram, and on Matrix 61,184 bytes of the text written as a JSON
+string, so a quote or a line break counts two bytes and `é` counts two. A Matrix event
+may be 65,536 bytes; the connector leaves 4,352 bytes of that for the rest of the
+message's content and for what the homeserver adds around it. The text is cut at the
 last blank line that fits, otherwise at the last line break, otherwise at the last
-space, otherwise exactly at the limit. Only the first part quotes `reply_to`.
+space, otherwise exactly at the limit. Only the first part quotes `reply_to`. When the
+service rate-limits a part, the connector waits as long as it asks and posts the part
+again, up to 4 attempts and 20 seconds of waiting per call. A longer wait fails the
+call.
 `message_id` is the first part's id and `message_ids` lists every part in order; for a
 message that fits, `message_ids` has one element.
 
@@ -214,12 +220,22 @@ work, call `typing` again every four seconds.
 A `ref` makes `send` and `ask` safe to call again. A call that repeats a `ref` the
 connector remembers returns the first call's result and posts nothing. Use one `ref` per
 message, built from something stable, such as the run id and a counter. The connector
-remembers the newest 500 refs in its state, so they survive a restart. A repeat with
-different arguments still returns the first result. A `ref` that `send` used is refused
-for `ask`, and the other way round.
+remembers the newest 500 refs in its state, so they survive a restart. A `ref` that
+`send` used is refused for `ask`, and the other way round.
 
-If a split message failed partway, a repeat with the same `ref` posts only the parts
-that are missing. Each part is remembered as soon as it is posted.
+With each `ref` the connector stores a hash of the message, never its text. The hash
+covers the parts as split, the chat, `options`, `tap_only`, `correlation_id`,
+`reply_to` and `parse_mode`. What a repeat does depends on it:
+
+- **The same message.** The repeat posts the parts that are missing, if a split message
+  failed partway, and emits the `chat.sent` events again; the daemon drops those it
+  already has. Each part is remembered as soon as it is posted. On Matrix, the repeat
+  of a question that is still open also adds the keycap reactions a crash left out.
+- **Another message, the first one complete.** The repeat returns the first call's
+  result, posts nothing, emits nothing and logs that the `ref` was reused.
+- **Another message, the first one incomplete.** The call fails without retry, and
+  nothing is posted: parts of two texts never end up in one message. A text that now
+  splits otherwise, because the limit changed, counts as another message.
 
 What a repeat after a crash can still post twice depends on the backend:
 
@@ -234,9 +250,12 @@ What a repeat after a crash can still post twice depends on the backend:
 - **Telegram.** The Bot API has no transaction id. Between the moment Telegram accepts
   a message and the moment the connector stores the `ref` in the daemon, a crash leaves
   the message posted and the `ref` unknown. The repeat then posts the message, or the
-  part of a split message, again. For a question, if the crash also came before the
-  connector stored the question, taps on the first copy get "already answered"; the
-  repeat's buttons work.
+  part of a split message, again. For a question, the connector saves it as open
+  before it stores the `ref`. A crash before the question is saved leaves a first copy
+  whose taps get "already answered"; the repeat's buttons work. A crash between the two
+  leaves both copies open: each answers once, so the question can produce two
+  `chat.reply` events with its `correlation_id`. A task that waits for the reply takes
+  the first.
 
 Without a `ref`, a repeat always posts again, and a split message that fails after its
 first part fails the run without retry.
@@ -358,7 +377,13 @@ comes before its `chat.reply`.
 > loop through it. A task triggered by `chat.*` that posts to the chat would start
 > itself again with every message it sends. Name the types a task needs, as in
 > `type_any: [chat.message, chat.reply]`. `oa validate agent.yaml` warns about a trigger
-> whose wildcard matches `chat.sent` while a connector has `emit_sent: true`.
+> whose wildcard matches `chat.sent` while a connector has `emit_sent: true`, whatever
+> its filter.
+
+A `wait` on `chat.*` sees `chat.sent` too. A question's own `chat.sent` carries the
+question's `correlation_id`, so a filter such as `payload.correlation_id == '…'` ends
+the wait on the question itself, before anyone answers. Match `type == 'chat.reply'` in
+the filter, or wait on `chat.reply` alone.
 
 ## Security
 
@@ -426,7 +451,7 @@ tasks:
 | `offset` | Telegram | the next update id to ask for; written after every handled update, so a restart does not replay |
 | `since` | Matrix | the sync token; written after every handled batch, `null` after the homeserver rejected it |
 | `pending` | both | the open questions, newest `pending_limit` kept, with their options, correlation id and `tap_only` |
-| `refs` | both | the newest 500 `ref`s of `send` and `ask`, each with its chat, message ids, number of parts and options |
+| `refs` | both | the newest 500 `ref`s of `send` and `ask`, each with its chat, message ids, number of parts, options and the hash of the message; an entry of another shape is dropped with a log line |
 
 Inspect them with `GET /v1/state/chat`. Deleting `offset` with `initial: all` replays the
 last 24 hours of Telegram updates; the events are deduplicated, but answered questions
