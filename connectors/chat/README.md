@@ -62,8 +62,11 @@ local `agent.yaml` at the built connector and use `oa run … --wait` on an appr
 and for trying task files without Telegram: `ask` answers itself after `delay_ms` with a
 `chat.reply` of the same shape (approved unless `config.approve` is false), `send` records
 the text in the `sent` state key. `emit_sent: true` and `split_at: <n>` switch on
-`chat.sent` and splitting, a repeated `ref` returns the first result, and every call is
-logged in the `calls` state key; `packages/core/src/integration.chat.test.ts` drives it.
+`chat.sent` and splitting, `auto_reply: false` leaves every question open, and
+`allowed_chat_ids` lists the other chats `chat_id` may name. As on the real connector,
+the result and events carry the op's chat, a repeated `ref` follows the same hash rules,
+and a `ref` used by the other op is refused. Every call is logged in the `calls` state
+key; `packages/core/src/integration.chat.test.ts` drives it.
 
 ```
 npm run build

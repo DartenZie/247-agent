@@ -1,7 +1,8 @@
 /**
  * The fake chat connector (`test/fixtures/fake-chat.ts`) with its opt-in behaviour on, on
  * a real daemon: `chat.sent` per message and per part, `ref` across a restart, `typing`,
- * `tap_only`, and the `calls` log tests read. Its default behaviour is covered by the
+ * `tap_only`, the `calls` log tests read, `chat_id`, `ref` semantics as on the real
+ * connector, and a question nobody answers. Its default behaviour is covered by the
  * other integration tests, which leave the new keys unset.
  */
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -16,7 +17,7 @@ import { createLogger } from './log.js';
 
 const FIXTURES = new URL('../test/fixtures/', import.meta.url).pathname;
 
-const AGENT = `
+const agent = (config: string) => `
 db: state.db
 socket: core.sock
 tasks: tasks.yaml
@@ -26,8 +27,9 @@ connectors:
     exec: [node, ${FIXTURES}fake-chat.ts]
     emits: [chat.reply, chat.sent]
     ops: [send, ask, typing]
-    config: { emit_sent: true, split_at: 12, delay_ms: 10, chat_id: "42" }
+    config: ${config}
 `;
+const AGENT = agent('{ emit_sent: true, split_at: 12, delay_ms: 10, chat_id: "42" }');
 
 const TASKS = `
 tasks:
@@ -45,6 +47,20 @@ tasks:
       connector: chat
       op: ask
       args: { text: "Deploy?", ref: q1, tap_only: true, options: [Yes, No] }
+  - name: say_to
+    trigger: { kind: manual }
+    action:
+      kind: connector
+      connector: chat
+      op: send
+      args: { text: "\${event.payload.text}", chat_id: "\${event.payload.chat}", ref: "\${event.payload.ref}", correlation_id: c1 }
+  - name: ask_to
+    trigger: { kind: manual }
+    action:
+      kind: connector
+      connector: chat
+      op: ask
+      args: { text: "\${event.payload.text}", chat_id: "\${event.payload.chat}", ref: "\${event.payload.ref}", correlation_id: c1 }
   - name: busy
     trigger: { kind: manual }
     action: { kind: connector, connector: chat, op: typing, args: {} }
@@ -138,5 +154,40 @@ describe('fake chat connector, opt-in behaviour', () => {
     await until(async () => (await api.listEvents({ type: 'chat.reply' })).length === 1);
     const calls = (await api.getState('chat', 'calls'))?.value as { op: string }[];
     expect(calls.map((c) => c.op)).toEqual(['send', 'send', 'ask', 'typing']);
+  });
+
+  it('acts on the chat_id, judges a repeated ref as the real connector does, and can stay silent', async () => {
+    await daemon.stop();
+    writeFileSync(
+      join(dir, 'agent.yaml'),
+      agent(
+        '{ emit_sent: true, auto_reply: false, delay_ms: 10, chat_id: "42", allowed_chat_ids: ["7"] }',
+      ),
+    );
+    await boot();
+
+    const sent = await finished('say_to', { text: 'hi', chat: '7', ref: 'r1' });
+    expect(sent.result).toEqual({ message_id: 1, chat_id: '7', message_ids: [1] });
+    expect(await sentEvents()).toEqual([
+      expect.objectContaining({ dedup_key: 'chat:sent:7:1', chat_id: '7', text: 'hi' }),
+    ]);
+    const refused = await finished('say_to', { text: 'hi', chat: '8', ref: 'r2' });
+    expect(refused.status).toBe('failed');
+    expect(refused.error).toMatch(/allowed_chat_ids/);
+
+    // Another message under the same ref: the first result, nothing posted or emitted.
+    const other = await finished('say_to', { text: 'bye', chat: '7', ref: 'r1' });
+    expect(other.result).toEqual(sent.result);
+    expect((await api.getState('chat', 'sent'))?.value).toEqual(['hi']);
+    expect(await sentEvents()).toHaveLength(1);
+
+    const crossed = await finished('ask_to', { text: 'hi', chat: '7', ref: 'r1' });
+    expect(crossed.status).toBe('failed');
+    expect(crossed.error).toMatch(/ref "r1" was used by send/);
+
+    const asked = await finished('ask_to', { text: 'Deploy?', chat: '42', ref: 'q9' });
+    expect(asked.result).toMatchObject({ message_id: 2, chat_id: '42' });
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    expect(await api.listEvents({ type: 'chat.reply' })).toEqual([]);
   });
 });
