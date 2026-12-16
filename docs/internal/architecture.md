@@ -74,7 +74,7 @@ reads its settings through a `configure()` seam so a reload applies them live
 | API | `api/server.ts`, `api/routes.ts` | `node:http` on the Unix socket, JSON in and out, `/metrics` as text | No authentication: the socket's mode (`0660`) and the daemon's uid are the boundary ([`security.md`](security.md)) |
 | Metrics endpoint | `api/metrics-server.ts` | Optional `node:http` on TCP (`metrics.listen`), `GET`/`HEAD /metrics` only; `configure()` moves, opens or closes it on reload | Read-only and off by default; a bare port binds loopback ([`security.md`](security.md)) |
 | Connector supervisor | `connectors/supervisor.ts`, `connectors/launchers/` | Spawns connectors through a launcher per transport, holds one MCP client per `stdio` connector and one ACP connection per agent, restarts with backoff, pings health, serves `oa connector restart` and reload | Connector secrets are rendered at spawn and nowhere else ([`connectors.md`](connectors.md)) |
-| Retention | `retention.ts`, `store/retention.ts` | Deletes finished runs, ledger rows, dispatched events and workspaces past their durations | Active runs and anything they reference are never touched ([`store.md`](store.md)) |
+| Retention | `retention.ts`, `store/retention.ts` | Deletes finished runs, ledger rows, conversation entries, dispatched events and workspaces past their durations | Active runs and anything they reference are never touched ([`store.md`](store.md)) |
 | Metrics | `metrics.ts` | One registry; counters where things happen, gauges collected at scrape | Labels are bounded: task, connector, model, status, never an id |
 
 ## Dispatch
@@ -327,7 +327,7 @@ packages/core/src/
   daemon.ts          agent.yaml → secrets backend → manifests → core → API; reload with FIXED_KEYS
   core.ts            wires everything, defaultRunners, start/stop/reload, scrape-time gauges
   config/            zod schemas (agent.ts, schema.ts, connector.ts, retention.ts), load.ts, validators.ts, crosscheck.ts, check.ts, lint.ts, walk.ts
-  store/             better-sqlite3: db.ts, migrations.ts, events, runs, waits, state, ledger, transcripts, attempts, batches, cursors, retention.ts (the SQL)
+  store/             better-sqlite3: db.ts, migrations.ts, events, runs, waits, state, ledger, transcripts, attempts, batches, cursors, conversations, retention.ts (the SQL)
   bus/               publish.ts, matcher.ts, dispatcher.ts, manual.ts, bus.ts
   scheduler/         cron.ts (schedule timers → cron.tick), schedule.ts (run times, DST)
   executor/          executor.ts: the worker pool and run lifecycle
@@ -356,6 +356,9 @@ Ports between the parts, all on `ActionContext` (`actions/types.ts`):
 - `ctx.render`, `ctx.renderText`, `ctx.scope`, `ctx.state`, `ctx.secrets`: templating
   over `{event, result, state, secrets, env, run, item, steps}`.
 - `ctx.transcripts`: where an agent run writes its transcript.
+- `ctx.conversations` (`ConversationsPort`, `store/conversations.ts`): the conversations
+  of the `chat` action, bound to the run: take a conversation's hold, read its chat events,
+  append entries, search them ([`store.md`](store.md)).
 - `ctx.output`: where a runner hands what its child processes printed; the executor
   keeps a capped, secret-redacted tail per attempt in `run_attempts`.
 

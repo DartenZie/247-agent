@@ -41,6 +41,7 @@ import type { Logger } from '../log.js';
 import { Metrics } from '../metrics.js';
 import { redact, redactions } from '../secrets/redact.js';
 import { SecretError, staticSecrets, type SecretsBackend } from '../secrets/secrets.js';
+import { bindConversations } from '../store/conversations.js';
 import type { Store } from '../store/store.js';
 import { OutputTail } from './output-tail.js';
 import {
@@ -915,6 +916,10 @@ export class Executor {
       llm: this.llm,
       agents: this.agents,
       transcripts: this.store.transcripts,
+      conversations: bindConversations(this.store.conversations, run, {
+        connectorNames: () => this.connectors?.names() ?? [],
+        now: () => this.clock.now().toISOString(),
+      }),
       output,
       suspend: (spec, data) => this.suspend(run, trigger, spec, data, log),
       resume,

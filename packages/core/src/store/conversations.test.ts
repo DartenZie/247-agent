@@ -1,0 +1,483 @@
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+
+import { bindConversations, type ConversationsPort } from './conversations.js';
+import { openStore, type Store } from './store.js';
+import type { EventRecord, JsonValue, RunStatus } from './types.js';
+
+let dir: string;
+let store: Store;
+let now = '2026-10-01T10:00:00.000Z';
+/** Names of the configured connectors, as the supervisor reports them. */
+let configured: string[] = ['tg', 'matrix'];
+
+beforeEach(() => {
+  dir = mkdtempSync(join(tmpdir(), 'oa-conv-'));
+  store = openStore(join(dir, 'state.db'));
+  now = '2026-10-01T10:00:00.000Z';
+  configured = ['tg', 'matrix'];
+});
+
+afterEach(() => {
+  store.close();
+  rmSync(dir, { recursive: true, force: true });
+});
+
+let n = 0;
+/** Publishes an event straight into the store, as the bus would, and returns it with its seq. */
+function event(type: string, payload: JsonValue, source = 'tg'): EventRecord {
+  n += 1;
+  const record = {
+    id: `evt_${String(n)}`,
+    type,
+    source,
+    ts: now,
+    correlation_id: `cor_${String(n)}`,
+    parent_id: null,
+    dedup_key: null,
+    depth: 0,
+    payload,
+  };
+  const r = store.events.insert(record);
+  if (!r.inserted) {
+    throw new Error('not inserted');
+  }
+  return { ...record, seq: r.seq };
+}
+
+function message(text: string, over: Record<string, JsonValue> = {}, source = 'tg'): EventRecord {
+  n += 1;
+  return event(
+    'chat.message',
+    {
+      text,
+      from: { id: 7, name: 'Miro', username: 'miro' },
+      message_id: 1000 + n,
+      chat_id: '42',
+      date: now,
+      reply_to: null,
+      reply_to_question: null,
+      ...over,
+    },
+    source,
+  );
+}
+
+function sent(text: string, over: Record<string, JsonValue> = {}, source = 'tg'): EventRecord {
+  n += 1;
+  return event(
+    'chat.sent',
+    {
+      text,
+      message_id: 2000 + n,
+      chat_id: '42',
+      kind: 'message',
+      options: null,
+      correlation_id: null,
+      ref: null,
+      ...over,
+    },
+    source,
+  );
+}
+
+/** A run of the chat task, started by `trigger`, in `status`. */
+function run(trigger: EventRecord, status: RunStatus = 'running'): string {
+  const id = `run_${trigger.id}`;
+  store.runs.insertQueued({
+    id,
+    task: 'assistant',
+    event_id: trigger.id,
+    correlation_id: trigger.correlation_id,
+    created_at: now,
+  });
+  store.runs.setStatus(id, status, {});
+  return id;
+}
+
+function port(runId: string): ConversationsPort {
+  const r = store.runs.getById(runId);
+  if (r === undefined) {
+    throw new Error(`no run ${runId}`);
+  }
+  return bindConversations(store.conversations, r, {
+    connectorNames: () => configured,
+    now: () => now,
+  });
+}
+
+const KEY = { connector: 'tg', chat_id: '42' };
+
+/** Takes the hold for the run of `trigger` and returns its port and the conversation id. */
+function hold(trigger: EventRecord): { ctx: ConversationsPort; id: number; runId: string } {
+  const runId = run(trigger);
+  const ctx = port(runId);
+  const r = ctx.acquire(KEY);
+  if (r.status !== 'held') {
+    throw new Error(`expected the hold, got ${r.status}`);
+  }
+  return { ctx, id: r.conversation.id, runId };
+}
+
+describe('the conversations port', () => {
+  it('starts a new conversation at its first trigger, not at the start of the event history', () => {
+    message('before the assistant existed');
+    const first = message('hello');
+    const { ctx, id } = hold(first);
+    expect(ctx.get(id)).toMatchObject({
+      connector: 'tg',
+      chat_id: '42',
+      cursor: first.seq - 1,
+      held_by: `run_${first.id}`,
+      summary: null,
+      summary_upto: null,
+    });
+    expect(ctx.catchUp(id).map((e) => e.text)).toEqual(['hello']);
+  });
+
+  it('reads the chat events of its own chat after the cursor in dispatch order, once', () => {
+    const first = message('one');
+    const { ctx, id, runId } = hold(first);
+    message('other chat', { chat_id: '43' });
+    event('chat.reply', {
+      correlation_id: 'cor_q',
+      approved: true,
+      choice: 'Approve',
+      text: 'Approve',
+      from: { id: 7, name: 'Miro', username: 'miro' },
+      message_id: 555,
+      chat_id: '42',
+      answer_message_id: null,
+    });
+    sent('Backup failed on host-1.', { kind: 'question', options: ['Retry', 'Skip'] });
+    message('from the api', {}, 'api');
+    message('from another configured connector', {}, 'matrix');
+    event('mail.received', { chat_id: '42', text: 'not a chat event' });
+    message('numeric chat id', { chat_id: 42 as unknown as JsonValue });
+
+    const entries = ctx.catchUp(id);
+    expect(entries.map((e) => [e.role, e.kind, e.text])).toEqual([
+      ['user', 'message', 'one'],
+      ['user', 'reply', 'Approve'],
+      ['daemon', 'sent', 'Backup failed on host-1.'],
+      ['user', 'message', 'from the api'],
+      ['user', 'message', 'numeric chat id'],
+    ]);
+    expect(entries[0]).toMatchObject({
+      event_id: first.id,
+      run_id: runId,
+      message_id: String((first.payload as { message_id: number }).message_id),
+      ts: first.ts,
+    });
+    expect(entries[0]?.content).toMatchObject({ from: { name: 'Miro' } });
+    expect(entries[2]?.content).toMatchObject({ kind: 'question', options: ['Retry', 'Skip'] });
+    expect(ctx.catchUp(id)).toEqual([]);
+    expect(ctx.entries(id).map((e) => e.text)).toEqual(entries.map((e) => e.text));
+  });
+
+  it('keeps Telegram numeric and Matrix string message ids', () => {
+    const first = message('tg', { message_id: 17 });
+    const { ctx, id } = hold(first);
+    message('mx', { message_id: '$abc:example.org' });
+    expect(ctx.catchUp(id).map((e) => e.message_id)).toEqual(['17', '$abc:example.org']);
+  });
+
+  it('records the reply and the chat.sent events for it, split into parts, as one entry', () => {
+    const first = message('long question');
+    const { ctx, id, runId } = hold(first);
+    ctx.catchUp(id);
+    const reply = ctx.append(id, {
+      role: 'assistant',
+      kind: 'text',
+      text: 'part one\n\npart two',
+      raw: [{ type: 'text', text: 'part one\n\npart two' }],
+      ref: `chat:${runId}:reply`,
+    });
+    // A retry appends the same reply again: it is the same entry.
+    expect(
+      ctx.append(id, { role: 'assistant', kind: 'text', text: 'again', ref: `chat:${runId}:reply` })
+        .id,
+    ).toBe(reply.id);
+    sent('part one', { ref: `chat:${runId}:reply` });
+    sent('part two', { ref: `chat:${runId}:reply` });
+    expect(ctx.catchUp(id)).toEqual([]);
+    expect(ctx.entries(id).map((e) => [e.role, e.text])).toEqual([
+      ['user', 'long question'],
+      ['assistant', 'part one\n\npart two'],
+    ]);
+    expect(ctx.entries(id)[1]?.raw).toEqual([{ type: 'text', text: 'part one\n\npart two' }]);
+  });
+
+  it("keeps every part of another task's split notification", () => {
+    const first = message('hi');
+    const { ctx, id } = hold(first);
+    sent('first half', { ref: 'notify:1' });
+    sent('second half', { ref: 'notify:1' });
+    expect(ctx.catchUp(id).map((e) => e.text)).toEqual(['hi', 'first half', 'second half']);
+  });
+
+  it('is idempotent on a message id and on a tool call', () => {
+    const first = message('run it');
+    const { ctx, id } = hold(first);
+    ctx.catchUp(id);
+    const call = ctx.append(id, {
+      role: 'assistant',
+      kind: 'tool_call',
+      tool_call_id: 'toolu_1',
+      content: { name: 'run_task', input: { task: 'backup' } },
+    });
+    expect(
+      ctx.append(id, { role: 'assistant', kind: 'tool_call', tool_call_id: 'toolu_1' }).id,
+    ).toBe(call.id);
+    const result = ctx.append(id, {
+      role: 'tool',
+      kind: 'tool_result',
+      tool_call_id: 'toolu_1',
+      text: 'started run_x',
+    });
+    expect(result.id).not.toBe(call.id);
+    const m = ctx.append(id, { role: 'daemon', kind: 'note', text: 'n', message_id: 99 });
+    expect(ctx.append(id, { role: 'daemon', kind: 'note', text: 'n2', message_id: '99' }).id).toBe(
+      m.id,
+    );
+    expect(ctx.entries(id)).toHaveLength(4);
+  });
+
+  it('lets one run hold a conversation and tells a second run who holds it', () => {
+    const first = message('one');
+    const { ctx, id, runId } = hold(first);
+    const second = message('two');
+    const other = port(run(second));
+    expect(other.acquire(KEY)).toMatchObject({ status: 'busy', holder: runId });
+    // The holder asks again (a resume after a wait, a retry): it still holds it.
+    expect(ctx.acquire(KEY)).toMatchObject({ status: 'held' });
+    // A waiting run still holds its conversation.
+    store.runs.setStatus(runId, 'waiting', {});
+    expect(other.acquire(KEY)).toMatchObject({ status: 'busy', holder: runId });
+    // The holder reads the second message: that run learns who read it.
+    store.runs.setStatus(runId, 'running', {});
+    expect(ctx.catchUp(id).map((e) => e.text)).toEqual(['one', 'two']);
+    expect(other.acquire(KEY)).toMatchObject({ status: 'read', by: runId });
+    expect(() => other.catchUp(id)).toThrow(/held by/);
+    expect(() => other.append(id, { role: 'daemon', kind: 'note', text: 'x' })).toThrow(/held by/);
+    expect(() => {
+      other.setSummary(id, 's', null);
+    }).toThrow(/held by/);
+  });
+
+  it.each(['succeeded', 'failed', 'cancelled'] as const)(
+    'lets a hold left by a %s run be taken over',
+    (status) => {
+      const first = message('one');
+      const { id, runId } = hold(first);
+      store.runs.setStatus(runId, status, { finished_at: now });
+      const second = message('two');
+      const next = port(run(second));
+      expect(next.acquire(KEY)).toMatchObject({ status: 'held', taken_from: runId });
+      // The first run never read its message: the new holder reads both.
+      expect(next.catchUp(id).map((e) => e.text)).toEqual(['one', 'two']);
+    },
+  );
+
+  it('lets a hold left by a deleted run be taken over and keeps the entries that name it', () => {
+    const first = message('one');
+    const { ctx, id, runId } = hold(first);
+    ctx.catchUp(id);
+    ctx.append(id, { role: 'assistant', kind: 'text', text: 'hello', ref: 'r1' });
+    store.runs.setStatus(runId, 'succeeded', { finished_at: now });
+    store.runs.deleteByIds([runId]);
+    expect(store.runs.getById(runId)).toBeUndefined();
+    const next = port(run(message('two')));
+    expect(next.acquire(KEY)).toMatchObject({ status: 'held', taken_from: runId });
+    expect(next.entries(id).map((e) => [e.run_id, e.text])).toEqual([
+      [runId, 'one'],
+      [runId, 'hello'],
+    ]);
+  });
+
+  it('does not release while a message is unread, so nothing slips in as the holder finishes', () => {
+    const first = message('one');
+    const { ctx, id, runId } = hold(first);
+    ctx.catchUp(id);
+    // A message arrives just before the holder releases; its run finds the hold taken.
+    const late = message('wait, one more thing');
+    const lateRun = port(run(late));
+    expect(lateRun.acquire(KEY)).toMatchObject({ status: 'busy', holder: runId });
+    const r = ctx.release(id);
+    expect(r).toEqual({
+      released: false,
+      entries: [expect.objectContaining({ text: 'wait, one more thing', run_id: runId })],
+    });
+    expect(ctx.get(id)?.held_by).toBe(runId);
+    expect(ctx.release(id)).toEqual({ released: true });
+    expect(ctx.get(id)?.held_by).toBeNull();
+    // A message after the release finds the conversation free.
+    const after = port(run(message('next')));
+    expect(after.acquire(KEY)).toMatchObject({ status: 'held' });
+    expect(after.catchUp(id).map((e) => e.text)).toEqual(['next']);
+  });
+
+  it('records a notification that arrives as the holder finishes and releases anyway', () => {
+    const first = message('one');
+    const { ctx, id } = hold(first);
+    ctx.catchUp(id);
+    sent('Backup done.');
+    expect(ctx.release(id)).toEqual({ released: true });
+    expect(ctx.entries(id).map((e) => e.text)).toEqual(['one', 'Backup done.']);
+  });
+
+  it('releases by force and leaves unread messages for the next turn', () => {
+    const first = message('one');
+    const { ctx, id } = hold(first);
+    ctx.catchUp(id);
+    message('unread');
+    expect(ctx.release(id, { force: true })).toEqual({ released: true });
+    // Releasing again, as a retry would, is harmless.
+    expect(ctx.release(id)).toEqual({ released: true });
+    const next = port(run(message('next')));
+    expect(next.acquire(KEY)).toMatchObject({ status: 'held' });
+    expect(next.catchUp(id).map((e) => e.text)).toEqual(['unread', 'next']);
+  });
+
+  it('keeps conversations of different connectors and chats apart', () => {
+    const first = message('tg 42');
+    const { id } = hold(first);
+    const mx = message('mx 42', {}, 'matrix');
+    const mxPort = port(run(mx));
+    const r = mxPort.acquire({ connector: 'matrix', chat_id: '42' });
+    expect(r.status).toBe('held');
+    expect(r.conversation.id).not.toBe(id);
+    expect(mxPort.catchUp(r.conversation.id).map((e) => e.text)).toEqual(['mx 42']);
+  });
+
+  it('records the summary, the input size and the last activity', () => {
+    const first = message('one');
+    const { ctx, id } = hold(first);
+    const [entry] = ctx.catchUp(id);
+    now = '2026-10-01T11:00:00.000Z';
+    ctx.setSummary(id, 'They said one.', entry?.id ?? null);
+    ctx.setInputTokens(id, 31_000);
+    ctx.append(id, { role: 'assistant', kind: 'text', text: 'ok' });
+    expect(ctx.get(id)).toMatchObject({
+      summary: 'They said one.',
+      summary_upto: entry?.id,
+      input_tokens: 31_000,
+      last_activity: '2026-10-01T11:00:00.000Z',
+    });
+    expect(ctx.entries(id, { after: entry?.id ?? 0 }).map((e) => e.text)).toEqual(['ok']);
+    expect(ctx.entries(id, { run_id: 'run_other' })).toEqual([]);
+  });
+
+  it('never edits an entry', () => {
+    const first = message('one');
+    const { ctx, id } = hold(first);
+    ctx.catchUp(id);
+    expect(() => store.db.prepare("UPDATE conversation_entries SET text = 'two'").run()).toThrow(
+      /append-only/,
+    );
+  });
+});
+
+describe('history search', () => {
+  function conversationWith(texts: string[]): { ctx: ConversationsPort; id: number } {
+    const first = message(texts[0] ?? '');
+    const { ctx, id } = hold(first);
+    for (const t of texts.slice(1)) {
+      message(t);
+    }
+    ctx.catchUp(id);
+    return { ctx, id };
+  }
+
+  it('ignores diacritics and case and matches word prefixes', () => {
+    const { ctx, id } = conversationWith([
+      'Příliš žluťoučký kůň úpěl ďábelské ódy',
+      'Something else entirely',
+      'ZÁLOHA serveru selhala',
+    ]);
+    const texts = (q: string) => ctx.search(id, q).map((e) => e.text);
+    expect(texts('zlutouck* kun')).toEqual(['Příliš žluťoučký kůň úpěl ďábelské ódy']);
+    expect(texts('zlutoucky kun')).toEqual(['Příliš žluťoučký kůň úpěl ďábelské ódy']);
+    expect(texts('ŽLUŤOUČ')).toEqual(['Příliš žluťoučký kůň úpěl ďábelské ódy']);
+    expect(texts('zaloh')).toEqual(['ZÁLOHA serveru selhala']);
+    expect(texts('missing')).toEqual([]);
+    expect(ctx.search(id, 'zaloh')[0]).toMatchObject({ ts: now, role: 'user' });
+  });
+
+  it('never reads user input as query syntax', () => {
+    const { ctx, id } = conversationWith(['the backup AND restore', 'NEAR the end', 'text: here']);
+    for (const q of [
+      '"',
+      '"unbalanced',
+      '*',
+      'AND',
+      'backup OR',
+      'NEAR(',
+      'text:',
+      '-backup',
+      '^backup',
+      '(backup',
+      'backup)',
+      '{text}: x',
+      '',
+      '   ',
+    ]) {
+      expect(() => ctx.search(id, q), q).not.toThrow();
+    }
+    expect(ctx.search(id, 'backup AND').map((e) => e.text)).toEqual(['the backup AND restore']);
+    expect(ctx.search(id, 'text:').map((e) => e.text)).toEqual(['text: here']);
+    expect(ctx.search(id, '')).toEqual([]);
+  });
+
+  it('searches one conversation only and caps the results', () => {
+    const { ctx, id } = conversationWith(['apple one', 'apple two', 'apple three']);
+    const mx = message('apple in matrix', {}, 'matrix');
+    const mxPort = port(run(mx));
+    const r = mxPort.acquire({ connector: 'matrix', chat_id: '42' });
+    mxPort.catchUp(r.conversation.id);
+    expect(ctx.search(id, 'apple')).toHaveLength(3);
+    expect(ctx.search(id, 'apple', { limit: 2 })).toHaveLength(2);
+    expect(mxPort.search(r.conversation.id, 'apple').map((e) => e.text)).toEqual([
+      'apple in matrix',
+    ]);
+  });
+});
+
+describe('conversation retention', () => {
+  it('deletes old entries and their index rows, never those of a conversation an active run holds', () => {
+    now = '2026-01-01T10:00:00.000Z';
+    // Conversation a: an old turn, released, then a recent one, released.
+    const a = hold(message('alpha old'));
+    a.ctx.catchUp(a.id);
+    a.ctx.release(a.id);
+    // Conversation b: an old message whose run still holds it.
+    const bTrigger = message('alpha held', {}, 'matrix');
+    const b = port(run(bTrigger));
+    const bId = b.acquire({ connector: 'matrix', chat_id: '42' }).conversation.id;
+    b.catchUp(bId);
+    now = '2026-03-01T10:00:00.000Z';
+    const fresh = port(run(message('alpha new')));
+    fresh.acquire(KEY);
+    fresh.catchUp(a.id);
+    fresh.release(a.id);
+
+    expect(store.conversations.deleteEntriesBefore('2026-02-01T00:00:00.000Z', 500)).toBe(1);
+    expect(fresh.entries(a.id).map((e) => e.text)).toEqual(['alpha new']);
+    expect(fresh.search(a.id, 'alpha').map((e) => e.text)).toEqual(['alpha new']);
+    expect(b.entries(bId).map((e) => e.text)).toEqual(['alpha held']);
+    const indexed = store.db
+      .prepare(
+        "SELECT rowid FROM conversation_entries_fts WHERE conversation_entries_fts MATCH 'alpha'",
+      )
+      .pluck()
+      .all();
+    expect(indexed).toHaveLength(2);
+    // Once b's run is over, its old entries go too.
+    store.runs.setStatus(`run_${bTrigger.id}`, 'succeeded', { finished_at: now });
+    expect(store.conversations.deleteEntriesBefore('2026-02-01T00:00:00.000Z', 500)).toBe(1);
+    expect(b.entries(bId)).toEqual([]);
+  });
+});

@@ -99,6 +99,16 @@ const SEEDS: readonly string[] = [
     VALUES ('run_3', 1, 'failed', '2026-01-01T00:00:01.200Z', '2026-01-01T00:00:01.300Z', 'exit 1', 'partial', 'boom'),
            ('run_3', 3, 'interrupted', '2026-01-01T00:00:01.800Z', NULL, NULL, NULL, NULL);
   `,
+  // 14: conversations, their entries and the search index the triggers fill. An entry may
+  // name a run retention has deleted.
+  `
+  INSERT INTO conversations (connector, chat_id, cursor, summary, summary_upto, held_by, input_tokens, last_activity, created_at)
+    VALUES ('chat', '42', 4, 'They asked about the backup.', 1, 'run_2', 31000, '2026-01-01T00:00:06.000Z', '2026-01-01T00:00:05.000Z');
+  INSERT INTO conversation_entries (conversation_id, role, kind, text, content, raw, message_id, ref, event_id, run_id, tool_call_id, ts)
+    VALUES (1, 'user', 'message', 'Žluťoučký kůň a záloha?', '{"from":{"id":7}}', NULL, '1001', NULL, 'evt_4', 'run_gone', NULL, '2026-01-01T00:00:05.000Z'),
+           (1, 'assistant', 'text', 'Záloha běží.', NULL, '[{"type":"text","text":"Záloha běží."}]', NULL, 'chat:run_2:reply', NULL, 'run_2', NULL, '2026-01-01T00:00:06.000Z'),
+           (1, 'assistant', 'tool_call', NULL, '{"name":"list_runs"}', NULL, NULL, NULL, NULL, 'run_2', 'toolu_1', '2026-01-01T00:00:06.000Z');
+  `,
 ];
 
 /**
@@ -113,6 +123,12 @@ const ADDED_COLUMNS: Readonly<Record<string, Readonly<Record<string, unknown>>>>
 
 /** The indexes of the current schema, as `<table>.<index>`. A migration that adds one adds it here. */
 const INDEXES: readonly string[] = [
+  'conversation_entries.conversation_entries_conversation',
+  'conversation_entries.conversation_entries_event',
+  'conversation_entries.conversation_entries_message',
+  'conversation_entries.conversation_entries_ref',
+  'conversation_entries.conversation_entries_tool',
+  'conversation_entries.conversation_entries_ts',
   'events.events_correlation',
   'events.events_root',
   'events.events_type_seq',
@@ -302,6 +318,28 @@ describe('migrations with data', () => {
       }
     },
   );
+
+  it('reads and searches the conversations of a database at the current schema', () => {
+    const path = join(dir, 'current.db');
+    seededAt(path, MIGRATIONS.length);
+    const store = openStore(path);
+    try {
+      const conv = store.conversations.find({ connector: 'chat', chat_id: '42' });
+      expect(conv).toMatchObject({ held_by: 'run_2', summary_upto: 1, input_tokens: 31000 });
+      const id = conv?.id ?? 0;
+      expect(store.conversations.entries(id).map((e) => e.kind)).toEqual([
+        'message',
+        'text',
+        'tool_call',
+      ]);
+      expect(store.conversations.search(id, 'zaloha').map((e) => e.text)).toEqual([
+        'Záloha běží.',
+        'Žluťoučký kůň a záloha?',
+      ]);
+    } finally {
+      store.close();
+    }
+  });
 
   it('reads the rows of the schema before through the store after the upgrade, and writes new ones', () => {
     const path = join(dir, 'old.db');

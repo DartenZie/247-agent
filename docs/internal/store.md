@@ -9,8 +9,8 @@ migration, or retention.
 `store/db.ts` opens the file with `better-sqlite3` and sets `journal_mode = WAL`,
 `synchronous = NORMAL`, `foreign_keys = ON`, `busy_timeout = 5000`. Migrations
 (`store/migrations.ts`) run in order, all pending ones in one transaction, and set
-`PRAGMA user_version` to the number applied; thirteen ship, so a current database reads
-`user_version = 13`. A failed migration leaves the file at the version it had. A
+`PRAGMA user_version` to the number applied; fourteen ship, so a current database reads
+`user_version = 14`. A failed migration leaves the file at the version it had. A
 `user_version` above the number this build ships means a newer release migrated the file:
 `migrate` throws before it runs a migration, `openDatabase` closes the handle, and the
 daemon exits 1 with both numbers in the message. `store.transaction(fn)` is
@@ -134,6 +134,58 @@ run's `runs.error`, which can quote a shell step's stderr. A run keeps at most
 flight is kept by retention instead, and a batch whose run is gone is still settled
 (`llm.batch_orphaned`) so the provider's bill is accounted for.
 
+**`conversations`**: `id INTEGER PRIMARY KEY AUTOINCREMENT`, `connector`, `chat_id`,
+`cursor` (the `seq` of the last chat event the conversation read), `summary`,
+`summary_upto` (the id of the last entry the summary covers), `held_by` (the run whose turn
+holds it, or null), `input_tokens` (what the provider reported for the last model call),
+`last_activity`, `created_at`, `UNIQUE (connector, chat_id)`. One per chat of a `chat`
+action's connector. No foreign key to `runs`: retention deletes runs, and a hold whose run
+is gone is simply free.
+
+**`conversation_entries`**: `id INTEGER PRIMARY KEY AUTOINCREMENT`, `conversation_id
+REFERENCES conversations(id)`, `role` (`user`, `assistant`, `tool`, `daemon`), `kind`,
+`text`, `content` (JSON), `raw` (the provider's content, JSON), `message_id` (text, so a
+Telegram number and a Matrix id both fit), `ref`, `event_id`, `run_id`, `tool_call_id`,
+`ts`. Indexes `conversation_entries_conversation(conversation_id, id)`,
+`conversation_entries_ts(ts)`, and four partial unique indexes that make recording
+idempotent: `(conversation_id, message_id)`, `(conversation_id, ref)` where `event_id IS
+NULL` (what a runner appended), `(conversation_id, event_id)`, `(conversation_id,
+tool_call_id, kind)`. A `BEFORE UPDATE` trigger refuses every update: entries are
+append-only, and compaction writes a summary on the conversation instead. `run_id` and
+`event_id` carry no foreign key, so an entry outlives the run and the event it names.
+Written only through `ctx.conversations` (`store/conversations.ts`, below).
+
+**`conversation_entries_fts`**: an FTS5 table over `conversation_entries.text` (external
+content, `content_rowid = 'id'`), tokenizer `unicode61 remove_diacritics 2`, kept by an
+insert and a delete trigger on the entries. Case and diacritics fold, so `zlutoucky kun`
+finds "žluťoučký kůň". `ftsQuery()` turns what a person typed into quoted prefix terms
+joined by AND, so no input is read as query syntax.
+
+## Conversations
+
+`store/conversations.ts` holds the SQL; `bindConversations()` makes the port the
+executor hands each run as `ctx.conversations`, bound to that run's id and trigger. Each
+call is one `BEGIN IMMEDIATE` transaction, and better-sqlite3 runs it without a yield, so a
+check and the write that depends on it cannot be split by another turn.
+
+- `acquire(key)` finds or creates the conversation and takes its hold. A new one starts
+  just before the run's trigger (`cursor = trigger.seq - 1`), not at the start of the event
+  history. It answers `held` (also when the run held it already, as after a wait or a
+  retry; `taken_from` names a previous holder that is no longer `queued`, `running` or
+  `waiting`, or no longer exists), `busy` with the active holder, or `read` with the run
+  that already read the trigger.
+- `catchUp(id)` (holder only) reads `chat.message`, `chat.reply` and `chat.sent` events
+  past the cursor whose `payload.chat_id` is the chat's, from the conversation's connector
+  or from a source that is no configured connector (the API, `oa emit`), in `seq` order;
+  records each and moves the cursor. A `chat.sent` whose `ref` matches an entry a runner
+  appended adds nothing: the reply and its parts are that entry. `chat.reply` keys on the
+  answer's own message id, since its `message_id` is the question's.
+- `append(id, entry)` (holder only) returns the existing entry on any of the unique keys.
+- `release(id)` reads what is unread in the same transaction: a new `user` entry keeps
+  the hold and is returned, other entries are recorded and the hold goes. So a message
+  whose run was told `busy` is always read by the holder. `force` lets go without reading;
+  what is unread waits for the next turn.
+
 ## Ids
 
 `ids.ts`: `<prefix>_` plus 26 Crockford base32 characters, 10 from a 48-bit millisecond
@@ -194,7 +246,8 @@ the rest for the next one.
   new index goes in `INDEXES`.
 - A new table that references runs either carries a foreign key to `runs(id)` and is
   deleted in step 1 before the runs, or is kept alive like `llm_batches` and documented
-  here.
+  here, or, like `conversations` and `conversation_entries`, reads a missing run as
+  finished and is documented here.
 - The retention order stays dependency-first: children before parents, events last,
   and nothing that an active run or a pending wait references.
 - Rows the daily cap needs (today's ledger) are never deletable: the 1d floor on `runs`

@@ -637,6 +637,71 @@ describe('Executor', () => {
       { id: bare.event_id, type: 'manual.run', payload: { task: 'echo', event: null } },
     ]);
   });
+
+  it('gives a runner a conversations port bound to its run', async () => {
+    current = config([
+      {
+        name: 'assistant',
+        trigger: { kind: 'event', type: 'chat.message' },
+        action: shell,
+        concurrency: 2,
+      },
+    ]);
+    bus.dispatcher.setConfig(current);
+    const outcomes = new Map<string, unknown>();
+    let finish: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => (finish = resolve));
+    const key = { connector: 'chat', chat_id: '42' };
+    const ex = make({
+      shell: async (_a, ctx) => {
+        const port = ctx.conversations;
+        if (port === undefined) {
+          throw new Error('no conversations port');
+        }
+        const r = port.acquire(key);
+        if (r.status !== 'held') {
+          outcomes.set(ctx.run.id, r.status === 'busy' ? { busy: r.holder } : r.status);
+          return null;
+        }
+        const read = port.catchUp(r.conversation.id).map((e) => e.text);
+        outcomes.set(ctx.run.id, { held: read });
+        await gate;
+        // A message that came while the turn ran keeps the hold until it is read.
+        while (!port.release(r.conversation.id).released) {
+          read.push('(read at release)');
+        }
+        return read;
+      },
+    });
+    ex.start();
+    const say = (text: string, id: number): string => {
+      const r = bus.publish({
+        type: 'chat.message',
+        source: 'chat',
+        payload: { text, chat_id: '42', message_id: id },
+      });
+      if (r.status !== 'inserted') {
+        throw new Error('dup');
+      }
+      bus.dispatcher.drain();
+      return r.event.id;
+    };
+    const first = env.store.runs.getByTaskAndEvent('assistant', say('hello', 1));
+    await until(() => outcomes.size === 1);
+    const second = env.store.runs.getByTaskAndEvent('assistant', say('one more thing', 2));
+    await until(() => outcomes.size === 2);
+    expect(outcomes.get(first?.id ?? '')).toEqual({ held: ['hello'] });
+    expect(outcomes.get(second?.id ?? '')).toEqual({ busy: first?.id });
+    finish();
+    await ex.idle();
+    expect(env.store.runs.getById(first?.id ?? '')?.result).toEqual(['hello', '(read at release)']);
+    const conv = env.store.conversations.find(key);
+    expect(conv?.held_by).toBeNull();
+    expect(env.store.conversations.entries(conv?.id ?? 0)).toMatchObject([
+      { text: 'hello', run_id: first?.id, message_id: '1' },
+      { text: 'one more thing', run_id: first?.id, message_id: '2' },
+    ]);
+  });
 });
 
 describe('the attempts of a run (#89)', () => {

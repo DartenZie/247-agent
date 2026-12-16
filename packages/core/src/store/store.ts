@@ -2,6 +2,7 @@ import type { Database } from 'better-sqlite3';
 
 import { RunAttemptStore } from './attempts.js';
 import { BatchStore } from './batches.js';
+import { ConversationStore } from './conversations.js';
 import { CursorStore } from './cursors.js';
 import { backupDatabase, openDatabase } from './db.js';
 import { EventStore } from './events.js';
@@ -27,6 +28,8 @@ export interface Store {
   readonly batches: BatchStore;
   /** Tasks paused with `oa tasks pause`. */
   readonly pauses: PauseStore;
+  /** Conversations of the `chat` action and their entries. */
+  readonly conversations: ConversationStore;
   /** Runs `fn` in a `BEGIN IMMEDIATE` transaction (nested calls become savepoints). */
   transaction<T>(fn: () => T): T;
   /**
@@ -59,6 +62,7 @@ export function openStore(path: string): Store {
     transcripts: new TranscriptStore(db),
     batches: new BatchStore(db),
     pauses: new PauseStore(db),
+    conversations: new ConversationStore(db),
     transaction: <T>(fn: () => T): T => {
       try {
         return db.transaction(fn).immediate();
