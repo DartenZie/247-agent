@@ -69,7 +69,8 @@ Each call sends, in this order:
 
 1. A fixed preamble from the daemon that says how to read the conversation, then your
    `system` or `system_file`. The provider caches both for a few minutes, so a turn that
-   follows another soon reads them at a lower price.
+   follows another soon reads them at a lower price. Then the list of
+   [skills](#skills), when the action has some.
 2. The recent conversation, oldest first, as large as `context.max_tokens` allows.
 3. A note from the daemon with the current local time, its time zone and weekday, and
    the questions in the conversation that are still unanswered.
@@ -143,6 +144,63 @@ Every reply, and anything else the turn records, is checked for the values of th
 secrets that the configuration names (tasks, connector manifests, providers): a value is
 replaced by `[secret:<name>]` before it is stored, posted or shown to the model.
 
+## Skills
+
+Instructions that the assistant needs only for some topics can live in skills instead of
+the system prompt, where they would cost tokens in every turn. A skill is a directory
+with a `SKILL.md` file: YAML front matter with a `name` and a `description`, then the
+instructions. Other files in the directory, such as references, are read on request.
+
+```markdown
+---
+name: backups
+description: Check, explain and restore the nightly backups. Use it when someone asks about a backup, a restore or lost files.
+---
+
+# Backups
+
+1. Read the last run of the `backup` task before you answer.
+2. For a restore, read references/restore.md and give the steps; never start one yourself.
+```
+
+The `name` has lowercase letters, digits and single hyphens. List the directories in the
+action:
+
+```yaml
+action:
+  kind: chat
+  connector: chat
+  system_file: prompts/assistant.md
+  skills:
+    - skills/backups                                    # relative to the directory of agent.yaml
+    - /opt/247-agent/share/skills/247-agent-operate     # a skill the release ships
+```
+
+With every model call, the model sees each skill's name and description; a description
+longer than 512 characters is cut. When a message needs a skill, the model calls
+`load_skill`, which returns the instructions and the names of the skill's other files,
+and `read_skill_file` for any of those. Each call counts toward `max_tool_calls`.
+
+- The assistant follows a loaded skill like your system prompt. A skill grants nothing:
+  it cannot give the assistant a tool or a permission that the action does not give.
+- Skills are text. The model gets up to 24000 characters of a file, with a note where it
+  was cut. Files whose names start with a dot are neither listed nor read.
+- A loaded skill is part of the conversation. Once it is no longer among the recent
+  messages, the model loads it again when it needs it.
+- The daemon reads only inside each skill's directory: a link that leads out of it,
+  `..` and absolute paths read nothing. A directory that contains `agent.yaml`, the
+  database, the socket or the secrets file cannot be a skill.
+
+When you change a skill:
+
+- An edit to its files applies without a reload: the next turn shows the new
+  description, and the next `load_skill` reads the new instructions.
+- A change to the `skills` list is a change to the task: it applies after a reload,
+  from the next turn on.
+- A skill that can no longer be read (its directory removed, its front matter broken)
+  is left out of the list, with a `chat.skill_skipped` warning in the log, until you fix
+  it. The assistant goes on without it.
+
 ## Budgets and fixed messages
 
 Every model call goes through the daemon's budget checks and is recorded in the ledger.
@@ -189,7 +247,10 @@ the failure message is posted.
 
 Validated from `agent.yaml`, it also refuses a provider that is not of type `anthropic`,
 a model without a price, a missing `system_file`, and a connector that is not a
-running-process connector with `send`. It warns when the connector has no `typing` op or
+running-process connector with `send`. Of the `skills`, it refuses a directory that does
+not exist, has no `SKILL.md` with a `name` and a `description`, or contains
+`agent.yaml`, the database, the socket or the secrets file, and two skills with the same
+name. It warns when the connector has no `typing` op or
 no `emit_sent: true`.
 
 ## Result and routing
@@ -231,6 +292,7 @@ actions ([`oa dry-run`](../reference/cli.md#oa-dry-run-task-options)).
 | `max_tokens` | no | `defaults.chat.max_tokens` (4096) | the output cap of each model call, up to 128000 |
 | `system` | no | | the assistant's instructions, inline; no `${…}` |
 | `system_file` | no | | the same from a file under the configuration directory; not with `system` |
+| `skills` | no | | up to 32 [skill](#skills) directories, relative to the configuration directory or absolute |
 | `max_tool_calls` | no | `defaults.chat.max_tool_calls` (8) | the most tool calls one turn may make, 0 to 64 |
 | `debounce` | no | `defaults.chat.debounce` (`2s`) | how long a turn waits before it reads the chat; `0s` for none |
 | `budget.max_usd` | no | `defaults.chat.budget.max_usd` (`1`) | the most one turn may spend on model calls |
@@ -242,5 +304,5 @@ actions ([`oa dry-run`](../reference/cli.md#oa-dry-run-task-options)).
 | `messages.cut` | no | `defaults.chat.messages.cut` | put after a reply cut off at `max_tokens` |
 
 `defaults.chat` in [`agent.yaml`](../reference/agent-yaml.md#defaults-for-tasks) holds
-the same fields except `connector`, `system` and `system_file`, plus `timeout`. A change
-there applies from the next turn on.
+the same fields except `connector`, `system`, `system_file` and `skills`, plus
+`timeout`. A change there applies from the next turn on.

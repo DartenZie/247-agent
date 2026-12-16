@@ -42,6 +42,7 @@ import type { Logger } from '../log.js';
 import { Metrics } from '../metrics.js';
 import { redact, redactions } from '../secrets/redact.js';
 import { SecretError, staticSecrets, type SecretsBackend } from '../secrets/secrets.js';
+import type { SkillsPort } from '../skills/skills.js';
 import { bindConversations } from '../store/conversations.js';
 import type { Store } from '../store/store.js';
 import { OutputTail } from './output-tail.js';
@@ -92,6 +93,8 @@ export interface ExecutorOptions {
   configuredSecrets?: () => readonly string[];
   /** Model calls for `llm` actions. */
   llm?: LlmPort;
+  /** The skills port of `chat` actions. */
+  skills?: SkillsPort;
   /** ACP sessions for `agent` actions; its `workDir` names `${run.workspace}`. */
   agents?: AgentClients;
   metrics?: Metrics | undefined;
@@ -339,6 +342,7 @@ export class Executor {
   private readonly secrets: SecretsBackend;
   private readonly connectors: ConnectorClients | undefined;
   private readonly llm: LlmPort | undefined;
+  private readonly skills: SkillsPort | undefined;
   private readonly agents: AgentClients | undefined;
   private readonly env: Record<string, string>;
   private readonly childEnv: Record<string, string>;
@@ -376,6 +380,7 @@ export class Executor {
     this.secrets = opts.secrets ?? NO_SECRETS;
     this.connectors = opts.connectors;
     this.llm = opts.llm;
+    this.skills = opts.skills;
     this.agents = opts.agents;
     this.env = opts.env ?? {};
     this.childEnv = opts.childEnv ?? this.secrets.scrub(process.env);
@@ -941,6 +946,7 @@ export class Executor {
       sandbox: this.defaultSandbox,
       sandboxHost: this.sandboxHost,
       llm: this.llm,
+      skills: this.skills,
       agents: this.agents,
       transcripts: this.store.transcripts,
       conversations: bindConversations(this.store.conversations, run, {

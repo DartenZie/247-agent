@@ -166,6 +166,7 @@ skill.
     kind: chat
     connector: chat                              # needs send; typing and emit_sent: true recommended
     system_file: prompts/assistant.md            # static; no ${…} anywhere in the action
+    skills: [skills/backups]                     # dirs with SKILL.md (name, description), loaded on demand
 ```
 
 One turn per `chat.message`: the run holds the conversation (connector + `chat_id`),

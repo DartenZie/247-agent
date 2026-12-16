@@ -6,6 +6,7 @@ import { parse as parseYaml } from 'yaml';
 import { netProxyDir } from '../actions/sandbox-net.js';
 import { errorMessage } from '../errors.js';
 import { PricingError, resolvePricing } from '../llm/pricing.js';
+import { skillProtectedPaths } from '../skills/skills.js';
 import { parseAgent, protectedPaths } from './agent.js';
 import { loadManifestFile, looksLikeManifest } from './connector.js';
 import {
@@ -149,6 +150,7 @@ export function checkConfigFile(path: string): FileCheck[] {
         chatDefaults: r.config.defaults.chat,
         defaultRetry: r.config.defaults.retry,
         manifests: connectors.ok ? sandboxes.manifests : undefined,
+        protected: skillProtectedPaths(sandboxes.protected, r.config.secrets, process.env),
       }),
     );
     issues.push(...checkSandboxes(f.config.tasks, sandboxes).tasks);

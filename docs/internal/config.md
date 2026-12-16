@@ -112,12 +112,15 @@ task or connector names across files, a poller's target connector and op.
   only ops its manifest lists.
 - `checkChatTasks`: a `chat` task's provider (its own, `defaults.chat.provider`, else
   `defaults.llm.provider`) exists and is of type `anthropic`, the only adapter with
-  `converse`; its model has a price; `system_file` exists under the config directory; a
-  task without `retry` has `defaults.retry.attempts` of at least 2; its connector is a
-  process `stdio` connector whose `ops`, when listed, include `send`. The connector part
-  is skipped when a manifest failed to load. The task-local rules (`concurrency: 1`,
-  `retry.attempts` ≥ 2, an event trigger of type exactly `chat.message`) are
-  schema refinements (`checkChatTask` in `schema.ts`).
+  `converse`; its model has a price; `system_file` exists under the config directory;
+  each `skills` entry is a directory with a `SKILL.md` that has a name and a
+  description, no two share a name, and none holds a path of `skillProtectedPaths`
+  (`checkSkillDirs`, `skills/skills.ts`); a task without `retry` has
+  `defaults.retry.attempts` of at least 2; its connector is a process `stdio` connector
+  whose `ops`, when listed, include `send`. The connector part is skipped when a
+  manifest failed to load. The task-local rules (`concurrency: 1`, `retry.attempts` ≥ 2,
+  an event trigger of type exactly `chat.message`) are schema refinements
+  (`checkChatTask` in `schema.ts`).
 - `checkConnectorActions`: every `connector` action and sequence step names a process
   `stdio` connector and, when its manifest has `ops`, an op in them. `oa validate` skips
   it and `checkAgentTools` when a manifest failed to load, which is reported under its

@@ -4,6 +4,7 @@ import type { ToolGrant } from '../connectors/mcp-bridge.js';
 import { renderText, renderValue, type TemplateScope } from '../expr/template.js';
 import type { LlmPort } from '../llm/types.js';
 import type { Logger } from '../log.js';
+import type { SkillsPort } from '../skills/skills.js';
 import type { ConversationsPort } from '../store/conversations.js';
 import type { StateSnapshot } from '../store/state.js';
 import type { TranscriptSink } from '../store/transcripts.js';
@@ -139,6 +140,11 @@ export interface ActionContext {
    * append entries, search them (docs/internal/store.md).
    */
   readonly conversations?: ConversationsPort | undefined;
+  /**
+   * The skills of a `chat` action: their index, instructions and files, every path checked
+   * on the file opened (`skills/skills.ts`). Absent when the core runs without providers.
+   */
+  readonly skills?: SkillsPort | undefined;
   /** The attempt's output tail; a `shell` step writes its stdout and stderr here. */
   readonly output?: RunOutput | undefined;
   /**

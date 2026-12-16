@@ -18,6 +18,8 @@ in [`store.md`](store.md#conversations); `converse` and the Anthropic replay rul
 | `actions/chat-config.ts` | `defaults.chat` (`ChatDefaults`) and the action's `budget`, `context` and `messages` shapes |
 | `actions/chat-window.ts` | what the model reads: the preamble, entries as JSON objects with a daemon-set `from`, quotes, the window bound, the volatile tail, cache marks |
 | `actions/chat-tools.ts` | the tool types: `defineChatTool`, `ChatToolContext`, `runToolCall`, outcome kinds, result caps, `callConnector` |
+| `actions/chat-skills.ts` | the `skills` extension: the index block, `load_skill`, `read_skill_file` ([Skills](#skills)) |
+| `skills/skills.ts`, `skills/read.ts` | the `ctx.skills` port: `SKILL.md` parsing, `checkSkillDirs`, `skillProtectedPaths`, files read on real paths and by identity |
 
 `isChatTask()` (`bus/origin.ts`) is the one test for "this task is a chat task": the
 origin of its emits, its default timeout, the redaction set and the config checks use it.
@@ -184,8 +186,7 @@ those messages.
 
 A tool is `defineChatTool({name, description, input, maxResultChars?, execute})`: a zod
 object schema (sent as JSON Schema via `z.toJSONSchema`, `io: 'input'`), and
-`execute(input, ctx)` returning a string or JSON. Extensions offer them; the default
-runner's registry has none yet.
+`execute(input, ctx)` returning a string or JSON. Extensions offer them.
 
 Calls run one at a time, in the response's order. For each call:
 
@@ -225,6 +226,71 @@ Once `max_tool_calls` calls ran, or the turn made `max_tool_calls + 1` responses
 that repeats call ids), the next call is the closing one: a daemon `note` entry (ref
 `chat:<run>:limit`) tells the model, and `toolChoice: 'none'` with the same `tools`. Its
 response is flagged `closing`, and any calls in it are never run.
+
+## Skills
+
+`actions/chat-skills.ts` offers the action's `skills` over `ctx.skills` (`SkillsPort`,
+`skills/skills.ts`). A skill is a directory with a `SKILL.md` whose YAML front matter has
+a `name` (lowercase letters, digits, single hyphens, at most 64) and a `description`, as
+in the repository's `skills/`. An entry resolves against the config directory like
+`system_file`, but may lie anywhere, since the packaged skills sit in the install
+(`/opt/247-agent/share/skills/<name>`, or `../skills/<name>` from `share/examples/`, as
+`skills/<name>` is from `docs/examples/` in a checkout). At most `MAX_SKILLS` (32).
+
+- **Index.** `system` is synchronous and the reads are not, so `beforeTurn` reads the
+  index (`ctx.skills.index`) and keeps the block in a `WeakMap` keyed by the turn object;
+  `system`, called for the frame right after, returns it, and the frame freezes it.
+  Sorted by name; of two skills with one name the first listed wins; a directory that
+  gives no skill is left out with a `chat.skill_skipped` warning. Each description is
+  flattened to one line and cut at `INDEX_DESCRIPTION_CHARS` (512) with `…`. The block
+  holds no time or count, so it changes only when a name or description does. No block
+  when no skill is readable; no tools when the list is empty.
+- **Tools.** `load_skill {name}` returns the instructions (`SKILL.md` after its front
+  matter) and the skill's other files; `read_skill_file {skill, path}` one of them. Each
+  call scans the listed directories for the name again. Text is cut at
+  `SKILL_TEXT_CHARS` (24000) with `[cut: N more bytes of this file are not shown]`; the
+  list holds at most 50 paths (`listFiles`: no hidden names, no `SKILL.md`, a link only
+  when it resolves to a regular file inside), each at most 200 characters, and says when
+  more exist. A `SkillError` becomes a `ChatToolError`, so the outcome is `refused`.
+- **Changes.** A reload applies to the next turn: the frame keeps the index it was made
+  with, while a resumed turn's tools follow the reloaded list, so a name dropped by the
+  reload is refused. An edit on disk without a reload shows in the next turn's index;
+  the tools read the files as they are at the call. A skill that breaks or disappears is
+  skipped or refused; it never fails a turn. A loaded skill is a tool result in the
+  window: it stays until the window drops it, and the block tells the model to load it
+  again.
+- **Trust.** The block says that what `load_skill` returns for a listed name, and that
+  skill's files read with `read_skill_file`, are the operator's instructions: the one
+  exception to the preamble's rule that tool results are data. Text anywhere else that
+  claims to be a skill is data, and a skill grants no tool, permission or budget. Results
+  pass `redact()` like every tool result.
+
+Path safety (`skills/read.ts`), checked on every read:
+
+1. The model's path (`skillPath`): relative, no `..`, no hidden segment (`.git`, `.env`),
+   no backslash or NUL, at most 512 characters and 16 segments.
+2. The root: the real path of the listed directory. `rootProblem` refuses one that holds
+   a path of `skillProtectedPaths` (the `protectedPaths` set: database, socket, proxy
+   socket directory, `agent.yaml`, a `file` secrets file; plus the database's `-wal`,
+   `-shm` and `-journal` and a `systemd-credentials` directory), lies inside a protected
+   directory, or is in or above `/proc`, `/sys` or `/dev`. It compares canonical paths
+   and also the identity (device and inode) of every directory above each protected path,
+   so another spelling on a case-insensitive file system is caught.
+3. The file: its real path lies inside the root and is a regular file; it is opened with
+   `O_NOFOLLOW | O_NONBLOCK | O_NOCTTY` (a FIFO or a device never blocks); the descriptor
+   must be the file checked (same device and inode), must not be a protected file by
+   identity (a hard link inside the skill), must lie inside the root by
+   `/proc/self/fd/<fd>` on Linux, and the name must resolve again inside the root to the
+   same identity. A swap between the check and the open therefore reads nothing.
+4. The read: at most `FILE_BYTES` (256 KiB) in 64 KiB chunks, the signal checked between
+   them. A NUL byte or invalid UTF-8 is not text; a character the limit cut in half is
+   dropped.
+
+Missing, outside, not regular and protected give one text, `skill "<name>" has no
+readable file "<path>"`; a directory gives its own. No text the model gets names a path
+outside the skill; the listed directory's problem goes to the log only.
+`checkSkillDirs` runs the same root and `SKILL.md` checks synchronously for `oa validate`,
+at start and on reload, and refuses two skills with one name.
 
 ## Sending
 

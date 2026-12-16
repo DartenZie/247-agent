@@ -215,6 +215,13 @@ and behaviour in `docs/tasks/chat.md`; the runner in `docs/internal/chat-action.
   model call; `messages.cut` follows a reply cut at `max_tokens`. Write them in the
   chat's language. A crash on the last attempt posts nothing: the next turn in the chat
   answers what it read.
+- Instructions needed only for some topics go into `skills: [<dir>, …]` (up to 32):
+  each a directory with a `SKILL.md` (front matter `name`, `description`), resolved
+  against the agent.yaml directory or absolute. The model sees names and descriptions,
+  loads a skill with `load_skill` and its files with `read_skill_file`. Skills are text
+  and grant nothing; reads stay inside the skill's real directory. `oa validate` refuses
+  a missing directory, a `SKILL.md` without name or description, a duplicate name, and a
+  directory holding agent.yaml, the database, the socket or the secrets.
 - Every configured secret's value is replaced by `[secret:<name>]` in what a turn
   records, posts or shows the model.
 - Its `emit` events carry origin `chat:<task>`; mark tasks it must never set off with

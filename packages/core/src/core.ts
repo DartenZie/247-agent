@@ -11,7 +11,7 @@ import { runLlm } from './actions/llm.js';
 import { bwrapUsers, probeBwrap, type BwrapProbeResult } from './actions/bwrap-probe.js';
 import { netProxyDir } from './actions/sandbox-net.js';
 import { runSequence } from './actions/sequence.js';
-import type { SandboxConfig, SandboxHost } from './actions/sandbox.js';
+import type { ProtectedPath, SandboxConfig, SandboxHost } from './actions/sandbox.js';
 import { runShell } from './actions/shell.js';
 import type { ActionRunners, AgentClients, ConnectorClients } from './actions/types.js';
 import { runWait } from './actions/wait.js';
@@ -64,6 +64,7 @@ import { RetentionJob } from './retention.js';
 import { parseDuration } from './config/duration.js';
 import { CronScheduler } from './scheduler/cron.js';
 import { staticSecrets, type SecretsBackend } from './secrets/secrets.js';
+import { createSkillsPort } from './skills/skills.js';
 import { openStore, type Store } from './store/store.js';
 import type { RunRecord } from './store/types.js';
 import { VERSION } from './version.js';
@@ -92,6 +93,11 @@ export interface CoreOptions {
   stopGrace?: string;
   /** What every sandbox (shell or agent program) hides and shows on this host; fixed for the process. */
   sandboxHost?: SandboxHost;
+  /**
+   * What a `chat` action's skills may never hold or read (`skillProtectedPaths`); defaults
+   * to the sandbox host's protected paths. Fixed for the process.
+   */
+  skillsProtected?: readonly ProtectedPath[];
   /**
    * Whether bwrap can start a sandbox here, run at start and on reload when anything is in
    * bwrap; defaults to `probeBwrap()` (tests pass a stub).
@@ -403,6 +409,14 @@ export function createCore(opts: CoreOptions): Core {
           factories: llmOptions.factories ?? defaultProviderFactories,
         });
 
+  // Skills are read with the config directory and the protected paths, both fixed for the
+  // process; each turn passes its action's own list, so a reload needs nothing here.
+  const skillsProtected = opts.skillsProtected ?? opts.sandboxHost?.protected ?? [];
+  const skills =
+    llmOptions === undefined
+      ? undefined
+      : createSkillsPort({ configDir: llmOptions.configDir, protected: skillsProtected });
+
   const batchPollMs = (o: CoreLlmOptions): number => parseDuration(o.batches?.poll ?? '1m');
   const batchPoller =
     llm === undefined || llmOptions === undefined
@@ -420,6 +434,7 @@ export function createCore(opts: CoreOptions): Core {
     secrets,
     configuredSecrets: () => configuredSecretNames(compiled, manifests, llmOptions),
     ...(llm === undefined ? {} : { llm }),
+    ...(skills === undefined ? {} : { skills }),
     ...(connectors === undefined ? {} : { connectors }),
     ...(agents === undefined ? {} : { agents }),
     ...(opts.env === undefined ? {} : { env: opts.env }),
@@ -547,7 +562,15 @@ export function createCore(opts: CoreOptions): Core {
   ): TasksLoadResult => {
     let result = loadTasks(files);
     if (result.ok && result.config !== undefined) {
-      result = crossCheck(result, result.config.tasks, against, sandboxes, opts.configFile, retry);
+      result = crossCheck(
+        result,
+        result.config.tasks,
+        against,
+        sandboxes,
+        opts.configFile,
+        retry,
+        skillsProtected,
+      );
     }
     return result;
   };
@@ -876,6 +899,7 @@ function crossCheck(
   sandboxes: SandboxCheckContext | undefined,
   configFile: string | undefined,
   defaultRetry: RetryConfig,
+  skillsProtected: readonly ProtectedPath[],
 ): TasksLoadResult {
   const issues = llm === undefined ? [] : checkLlmTasks(tasks, llm);
   if (llm !== undefined) {
@@ -885,6 +909,7 @@ function crossCheck(
         chatDefaults: llm.chatDefaults ?? ChatDefaults.parse(undefined),
         defaultRetry,
         manifests: sandboxes?.manifests,
+        protected: skillsProtected,
       }),
     );
   }
