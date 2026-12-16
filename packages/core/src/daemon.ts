@@ -179,6 +179,7 @@ function coreSettings(
       pricing,
       defaults: config.defaults.llm,
       decideDefaults: config.defaults.decide,
+      chatDefaults: config.defaults.chat,
       budgets: config.budgets,
       batches: config.batches,
       configDir: dirname(config.file),

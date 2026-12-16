@@ -40,7 +40,7 @@ Every metric starts with `oa_`. The ones that matter first:
 | Metric | Why you watch it |
 |---|---|
 | `oa_model_spend_today_usd`, `oa_model_daily_budget_usd` | today's model spend against the daily cap; the cap gauge exists only when `budgets.daily_usd` is set |
-| `oa_budget_exceeded_total{scope}` | calls refused or runs failed over a budget, `daily` or `task` |
+| `oa_budget_exceeded_total{scope}` | calls refused or runs failed over a budget, `daily`, `task` or `task_daily` (a `chat` task's daily budget) |
 | `oa_runs_finished_total{task,status}` | runs that ended `succeeded` or `failed`, per task |
 | `oa_run_duration_seconds{task}` | a histogram from queued to finished, per task |
 | `oa_runs_pending`, `oa_runs_in_flight`, `oa_runs_waiting` | the queue, the workers busy now, and runs parked for an event or an approval |

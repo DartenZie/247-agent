@@ -16,7 +16,7 @@ import {
 import type { SandboxConfig, SandboxHost } from '../actions/sandbox.js';
 import { eventView } from '../actions/wait.js';
 import type { EventBus } from '../bus/bus.js';
-import { runOrigins } from '../bus/origin.js';
+import { isChatTask, runOrigins } from '../bus/origin.js';
 import {
   compileTask,
   MANUAL_RUN,
@@ -85,6 +85,11 @@ export interface ExecutorOptions {
    * `secrets.scrub(process.env)`. The daemon passes its own environment scrubbed.
    */
   childEnv?: Record<string, string>;
+  /**
+   * Every secret name the configuration references (tasks, manifests, providers), current
+   * after a reload: a `chat` run redacts their values from what it records.
+   */
+  configuredSecrets?: () => readonly string[];
   /** Model calls for `llm` actions. */
   llm?: LlmPort;
   /** ACP sessions for `agent` actions; its `workDir` names `${run.workspace}`. */
@@ -330,6 +335,7 @@ export class Executor {
   private readonly sandboxHost: SandboxHost | undefined;
   private defaultRetry: RetryConfig;
   private stopGrace: string;
+  private readonly configuredSecrets: () => readonly string[];
   private readonly secrets: SecretsBackend;
   private readonly connectors: ConnectorClients | undefined;
   private readonly llm: LlmPort | undefined;
@@ -366,6 +372,7 @@ export class Executor {
     this.sandboxHost = opts.sandboxHost;
     this.defaultRetry = opts.defaultRetry ?? Retry.parse({});
     this.stopGrace = opts.stopGrace ?? '0s';
+    this.configuredSecrets = opts.configuredSecrets ?? (() => []);
     this.secrets = opts.secrets ?? NO_SECRETS;
     this.connectors = opts.connectors;
     this.llm = opts.llm;
@@ -747,7 +754,15 @@ export class Executor {
                 event:
                   resume.event_id === null ? undefined : this.store.events.getById(resume.event_id),
               };
-        const performed = await this.perform(current, task, slot, resumeInfo, log, output);
+        const performed = await this.perform(
+          current,
+          task,
+          slot,
+          resumeInfo,
+          log,
+          output,
+          policy.attempts,
+        );
         this.store.attempts.setOutput(run.id, attempt, output.snapshot());
         if (performed === 'cancelled') {
           this.finishCancelled(current, log);
@@ -864,6 +879,7 @@ export class Executor {
     resume: ResumeInfo | undefined,
     log: Logger,
     output: OutputTail,
+    attempts: number,
   ): Promise<Outcome | 'stopped' | 'cancelled' | 'suspended'> {
     if (task === undefined) {
       return fatal(`task "${run.task}" is no longer configured`);
@@ -889,7 +905,11 @@ export class Executor {
     output.addSecrets(secrets);
     // An error message can quote what the command printed (a shell step's stderr tail).
     const hide = redactions(secrets);
-    const timeout = task.config.timeout ?? this.defaultTimeout;
+    // A chat turn has a timeout of its own by default (`defaults.chat.timeout`).
+    const timeout =
+      task.config.timeout ??
+      (isChatTask(task.config) ? this.llm?.chatDefaults.timeout : undefined) ??
+      this.defaultTimeout;
     const attemptController = new AbortController();
     const timer = setTimeout(() => {
       attemptController.abort(new RunTimeoutError(timeout));
@@ -905,6 +925,8 @@ export class Executor {
     };
     const base: ActionContext = {
       run,
+      attempts,
+      ...(isChatTask(task.config) ? { redactions: this.chatRedactions() } : {}),
       event,
       task: task.config,
       signal,
@@ -956,6 +978,22 @@ export class Executor {
     } finally {
       clearTimeout(timer);
     }
+  }
+
+  /**
+   * The redaction pairs of every configured secret that resolves. A name that does not
+   * resolve is skipped; the error, which may describe the backend, is not kept.
+   */
+  private chatRedactions(): [string, string][] {
+    const values: Record<string, string> = {};
+    for (const name of this.configuredSecrets()) {
+      try {
+        Object.assign(values, this.secrets.resolve([name]));
+      } catch {
+        // not resolvable now: nothing to redact under that name
+      }
+    }
+    return redactions(values);
   }
 
   /**

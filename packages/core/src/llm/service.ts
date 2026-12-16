@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 
+import { ChatDefaults, type ChatDefaultsConfig } from '../actions/chat-config.js';
 import { NonRetryableError } from '../actions/types.js';
 import type { EventBus } from '../bus/bus.js';
 import { BUDGET_EXCEEDED, LLM_BATCH_ENDED } from '../bus/matcher.js';
@@ -76,6 +77,8 @@ export interface LlmServiceOptions {
   defaults: LlmDefaultsConfig;
   /** `defaults.decide`; the built-in defaults when omitted. */
   decideDefaults?: DecideDefaultsConfig | undefined;
+  /** `defaults.chat`; the built-in defaults when omitted. */
+  chatDefaults?: ChatDefaultsConfig | undefined;
   budgets: BudgetsConfig;
   factories: ProviderFactories;
   metrics?: Metrics | undefined;
@@ -84,7 +87,7 @@ export interface LlmServiceOptions {
 /** What a reload may change: everything from agent.yaml the service reads. */
 export type LlmServiceSettings = Pick<
   LlmServiceOptions,
-  'providers' | 'pricing' | 'defaults' | 'decideDefaults' | 'budgets' | 'configDir'
+  'providers' | 'pricing' | 'defaults' | 'decideDefaults' | 'chatDefaults' | 'budgets' | 'configDir'
 >;
 
 /** The event the daily circuit breaker emits, once per UTC day (docs/internal/model-actions.md). */
@@ -141,6 +144,10 @@ export class LlmService implements LlmPort, BatchSource {
 
   get decideDefaults(): DecideDefaultsConfig {
     return this.o.decideDefaults ?? DecideDefaults.parse({});
+  }
+
+  get chatDefaults(): ChatDefaultsConfig {
+    return this.o.chatDefaults ?? ChatDefaults.parse(undefined);
   }
 
   /** Reload seam: calls from now on use the new providers, prices, defaults and budgets. */

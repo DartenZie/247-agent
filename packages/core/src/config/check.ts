@@ -10,7 +10,9 @@ import { parseAgent, protectedPaths } from './agent.js';
 import { loadManifestFile, looksLikeManifest } from './connector.js';
 import {
   agentToolWarnings,
+  chatTaskWarnings,
   checkAgentTools,
+  checkChatTasks,
   checkConnectorActions,
   checkLlmTasks,
   checkSandboxes,
@@ -138,6 +140,17 @@ export function checkConfigFile(path: string): FileCheck[] {
       decideDefaults: r.config.defaults.decide,
       configDir: dirname(r.config.file),
     });
+    issues.push(
+      ...checkChatTasks(f.config.tasks, {
+        providers: r.config.providers,
+        pricing,
+        defaults: r.config.defaults.llm,
+        configDir: dirname(r.config.file),
+        chatDefaults: r.config.defaults.chat,
+        defaultRetry: r.config.defaults.retry,
+        manifests: connectors.ok ? sandboxes.manifests : undefined,
+      }),
+    );
     issues.push(...checkSandboxes(f.config.tasks, sandboxes).tasks);
     // A manifest that failed to load is reported under its own file; without the full list
     // every connector reference would read as unknown.
@@ -149,6 +162,7 @@ export function checkConfigFile(path: string): FileCheck[] {
     if (connectors.ok) {
       warnings.push(...agentToolWarnings(f.config.tasks, sandboxes.manifests));
       warnings.push(...sentEventWarnings(f.config.tasks, sandboxes.manifests));
+      warnings.push(...chatTaskWarnings(f.config.tasks, sandboxes.manifests));
     }
     out.push({
       ...(issues.length === 0

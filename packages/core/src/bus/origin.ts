@@ -15,12 +15,9 @@ export function chatOrigin(task: string): string {
   return `${CHAT_PREFIX}${task}`;
 }
 
-/** The action kind whose runs start chat chains (#311); the kind lands with its runner. */
-const CHAT_KIND = 'chat';
-
-/** Whether the task's action is a `chat` action. */
+/** Whether the task's action is a `chat` action: its runs start chat chains. */
 export function isChatTask(task: TaskConfig): boolean {
-  return (task.action.kind as string) === CHAT_KIND;
+  return task.action.kind === 'chat';
 }
 
 /**

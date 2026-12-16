@@ -17,7 +17,8 @@ narrows `action` with its own zod schema, does the work, and returns the JSON re
 the executor stores and routes. A thrown error fails the attempt with its message.
 
 `ActionContext` carries: `run` (the run record, so `run.attempt` and `run.error` are
-visible to a runner), `event` (the trigger event as the action should see it), `task`,
+visible to a runner), `attempts` (the run's `retry.attempts`, so `run.attempt >=
+attempts` is the last attempt, whose failure ends the run), `event` (the trigger event as the action should see it), `task`,
 `signal` (aborted on timeout or daemon stop; a runner must stop what it started),
 `log` (already tagged with `run_id`, `task`, `correlation_id`), `state` (a snapshot at
 run start), `secrets` (only the names the task's templates reference, resolved for
@@ -280,8 +281,9 @@ stub that silently answers nothing.
 The executor is a worker pool bounded by `workers` globally and `concurrency` per task
 (default 1). A run is one or more attempts:
 
-- `timeout` (task's, else `defaults.timeout`, 15m) bounds each attempt's active work;
-  the timer aborts `ctx.signal`. Waiting time is excluded (above).
+- `timeout` (task's, else `defaults.chat.timeout`, 5m, for a `chat` task, else
+  `defaults.timeout`, 15m) bounds each attempt's active work; the timer aborts
+  `ctx.signal` with `RunTimeoutError`. Waiting time is excluded (above).
 - `retry` (task's, else `defaults.retry`: `attempts: 1`, `exponential`, `base: 30s`,
   `max: 1h`; a task's `retry` replaces `defaults.retry` whole, its omitted fields
   take these built-in values): `fixed` waits `base`; `exponential` waits

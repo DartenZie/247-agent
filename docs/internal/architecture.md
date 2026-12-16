@@ -403,15 +403,19 @@ packages/core/src/
 
 Ports between the parts, all on `ActionContext` (`actions/types.ts`):
 
-- `ctx.llm` (`LlmPort`, `llm/types.ts`): `call`, `decide`, `checkBudget`, `record`,
-  `submitBatch`, `batchResult`. The only way to a model.
+- `ctx.llm` (`LlmPort`, `llm/types.ts`): `call`, `decide`, `converse`, `checkBudget`,
+  `record`, `submitBatch`, `batchResult`, and the current `defaults`, `decideDefaults`
+  and `chatDefaults`. The only way to a model.
 - `ctx.agents` (`AgentClients`): `open` an ACP session on an `acp` connector;
   implemented by the supervisor.
 - `ctx.connectors` (`ConnectorClients`): `call(connector, op, args)` through the
   supervisor's MCP client, with the manifest's `ops` applied.
 - `ctx.suspend`, `ctx.resume`: the wait seam between a runner and the executor.
 - `ctx.saveProgress`, `ctx.progress`: how far an attempt got, kept on the run so the
-  next attempt skips finished work (a sequence's finished steps).
+  next attempt skips finished work (a sequence's finished steps, a chat turn's frame and
+  sent refs).
+- `ctx.attempts`: the run's `retry.attempts`, so a runner knows its last attempt (the
+  `chat` runner posts its failure message then).
 - `ctx.render`, `ctx.renderText`, `ctx.scope`, `ctx.state`, `ctx.secrets`: templating
   over `{event, result, state, secrets, env, run, item, steps}`.
 - `ctx.transcripts`: where an agent run writes its transcript.

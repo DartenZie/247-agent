@@ -3,6 +3,8 @@ import { dirname } from 'node:path';
 
 import { runAgent } from './actions/agent.js';
 import type { AgentDefaultsConfig } from './actions/agent-config.js';
+import { runChat } from './actions/chat-registry.js';
+import { ChatDefaults, type ChatDefaultsConfig } from './actions/chat-config.js';
 import { runConnector } from './actions/connector.js';
 import { runDecide } from './actions/decide.js';
 import { runLlm } from './actions/llm.js';
@@ -17,11 +19,14 @@ import { createBus, type EventBus } from './bus/bus.js';
 import { runTaskManually, type ManualChain, type ManualInput } from './bus/manual.js';
 import { listTasks, pauseTask, resumeTask, type TaskEntry, type TaskInfo } from './bus/pause.js';
 import { compileConfig, type CompiledConfig } from './bus/matcher.js';
+import { collectTemplateRefs } from './expr/template.js';
 import { systemClock, type Clock } from './clock.js';
 import type { ConnectorConfig } from './config/connector.js';
 import {
   agentToolWarnings,
+  chatTaskWarnings,
   checkAgentTools,
+  checkChatTasks,
   checkConnectorActions,
   checkLlmTasks,
   checkSandboxes,
@@ -32,7 +37,7 @@ import { formatIssue } from './config/format.js';
 import { lintIssues } from './config/lint.js';
 import { loadTasks, type ConfigIssue, type TasksLoadResult } from './config/load.js';
 import type { RetentionPolicy } from './config/retention.js';
-import type { RetryConfig } from './config/schema.js';
+import { Retry, type RetryConfig } from './config/schema.js';
 import { taskActions } from './config/walk.js';
 import { Poller } from './connectors/poller.js';
 import { ConnectorSupervisor, manifestKey, type ApplyResult } from './connectors/supervisor.js';
@@ -137,6 +142,8 @@ export interface CoreLlmOptions {
   defaults: LlmDefaultsConfig;
   /** `defaults.decide`; the built-in defaults when omitted. */
   decideDefaults?: DecideDefaultsConfig | undefined;
+  /** `defaults.chat`; the built-in defaults when omitted. */
+  chatDefaults?: ChatDefaultsConfig | undefined;
   budgets: BudgetsConfig;
   /** The agent.yaml directory (`system_file` paths). */
   configDir: string;
@@ -251,6 +258,7 @@ export const defaultRunners: ActionRunners = {
   llm: runLlm,
   decide: runDecide,
   agent: runAgent,
+  chat: runChat,
   wait: runWait,
   sequence: runSequence,
 };
@@ -323,6 +331,8 @@ export function createCore(opts: CoreOptions): Core {
   let tasksFiles = opts.tasksFiles;
   let llmOptions = opts.llm;
   let defaultSandbox = opts.defaultSandbox;
+  /** `defaults.retry`, which a chat task without `retry` is judged by. */
+  let defaultRetry = opts.defaultRetry ?? Retry.parse({});
   let startedAt: Date | undefined;
 
   let supervisor: ConnectorSupervisor | undefined;
@@ -388,6 +398,7 @@ export function createCore(opts: CoreOptions): Core {
           pricing: llmOptions.pricing,
           defaults: llmOptions.defaults,
           decideDefaults: llmOptions.decideDefaults,
+          chatDefaults: llmOptions.chatDefaults,
           budgets: llmOptions.budgets,
           factories: llmOptions.factories ?? defaultProviderFactories,
         });
@@ -407,6 +418,7 @@ export function createCore(opts: CoreOptions): Core {
     config: () => compiled,
     runners: opts.runners ?? defaultRunners,
     secrets,
+    configuredSecrets: () => configuredSecretNames(compiled, manifests, llmOptions),
     ...(llm === undefined ? {} : { llm }),
     ...(connectors === undefined ? {} : { connectors }),
     ...(agents === undefined ? {} : { agents }),
@@ -531,10 +543,11 @@ export function createCore(opts: CoreOptions): Core {
     files: string[],
     against: CoreLlmOptions | undefined,
     sandboxes: SandboxCheckContext | undefined,
+    retry: RetryConfig,
   ): TasksLoadResult => {
     let result = loadTasks(files);
     if (result.ok && result.config !== undefined) {
-      result = crossCheck(result, result.config.tasks, against, sandboxes, opts.configFile);
+      result = crossCheck(result, result.config.tasks, against, sandboxes, opts.configFile, retry);
     }
     return result;
   };
@@ -557,6 +570,7 @@ export function createCore(opts: CoreOptions): Core {
         ...lintIssues(f.config.tasks, result.config.tasks),
         ...agentToolWarnings(f.config.tasks, manifests),
         ...sentEventWarnings(f.config.tasks, manifests),
+        ...chatTaskWarnings(f.config.tasks, manifests),
       ];
       for (const w of f.locate(warnings)) {
         log.warn('core.config_warning', {
@@ -644,6 +658,7 @@ export function createCore(opts: CoreOptions): Core {
         next.agents ?? agents,
         nextSandbox,
       ),
+      next.defaultRetry ?? defaultRetry,
     );
     if (!result.ok) {
       metrics.configReloads.inc({ result: 'invalid' });
@@ -728,6 +743,7 @@ export function createCore(opts: CoreOptions): Core {
   ): void => {
     tasksFiles = files;
     defaultSandbox = nextSandbox;
+    defaultRetry = next.defaultRetry ?? defaultRetry;
     if (next.llm !== undefined && llm !== undefined) {
       llmOptions = next.llm;
       llm.configure({
@@ -735,6 +751,7 @@ export function createCore(opts: CoreOptions): Core {
         pricing: next.llm.pricing,
         defaults: next.llm.defaults,
         decideDefaults: next.llm.decideDefaults,
+        chatDefaults: next.llm.chatDefaults,
         budgets: next.llm.budgets,
         configDir: next.llm.configDir,
       });
@@ -778,6 +795,7 @@ export function createCore(opts: CoreOptions): Core {
         tasksFiles,
         llmOptions,
         sandboxContext(manifests, agents, defaultSandbox),
+        defaultRetry,
       );
       if (!result.ok) {
         throw new ConfigLoadError(result);
@@ -857,8 +875,19 @@ function crossCheck(
   llm: CoreLlmOptions | undefined,
   sandboxes: SandboxCheckContext | undefined,
   configFile: string | undefined,
+  defaultRetry: RetryConfig,
 ): TasksLoadResult {
   const issues = llm === undefined ? [] : checkLlmTasks(tasks, llm);
+  if (llm !== undefined) {
+    issues.push(
+      ...checkChatTasks(tasks, {
+        ...llm,
+        chatDefaults: llm.chatDefaults ?? ChatDefaults.parse(undefined),
+        defaultRetry,
+        manifests: sandboxes?.manifests,
+      }),
+    );
+  }
   const sb = sandboxes === undefined ? undefined : checkSandboxes(tasks, sandboxes);
   issues.push(...(sb?.tasks ?? []));
   if (sandboxes !== undefined) {
@@ -926,4 +955,33 @@ function diskFree(dir: string): number | undefined {
   } catch {
     return undefined;
   }
+}
+
+/**
+ * Every secret name the configuration references: the tasks' templates, the manifests'
+ * `config` and `env`, the providers' `api_key` and `headers`. A `chat` run redacts their
+ * values from what it records (docs/internal/chat-action.md, "Secrets").
+ */
+function configuredSecretNames(
+  compiled: CompiledConfig,
+  manifests: readonly ConnectorConfig[],
+  llm: CoreLlmOptions | undefined,
+): string[] {
+  const names = new Set<string>();
+  for (const t of compiled.tasks) {
+    for (const n of t.secretNames) {
+      names.add(n);
+    }
+  }
+  for (const m of manifests) {
+    for (const n of collectTemplateRefs({ config: m.config, env: m.env }).secrets) {
+      names.add(n);
+    }
+  }
+  for (const p of Object.values(llm?.providers ?? {})) {
+    for (const n of collectTemplateRefs({ api_key: p.api_key, headers: p.headers }).secrets) {
+      names.add(n);
+    }
+  }
+  return [...names];
 }

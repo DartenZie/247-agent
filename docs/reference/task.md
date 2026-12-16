@@ -29,9 +29,9 @@ tasks:
 |---|---|---|
 | `name` | The task's name: `[a-z][a-z0-9_]*`, unique across all tasks files. It appears in the automatic `task.<name>.succeeded` and `task.<name>.failed` events, in run records and in logs. | required |
 | `trigger` | `{ kind: cron }`, `{ kind: event }` or `{ kind: manual }`. See [Triggers](../tasks/triggers.md). | required |
-| `action` | One of [`shell`](../tasks/shell.md), [`connector`](../tasks/connector.md), [`wait`](../tasks/wait.md), [`sequence`](../tasks/sequence.md), [`llm`](../tasks/llm.md), [`decide`](../tasks/decide.md) or [`agent`](../tasks/agent.md). Templates in the action may use `secrets.<name>`. | required |
+| `action` | One of [`shell`](../tasks/shell.md), [`connector`](../tasks/connector.md), [`wait`](../tasks/wait.md), [`sequence`](../tasks/sequence.md), [`llm`](../tasks/llm.md), [`decide`](../tasks/decide.md), [`agent`](../tasks/agent.md) or [`chat`](../tasks/chat.md). Templates in the action may use `secrets.<name>`. | required |
 | `concurrency` | Runs of this task executing at the same time. The daemon's `workers` cap applies on top. | `1` |
-| `timeout` | Wall-clock limit per attempt of active work. Time spent `waiting` does not count. When it expires the attempt is aborted and retried if `retry` allows. | `defaults.timeout`, normally `15m` |
+| `timeout` | Wall-clock limit per attempt of active work. Time spent `waiting` does not count. When it expires the attempt is aborted and retried if `retry` allows. | `defaults.timeout`, normally `15m`; for a `chat` task `defaults.chat.timeout`, normally `5m` |
 | `retry.attempts` | Attempts a run may make, 1 to 100. Attempts belong to one run; `task.<name>.failed` is published once, after the last. | `1` |
 | `retry.backoff` | `fixed` waits `base` between attempts; `exponential` doubles `base` on each attempt, capped at `max`. A run that waits between attempts counts toward `concurrency` but leaves its worker free for other tasks. | `exponential` |
 | `retry.base` | The first wait between attempts. | `30s` |
@@ -99,6 +99,10 @@ wildcard. Templates are `${ <JMESPath> }`; see [Templates](../tasks/templates.md
 - An `agent` action lists at least one tool kind, its `result.path` is relative and
   stays inside the workspace, `system_file` contains no `${`, and no connector appears
   twice in `mcp_servers`.
+- A `chat` task has `concurrency: 1`, no `retry.attempts` below 2, and an event trigger
+  that matches `chat.message` but not `chat.sent`; its action has `system` or
+  `system_file` but not both, and no `${` anywhere. A `chat` action is not a `sequence`
+  step.
 
 Validated from `agent.yaml`, which follows every tasks file and manifest it names,
 these checks are added:
@@ -107,6 +111,10 @@ these checks are added:
   `defaults`; the provider exists in `providers`.
 - A `decide` action's provider is of type `openrouter`.
 - `batch: true` is only on an `anthropic` provider.
+- A `chat` action has a provider of type `anthropic`, through its own field,
+  `defaults.chat` or `defaults.llm`; its connector is a running-process connector with
+  `transport: stdio` whose manifest lists `send` when it has `ops`; a `chat` task without
+  `retry` needs `defaults.retry.attempts` of at least 2.
 - Every model has a price: in the built-in table, in `pricing`, or by being on an
   `openrouter` provider. An `agent` action's `model`, when set, has a price.
 - `system_file` and `result.schema` exist under the directory of `agent.yaml`.
@@ -169,3 +177,8 @@ It also warns about an event trigger whose wildcard pattern, such as `chat.*`, m
 chat, every message it sends starts it again, and no chain limit stops that. Name the
 types the task needs instead of the wildcard; a trigger `filter` does not clear the
 warning. See [the chat connector](../connectors/chat.md#chatsent).
+
+A `chat` task gets a warning when its connector's manifest lists `ops` without `typing`
+(the chat shows no typing indicator during a turn), or its config lacks
+`emit_sent: true` (what other tasks post is not part of the conversation). See
+[`chat`](../tasks/chat.md).

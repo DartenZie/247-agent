@@ -9,16 +9,20 @@ import { resolvePricing } from '../llm/pricing.js';
 import { parseManifest } from './connector.js';
 import {
   agentToolWarnings,
+  chatTaskWarnings,
   checkAgentTools,
+  checkChatTasks,
   checkConnectorActions,
   checkLlmTasks,
   checkSandboxes,
   isInside,
   sentEventWarnings,
+  type ChatCheckContext,
   type LlmCheckContext,
   type SandboxCheckContext,
 } from './crosscheck.js';
-import { Task } from './schema.js';
+import { Retry, Task } from './schema.js';
+import { ChatDefaults } from '../actions/chat-config.js';
 
 let dir: string;
 beforeEach(() => {
@@ -692,5 +696,105 @@ describe('model steps inside a sequence', () => {
         protected: [],
       }).tasks.map((i) => i.path),
     ).toEqual(['tasks[0].action.steps[1].workspace.repo']);
+  });
+});
+
+describe('checkChatTasks and chatTaskWarnings', () => {
+  const chatManifests = [
+    manifest({
+      name: 'tg',
+      exec: ['247-agent-connector-telegram'],
+      ops: ['send', 'ask', 'typing'],
+      config: { emit_sent: true },
+    }),
+    manifest({ name: 'quiet', exec: ['x'], ops: ['send'] }),
+    manifest({ name: 'readonly', exec: ['x'], ops: ['fetch'] }),
+    ...manifests,
+  ];
+  const chat = (action: Record<string, unknown>, extra: Record<string, unknown> = {}) =>
+    Task.parse({
+      name: 'assistant',
+      trigger: { kind: 'event', type: 'chat.message' },
+      retry: { attempts: 3 },
+      action: { kind: 'chat', connector: 'tg', ...action },
+      ...extra,
+    });
+  const chatCtx = (over: Partial<ChatCheckContext> = {}): ChatCheckContext => ({
+    ...ctx(),
+    chatDefaults: ChatDefaults.parse(undefined),
+    defaultRetry: Retry.parse({}),
+    manifests: chatManifests,
+    ...over,
+  });
+
+  it('passes a chat task on an anthropic provider with a priced model and a send op', () => {
+    expect(checkChatTasks([chat({}), shell], chatCtx())).toEqual([]);
+    expect(chatTaskWarnings([chat({})], chatManifests)).toEqual([]);
+  });
+
+  it('refuses a provider without tool use, an unpriced model and a missing system_file', () => {
+    const issues = checkChatTasks(
+      [
+        chat({ provider: 'router' }),
+        chat({ model: 'claude-unknown-9' }),
+        chat({ system_file: 'prompts/none.md' }),
+        chat({ provider: 'nope' }),
+      ],
+      chatCtx(),
+    );
+    expect(issues.map((i) => [i.path, i.message])).toEqual([
+      [
+        'tasks[0].action.provider',
+        expect.stringMatching(/tool use \(type anthropic\); "router" is type openrouter/),
+      ],
+      ['tasks[1].action.model', expect.stringMatching(/no price for model "claude-unknown-9"/)],
+      ['tasks[2].action.system_file', expect.stringMatching(/system_file not found/)],
+      ['tasks[3].action.provider', expect.stringMatching(/unknown provider "nope"/)],
+    ]);
+  });
+
+  it('refuses a task that relies on defaults.retry with a single attempt', () => {
+    const t = Task.parse({
+      name: 'assistant',
+      trigger: { kind: 'event', type: 'chat.message' },
+      action: { kind: 'chat', connector: 'tg' },
+    });
+    expect(checkChatTasks([t], chatCtx({ defaultRetry: Retry.parse({ attempts: 1 }) }))).toEqual([
+      {
+        path: 'tasks[0].retry',
+        message: expect.stringMatching(/at least 2.*defaults.retry has 1/) as string,
+      },
+    ]);
+    expect(checkChatTasks([t], chatCtx({ defaultRetry: Retry.parse({ attempts: 2 }) }))).toEqual(
+      [],
+    );
+  });
+
+  it('refuses a connector without send, an unknown one and one serving no ops', () => {
+    const issues = checkChatTasks(
+      [chat({ connector: 'readonly' }), chat({ connector: 'ghost' }), chat({ connector: 'hook' })],
+      chatCtx(),
+    );
+    expect(issues.map((i) => i.message)).toEqual([
+      expect.stringMatching(/does not allow send/),
+      'unknown connector "ghost"',
+      expect.stringMatching(/serves no ops \(transport none\)/),
+    ]);
+    expect(
+      checkChatTasks([chat({ connector: 'ghost' })], chatCtx({ manifests: undefined })),
+    ).toEqual([]);
+  });
+
+  it('warns about a chat without typing or emit_sent', () => {
+    expect(chatTaskWarnings([chat({ connector: 'quiet' })], chatManifests)).toEqual([
+      expect.objectContaining({
+        task: 'assistant',
+        message: expect.stringMatching(/does not allow typing/) as string,
+      }),
+      expect.objectContaining({
+        task: 'assistant',
+        message: expect.stringMatching(/no emit_sent: true/) as string,
+      }),
+    ]);
   });
 });

@@ -6,6 +6,7 @@ import { parse as parseYaml } from 'yaml';
 import { z } from 'zod';
 
 import { AgentDefaults } from '../actions/agent-config.js';
+import { ChatDefaults } from '../actions/chat-config.js';
 import { netProxyDir } from '../actions/sandbox-net.js';
 import { Sandbox, type ProtectedPath } from '../actions/sandbox.js';
 import { socketPathProblem } from '../api/socket-path.js';
@@ -114,6 +115,8 @@ export const AgentFile = z.strictObject({
       decide: DecideDefaults,
       /** For `agent` actions; `work_dir` defaults to `work/` next to the database. */
       agent: AgentDefaults,
+      /** For `chat` actions: model, budgets, debounce, window size, fixed messages. */
+      chat: ChatDefaults,
     })
     .prefault({}),
   secrets: SecretsConfig.prefault({ backend: 'env' }),

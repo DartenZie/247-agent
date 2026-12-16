@@ -110,6 +110,14 @@ task or connector names across files, a poller's target connector and op.
   and exist; an `agent` task's `model`, when set, has a price.
 - `checkAgentTools`: every `mcp_servers` entry names a process `stdio` connector and
   only ops its manifest lists.
+- `checkChatTasks`: a `chat` task's provider (its own, `defaults.chat.provider`, else
+  `defaults.llm.provider`) exists and is of type `anthropic`, the only adapter with
+  `converse`; its model has a price; `system_file` exists under the config directory; a
+  task without `retry` has `defaults.retry.attempts` of at least 2; its connector is a
+  process `stdio` connector whose `ops`, when listed, include `send`. The connector part
+  is skipped when a manifest failed to load. The task-local rules (`concurrency: 1`,
+  `retry.attempts` ≥ 2, an event trigger of type exactly `chat.message`) are
+  schema refinements (`checkChatTask` in `schema.ts`).
 - `checkConnectorActions`: every `connector` action and sequence step names a process
   `stdio` connector and, when its manifest has `ops`, an op in them. `oa validate` skips
   it and `checkAgentTools` when a manifest failed to load, which is reported under its
@@ -145,6 +153,8 @@ has `emit_sent: true`, it flags an event trigger whose wildcard pattern matches
 `chat.sent`, since that event has no parent and a task that posts would start itself
 with no chain limit to stop it. An exact `chat.sent` trigger is taken as intended; a
 trigger `filter` does not clear it, since the check cannot evaluate one.
+`chatTaskWarnings` (`crosscheck.ts`), the same way: a `chat` task whose connector's
+manifest lists `ops` without `typing`, or whose `config` has no `emit_sent: true`.
 
 What is linted, both for suspect comparisons and for roots the position does not
 provide: every trigger `filter`, `emit` `when`, sequence step `when` and post gate
@@ -247,7 +257,7 @@ The `configure()` seams, and what each one takes:
 
 | Component | Seam | Settings |
 |---|---|---|
-| `LlmService` (`llm/service.ts`) | `configure` | `providers`, `pricing`, `defaults.llm`, `defaults.decide`, `defaults.agent.budget`, `budgets.daily_usd` |
+| `LlmService` (`llm/service.ts`) | `configure` | `providers`, `pricing`, `defaults.llm`, `defaults.decide`, `defaults.chat` (read by the `chat` runner as `ctx.llm.chatDefaults` and by the executor for a chat task's timeout), `defaults.agent.budget`, `budgets.daily_usd` |
 | `BatchPoller` (`llm/batches.ts`) | `configure` | `batches.poll` (rearms the timer) |
 | `Executor` (`executor/executor.ts`) | `configure` | `workers`, `defaults.timeout`, `defaults.retry`, `defaults.sandbox`, `shutdown.grace` |
 | `Dispatcher` (`bus/dispatcher.ts`) | `configure` | `limits.max_event_depth`, `limits.max_runs_per_chain` |

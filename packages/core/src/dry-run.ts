@@ -108,6 +108,7 @@ const NEEDS_STUB: ReadonlySet<StepAction['kind']> = new Set([
   'llm',
   'decide',
   'agent',
+  'chat',
   'connector',
   'wait',
 ]);

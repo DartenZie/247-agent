@@ -103,7 +103,7 @@ daemon: invalid params for task "greet"
 
 Runs one task offline against a sample event, to test its trigger filter, templates,
 `emit` rules and `state_updates` before it can spend money or touch a real system. The
-task definition is not changed. Its `llm`, `decide`, `agent`, `connector` and `wait`
+task definition is not changed. Its `llm`, `decide`, `agent`, `chat`, `connector` and `wait`
 steps return results from a stub file. The daemon does not need to run. A dry run needs
 no credentials, makes no model or connector call, and writes no ledger entry, event or
 state. `shell` steps run for real, unless they have a stub. They run without a sandbox,

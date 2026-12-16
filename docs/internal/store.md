@@ -9,8 +9,8 @@ migration, or retention.
 `store/db.ts` opens the file with `better-sqlite3` and sets `journal_mode = WAL`,
 `synchronous = NORMAL`, `foreign_keys = ON`, `busy_timeout = 5000`. Migrations
 (`store/migrations.ts`) run in order, all pending ones in one transaction, and set
-`PRAGMA user_version` to the number applied; fifteen ship, so a current database reads
-`user_version = 15`. A failed migration leaves the file at the version it had. A
+`PRAGMA user_version` to the number applied; sixteen ship, so a current database reads
+`user_version = 16`. A failed migration leaves the file at the version it had. A
 `user_version` above the number this build ships means a newer release migrated the file:
 `migrate` throws before it runs a migration, `openDatabase` closes the handle, and the
 daemon exits 1 with both numbers in the message. `store.transaction(fn)` is
@@ -151,7 +151,8 @@ is gone is simply free.
 REFERENCES conversations(id)`, `role` (`user`, `assistant`, `tool`, `daemon`), `kind`,
 `text`, `content` (JSON), `raw` (the provider's content, JSON), `message_id` (text, so a
 Telegram number and a Matrix id both fit), `ref`, `event_id`, `run_id`, `tool_call_id`,
-`ts`. Indexes `conversation_entries_conversation(conversation_id, id)`,
+`addressed` (for a person's message: 1 when the reading run's task trigger takes it, 0
+when its `filter` leaves it out, null when nobody judged it), `ts`. Indexes `conversation_entries_conversation(conversation_id, id)`,
 `conversation_entries_run(conversation_id, run_id)`, `conversation_entries_ts(ts)`, and four partial unique indexes that make recording
 idempotent: `(conversation_id, message_id)`, `(conversation_id, ref)` where `event_id IS
 NULL` (what a runner appended), `(conversation_id, event_id)`, `(conversation_id,
@@ -162,8 +163,18 @@ Written only through `ctx.conversations` (`store/conversations.ts`, below).
 
 **`conversation_handovers`**: `entry_id INTEGER PRIMARY KEY REFERENCES
 conversation_entries(id) ON DELETE CASCADE`, `run_id`. The run that answers a person's
-message instead of the run that read it, because that one was cancelled. Written by
-`acquire`; a row is replaced when its run is cancelled too, and goes with its entry.
+message instead of the run that read it, because that one was cancelled or failed without
+an answer. Written by `acquire`; a row is replaced when its run ends that way too, and
+goes with its entry.
+
+**`conversation_message_ids`**: `(conversation_id, message_id)` primary key, `entry_id
+REFERENCES conversation_entries(id) ON DELETE CASCADE`, index
+`conversation_message_ids_entry`. The chat's message id of each part of what a runner sent,
+mapped to the runner's entry: the proof that the entry was delivered, and how `quote()`
+resolves a person's `reply_to` to an assistant message. `delivered()` writes the ids `send`
+returned; `catchUp` writes one per `chat.sent` whose `ref` names a runner entry, which
+heals a crash between the send and that write. The migration maps every assistant text
+written before it to `legacy:<id>`, as delivered.
 
 **`conversation_entries_fts`**: an FTS5 table over `conversation_entries.text` (external
 content, `content_rowid = 'id'`), tokenizer `unicode61 remove_diacritics 2`, kept by an
@@ -181,14 +192,20 @@ so a check and the write that depends on it cannot be split by another turn.
 - `acquire(key)` finds or creates the conversation and takes its hold. It answers:
   - `read` with the run that answers the caller's trigger: an entry for the trigger exists,
     and the run it was handed over to (`conversation_handovers`), or else the run that read
-    it, is another run that was not cancelled: active, succeeded, failed (its failure
-    message covers the message) or gone. The caller was absorbed and ends.
+    it, is another run that answers it: active, succeeded, gone, or failed after it
+    delivered an answer: an assistant entry with `content.final: true` (a final reply or a
+    fixed message, such as the failure message) with a message id in
+    `conversation_message_ids`. A run that was cancelled, or failed without a delivered
+    answer (the chat was down, a crash on its last attempt that recovery failed as
+    `interrupted`, a failure the executor recorded without the runner), answers nothing. The caller was absorbed and ends.
   - `busy` with the holder's run id and task: another run that is `queued`, `running` or
     `waiting` holds it.
   - `held` otherwise. `taken_from` names a previous holder that is no longer active or no
     longer exists. `turn_started` says the caller read or wrote an entry, or took messages
     over, before this call: an earlier attempt started its turn, and it resumes from
-    `entries(id, { run_id })` without repeating an effect it recorded.
+    `entries(id, { run_id })` without repeating an effect it recorded. `entries(id, {
+    after, last })` gives the newest `last` entries past `after`, oldest first: how the
+    `chat` runner finds the end of a long conversation for its window.
 
   A new conversation starts just before the earliest of its chat events that started an
   active run of the caller's task, or before the trigger, not at the start of the event
@@ -196,16 +213,26 @@ so a check and the write that depends on it cannot be split by another turn.
   caller holds and the cursor already passed its trigger unread, the trigger is recorded
   then: a holder's own message is never skipped, though it may then follow later entries.
   A caller whose trigger is a `chat.message` also takes over every person's message whose
-  answering run was cancelled (a `conversation_handovers` row each): they are in its
+  answering run was cancelled or failed without an answer (a `conversation_handovers` row
+  each): they are in its
   window, so its turn answers them, and their own runs then get `read` with the caller.
   Two runs parked behind a holder that read both messages and was cancelled therefore make
   one turn. An event turn takes nothing over, since it may not act on a person's message.
   Because a turn may start with its trigger already in the window, a runner builds the
   turn from `entries` (after the summary), never from what `catchUp` returned.
-- `catchUp(id, { stopBeforeMessage })` (holder only) reads `chat.message`, `chat.reply` and
-  `chat.sent` events past the cursor whose `payload.chat_id` is the chat's, from the
-  conversation's connector or from a source that is no configured connector (the API, `oa
-  emit`), in `seq` order, records each and moves the cursor. With `stopBeforeMessage` it
+- `catchUp(id, { stopBeforeMessage, addressed })` (holder only) reads `chat.message`,
+  `chat.reply` and `chat.sent` events past the cursor whose `payload.chat_id` is the
+  chat's, from the conversation's connector or from a source that is no configured
+  connector (the API, `oa emit`, a task), in `seq` order, records each and moves the
+  cursor. A `chat.message` is a person's (role `user`) only from the connector, `manual`
+  or `api` (`PERSON_SOURCES`, `isPersonSource()`); from any other source, such as
+  `task:<name>`, it is recorded as role `daemon`, kind `message`, with `content.sender` set
+  to the source, so no workflow passes itself off as a person. `addressed(event)` judges
+  each person's message read and is stored in `addressed`. A person's message with
+  `reply_to` gets `content.quoted`, a snapshot of the quoted entry (`role`, `name` or
+  `sender`, its first `QUOTE_CHARS` (200) characters) or null when the conversation does
+  not hold it: fixed when read, so neither a later `chat.sent` nor retention changes what a
+  turn shows. With `stopBeforeMessage` it
   stops before the first unread `chat.message`, which belongs to that message's own run: an
   event turn reads this way, since it may not act on a person's message. A `chat.sent`
   whose `ref` matches an entry a runner appended adds nothing; if its parts were read before
@@ -216,6 +243,12 @@ so a check and the write that depends on it cannot be split by another turn.
 - `append(id, entry)` (holder only) returns `{ entry, created }`: an entry under a used key
   comes back with `created: false`, and a different role, kind or text under that key throws.
 - `release(id)` lets go; it does nothing when the run does not hold it.
+- `quote(id, messageId)` finds the entry of a chat message id: a runner's entry through
+  `conversation_message_ids`, else the entry with that `message_id` (a part read before
+  the runner appended its entry resolves to that entry).
+- `delivered(id, entryId, messageIds)` records the ids a `send` returned for an entry.
+- `undelivered(id, from, upto, runId)` lists the assistant texts in `from..upto` of runs
+  other than `runId` that have no message id: what the chat never confirmed.
 - `keyFor(eventId, connector)` resolves an event to the conversation whose chat event is the
   root of its chain (`events.root_id`), for an event turn.
 
@@ -225,8 +258,11 @@ told `busy` does not end: it parks through `ctx.suspend` on `task.<holder_task>.
 (succeeded, failed, cancelled, failed by recovery), and acquires again when it resumes. The
 wait's backlog check covers a holder that ended between the answer and the park. A holder
 reads every message that arrived before it calls `catchUp`; the run of such a message
-then gets `read` and ends, unless the holder is cancelled: then the first such run to
-resume takes the hold and the others' messages over, and answers them. A message that arrives after the holder's last `catchUp` stays
+then gets `read` and ends, unless the holder is cancelled or fails without an answer:
+then the first such run to resume takes the hold and the others' messages over, and
+answers them. A run of such a message that already ended with `read` before the holder
+failed is not woken: its message is answered by the next turn in the chat, whose holder
+takes it over. A message that arrives after the holder's last `catchUp` stays
 unread until its own run takes the hold.
 
 ## Ids

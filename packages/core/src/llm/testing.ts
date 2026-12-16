@@ -1,3 +1,4 @@
+import { ChatDefaults } from '../actions/chat-config.js';
 import {
   DEFAULT_DECIDE_MODEL,
   type DecideDefaultsConfig,
@@ -172,6 +173,8 @@ export function fakeLlmPort(
   over: {
     defaults?: Partial<LlmDefaultsConfig>;
     decideDefaults?: Partial<DecideDefaultsConfig>;
+    /** `defaults.chat`, parsed like agent.yaml's (so the built-in values fill the rest). */
+    chatDefaults?: Record<string, unknown>;
     systemFiles?: Record<string, string>;
     respond?: (req: LlmCall) => LlmCallResult | Promise<LlmCallResult>;
     respondDecide?: (req: DecideCall) => DecideCallResult | Promise<DecideCallResult>;
@@ -227,6 +230,7 @@ export function fakeLlmPort(
   return {
     defaults: { max_tokens: 1024, ...over.defaults },
     decideDefaults: { model: DEFAULT_DECIDE_MODEL, ...over.decideDefaults },
+    chatDefaults: ChatDefaults.parse(over.chatDefaults ?? {}),
     calls,
     decides,
     converses,

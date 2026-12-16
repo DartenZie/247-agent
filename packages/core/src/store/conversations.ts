@@ -1,6 +1,6 @@
 import type { Database, Statement } from 'better-sqlite3';
 
-import { ACTIVE_STATUSES, type JsonValue, type RunRecord } from './types.js';
+import { ACTIVE_STATUSES, type EventRecord, type JsonValue, type RunRecord } from './types.js';
 
 /**
  * Conversations of the `chat` action (docs/internal/store.md): one per connector and chat,
@@ -68,7 +68,27 @@ export interface ConversationEntry {
   /** The run that read or wrote the entry; it may since have been deleted by retention. */
   run_id: string | null;
   tool_call_id: string | null;
+  /**
+   * For a person's message: `false` when the reading run's task would not have started on
+   * it (its trigger `filter`), so it is context, not addressed to the assistant; `true` when
+   * it would; null when nobody judged it (the trigger itself, an older entry).
+   */
+  addressed: boolean | null;
   ts: string;
+}
+
+/**
+ * The sources whose `chat.message` is a person's: the conversation's own connector, `oa
+ * emit` (`manual`) and the API (`api`). A `chat.message` from any other source a
+ * conversation reads (a task's run, `task:<name>`) is recorded as the daemon's, kind
+ * `message`, with its source in `content.sender`, so no workflow can pass itself off as a
+ * person.
+ */
+export const PERSON_SOURCES: readonly string[] = ['manual', 'api'];
+
+/** Whether a `chat.message` from `source` is a person's in the conversation of `connector`. */
+export function isPersonSource(source: string, connector: string): boolean {
+  return source === connector || PERSON_SOURCES.includes(source);
 }
 
 /** What a runner appends; the port sets the conversation, the run and the time. */
@@ -91,6 +111,11 @@ export interface EntryFilter {
   run_id?: string | undefined;
   /** Capped at 5000; default 1000. */
   limit?: number | undefined;
+  /**
+   * Only the newest `last` entries after `after` (capped at 5000), still oldest first: how
+   * a window finds the end of a long conversation. Without `run_id`; `limit` is ignored.
+   */
+  last?: number | undefined;
 }
 
 export type AcquireResult =
@@ -120,8 +145,12 @@ export type AcquireResult =
   | {
       /**
        * The caller was absorbed: `by` answers its trigger. That is the run that read it, or
-       * the run that took it over from a reader that was cancelled; it is active, succeeded,
-       * failed (its failure message covers the message) or no longer exists.
+       * the run that took it over from a reader that was cancelled or failed without an
+       * answer. `by` is active, succeeded, gone, or failed after it appended an entry that
+       * answers the turn (`content.final: true`: a fixed message or a final reply). A run
+       * that failed without one (a crash on its last attempt, a failure the executor
+       * recorded without the runner) answers nothing: its messages are handed over like a
+       * cancelled run's.
        */
       status: 'read';
       by: string;
@@ -134,6 +163,11 @@ export interface CatchUpOptions {
    * answer it. An event turn reads this way, since it may not act on a person's message.
    */
   stopBeforeMessage?: boolean | undefined;
+  /**
+   * Judges each person's `chat.message` read: false records it as not addressed to the
+   * assistant (`ConversationEntry.addressed`). The `chat` runner passes its task's trigger.
+   */
+  addressed?: ((event: EventRecord) => boolean) | undefined;
 }
 
 /**
@@ -150,7 +184,8 @@ export interface ConversationsPort {
    * the caller's task, not at the start of the event history. When it holds, the caller's
    * own trigger is recorded if the cursor had already passed it, so it is never skipped.
    * A caller whose trigger is a `chat.message` also takes over every person's message that
-   * a cancelled run had read: they are in its window, and it answers them.
+   * a cancelled run, or a run that failed without an answer, had read: they are in its
+   * window, and it answers them.
    *
    * The trigger may therefore already be in the window when the turn starts, and `catchUp`
    * then returns nothing new: a runner builds its turn from `entries`, never from what
@@ -178,6 +213,23 @@ export interface ConversationsPort {
   ): { entry: ConversationEntry; created: boolean };
   /** Lets the conversation go. Does nothing when the run does not hold it. */
   release(conversationId: number): void;
+  /**
+   * The entry of the chat message `messageId`: a message read from the chat, or a message a
+   * runner appended and sent under a `ref` (any of its parts' ids). Undefined when the
+   * conversation does not have it.
+   */
+  quote(conversationId: number, messageId: string): ConversationEntry | undefined;
+  /**
+   * Records that the chat holds entry `entryId` under `messageIds` (what `send` returned):
+   * the proof that it was delivered. Idempotent; a `chat.sent` for the entry's `ref` records
+   * the same mapping.
+   */
+  delivered(conversationId: number, entryId: number, messageIds: readonly string[]): void;
+  /**
+   * The assistant entries with text in `from..upto`, other than `runId`'s, that the chat
+   * never confirmed: no message id maps to them.
+   */
+  undelivered(conversationId: number, from: number, upto: number, runId: string): number[];
   get(conversationId: number): ConversationRecord | undefined;
   /** Entries in order, oldest first. */
   entries(conversationId: number, filter?: EntryFilter): ConversationEntry[];
@@ -203,9 +255,10 @@ export interface ConversationsPort {
   keyFor(eventId: string, connector: string): ConversationKey | undefined;
 }
 
-interface EntryRow extends Omit<ConversationEntry, 'content' | 'raw'> {
+interface EntryRow extends Omit<ConversationEntry, 'content' | 'raw' | 'addressed'> {
   content: string | null;
   raw: string | null;
+  addressed: number | null;
 }
 
 function rowToEntry(row: unknown): ConversationEntry {
@@ -214,6 +267,7 @@ function rowToEntry(row: unknown): ConversationEntry {
     ...r,
     content: r.content === null ? null : (JSON.parse(r.content) as JsonValue),
     raw: r.raw === null ? null : (JSON.parse(r.raw) as JsonValue),
+    addressed: r.addressed === null ? null : r.addressed === 1,
   };
 }
 
@@ -257,6 +311,31 @@ const VISIBLE = `NOT (e.event_id IS NOT NULL AND e.ref IS NOT NULL AND EXISTS (
   SELECT 1 FROM conversation_entries o
   WHERE o.conversation_id = e.conversation_id AND o.ref = e.ref AND o.event_id IS NULL))`;
 
+/**
+ * Whether run `run` appended an entry that answers its turn in conversation `conv`: an
+ * assistant entry with `content.final: true` (a fixed message or a final reply).
+ */
+const ANSWERED = (conv: string, run: string): string => `EXISTS (
+  SELECT 1 FROM conversation_entries a
+  WHERE a.conversation_id = ${conv} AND a.run_id = ${run} AND a.role = 'assistant'
+    AND json_extract(a.content, '$.final') = 1
+    AND EXISTS (SELECT 1 FROM conversation_message_ids m WHERE m.entry_id = a.id))`;
+
+/** Characters of a quoted message kept with the message that quotes it. */
+export const QUOTE_CHARS = 200;
+
+/**
+ * What a person's message quotes, as stored with it when it is read (`content.quoted`): the
+ * quoted entry's role, the sender's name or source, and its first `QUOTE_CHARS` characters.
+ * Fixed at read time, so the model input of a turn never changes under it.
+ */
+export interface QuotedMessage {
+  role: ConversationRole;
+  name?: string;
+  sender?: string;
+  text: string;
+}
+
 /** The run a port is bound to. */
 export interface BoundRun {
   id: string;
@@ -270,7 +349,17 @@ interface EventRow {
   type: string;
   source: string;
   ts: string;
+  correlation_id: string;
+  parent_id: string | null;
+  dedup_key: string | null;
+  depth: number;
+  origin: string | null;
   payload: string;
+}
+
+function eventRecord(row: EventRow): EventRecord {
+  const { root_id: _root, ...r } = row as EventRow & { root_id?: unknown };
+  return { ...r, payload: JSON.parse(r.payload) as JsonValue };
 }
 
 export class ConversationStore {
@@ -286,6 +375,7 @@ export class ConversationStore {
   private readonly inputStmt: Statement;
   private readonly runStmt: Statement;
   private readonly answererStmt: Statement;
+  private readonly answeredStmt: Statement;
   private readonly didStmt: Statement;
   private readonly orphansStmt: Statement;
   private readonly handOverStmt: Statement;
@@ -297,11 +387,15 @@ export class ConversationStore {
   private readonly insertEntryStmt: Statement;
   private readonly entryByIdStmt: Statement;
   private readonly entryByRefStmt: Statement;
+  private readonly mapIdStmt: Statement;
+  private readonly mappedStmt: Statement;
+  private readonly undeliveredStmt: Statement;
   private readonly entryByMessageStmt: Statement;
   private readonly entryByEventStmt: Statement;
   private readonly entryByToolStmt: Statement;
   private readonly entriesStmt: Statement;
   private readonly entriesOfRunStmt: Statement;
+  private readonly lastEntriesStmt: Statement;
   private readonly searchStmt: Statement;
   private readonly purgeStmt: Statement;
   private readonly db: Database;
@@ -336,23 +430,23 @@ export class ConversationStore {
                       WHERE e.conversation_id = @id AND h.run_id = @run) AS did`,
     );
     // A person's message whose answering run (the reader, or the run it was handed to) was
-    // cancelled: nobody answers it unless the next holder takes it over.
+    // cancelled, or failed without an answer: nobody answers it unless the next holder
+    // takes it over.
     this.orphansStmt = db
       .prepare(
         `SELECT e.id FROM conversation_entries e
        LEFT JOIN conversation_handovers h ON h.entry_id = e.id
        JOIN runs r ON r.id = COALESCE(h.run_id, e.run_id)
        WHERE e.conversation_id = ? AND e.role = 'user' AND e.kind = 'message'
-         AND r.status = 'cancelled'`,
+         AND (r.status = 'cancelled' OR (r.status = 'failed' AND NOT ${ANSWERED('e.conversation_id', 'r.id')}))`,
       )
       .pluck();
+    this.answeredStmt = db.prepare(`SELECT ${ANSWERED('?', '?')}`).pluck();
     this.handOverStmt = db.prepare(
       `INSERT INTO conversation_handovers (entry_id, run_id) VALUES (?, ?)
        ON CONFLICT (entry_id) DO UPDATE SET run_id = excluded.run_id`,
     );
-    this.eventStmt = db.prepare(
-      'SELECT seq, id, type, source, ts, payload FROM events WHERE id = ?',
-    );
+    this.eventStmt = db.prepare('SELECT * FROM events WHERE id = ?');
     this.rootStmt = db.prepare('SELECT COALESCE(root_id, id) AS root FROM events WHERE id = ?');
     this.maxSeqStmt = db.prepare('SELECT MAX(seq) AS seq FROM events');
     // Where a new conversation starts: the earliest of its chat events that started an
@@ -364,13 +458,13 @@ export class ConversationStore {
     // `events_type_seq` serves the type and seq range; the chat and the source are checked
     // on those rows, so a read behind many events of other chats costs a scan of them.
     this.unreadStmt = db.prepare(
-      `SELECT seq, id, type, source, ts, payload FROM events e
+      `SELECT * FROM events e
        WHERE e.seq > @cursor AND ${BELONGS('e')} ORDER BY e.seq`,
     );
     this.insertEntryStmt = db.prepare(
       `INSERT INTO conversation_entries
-         (conversation_id, role, kind, text, content, raw, message_id, ref, event_id, run_id, tool_call_id, ts)
-       VALUES (@conversation_id, @role, @kind, @text, @content, @raw, @message_id, @ref, @event_id, @run_id, @tool_call_id, @ts)
+         (conversation_id, role, kind, text, content, raw, message_id, ref, event_id, run_id, tool_call_id, addressed, ts)
+       VALUES (@conversation_id, @role, @kind, @text, @content, @raw, @message_id, @ref, @event_id, @run_id, @tool_call_id, @addressed, @ts)
        ON CONFLICT DO NOTHING`,
     );
     this.entryByIdStmt = db.prepare('SELECT * FROM conversation_entries WHERE id = ?');
@@ -378,6 +472,23 @@ export class ConversationStore {
       `SELECT * FROM conversation_entries
        WHERE conversation_id = ? AND ref = ? AND event_id IS NULL`,
     );
+    this.mapIdStmt = db.prepare(
+      `INSERT INTO conversation_message_ids (conversation_id, message_id, entry_id)
+       VALUES (?, ?, ?) ON CONFLICT DO NOTHING`,
+    );
+    this.mappedStmt = db.prepare(
+      `SELECT e.* FROM conversation_message_ids m JOIN conversation_entries e ON e.id = m.entry_id
+       WHERE m.conversation_id = ? AND m.message_id = ?`,
+    );
+    this.undeliveredStmt = db
+      .prepare(
+        `SELECT e.id FROM conversation_entries e
+         WHERE e.conversation_id = ? AND e.id BETWEEN ? AND ? AND e.role = 'assistant'
+           AND e.event_id IS NULL AND COALESCE(e.text, '') <> '' AND e.run_id IS NOT ?
+           AND NOT EXISTS (SELECT 1 FROM conversation_message_ids m WHERE m.entry_id = e.id)
+         ORDER BY e.id`,
+      )
+      .pluck();
     this.entryByMessageStmt = db.prepare(
       'SELECT * FROM conversation_entries WHERE conversation_id = ? AND message_id = ?',
     );
@@ -396,6 +507,12 @@ export class ConversationStore {
       `SELECT * FROM conversation_entries e
        WHERE e.conversation_id = ? AND e.id > ? AND e.run_id = ? AND ${VISIBLE}
        ORDER BY e.id LIMIT ?`,
+    );
+    this.lastEntriesStmt = db.prepare(
+      `SELECT * FROM (
+         SELECT * FROM conversation_entries e WHERE e.conversation_id = ? AND e.id > ? AND ${VISIBLE}
+         ORDER BY e.id DESC LIMIT ?)
+       ORDER BY id`,
     );
     this.searchStmt = db.prepare(
       `SELECT e.* FROM conversation_entries_fts f
@@ -485,8 +602,8 @@ export class ConversationStore {
 
   /**
    * The run other than `runId` that answers the trigger's entry: the run it was handed over
-   * to, or else the run that read it, unless that run was cancelled. Undefined when there is
-   * no entry, or nobody else answers it.
+   * to, or else the run that read it, unless that run was cancelled or failed without an
+   * answer. Undefined when there is no entry, or nobody else answers it.
    */
   private answeredBy(conversationId: number, eventId: string, runId: string): string | undefined {
     const entry = this.entryByEvent(conversationId, eventId);
@@ -499,7 +616,13 @@ export class ConversationStore {
       return undefined;
     }
     const status = (this.runStmt.get(answerer) as { status: string } | undefined)?.status;
-    return status === 'cancelled' ? undefined : answerer;
+    if (status === 'cancelled') {
+      return undefined;
+    }
+    if (status === 'failed' && this.answeredStmt.get(conversationId, answerer) !== 1) {
+      return undefined; // it failed before any answer reached the chat: hand it over
+    }
+    return answerer;
   }
 
   /**
@@ -519,7 +642,7 @@ export class ConversationStore {
       if (
         trigger.seq <= conv.cursor &&
         this.entryByEvent(conv.id, trigger.id) === undefined &&
-        this.fromEvent(conv.id, trigger, run.id) !== undefined
+        this.fromEvent(conv, trigger, run.id) !== undefined
       ) {
         this.activityStmt.run(now, conv.id);
       }
@@ -646,7 +769,7 @@ export class ConversationStore {
           break;
         }
         cursor = event.seq;
-        const entry = this.fromEvent(conv.id, event, runId);
+        const entry = this.fromEvent(conv, event, runId, opts.addressed);
         if (entry !== undefined) {
           out.push(entry);
         }
@@ -663,12 +786,22 @@ export class ConversationStore {
 
   /** Records one chat event; undefined when it is an entry the conversation already has. */
   private fromEvent(
-    conversationId: number,
+    conv: ConversationRecord,
     event: EventRow,
     runId: string,
+    addressed?: (event: EventRecord) => boolean,
   ): ConversationEntry | undefined {
+    const conversationId = conv.id;
     const payload = JSON.parse(event.payload) as Record<string, JsonValue>;
     const { text, ...rest } = payload;
+    const person = event.type !== 'chat.message' || isPersonSource(event.source, conv.connector);
+    if (!person) {
+      rest.sender = event.source;
+    }
+    const replyTo = event.type === 'chat.message' && person ? idText(payload.reply_to) : null;
+    if (replyTo !== null) {
+      rest.quoted = this.quotedSnapshot(conversationId, replyTo);
+    }
     const base = {
       conversation_id: conversationId,
       text: typeof text === 'string' ? text : null,
@@ -678,18 +811,39 @@ export class ConversationStore {
       event_id: event.id,
       run_id: runId,
       tool_call_id: null,
+      addressed: null as number | null,
       ts: event.ts,
     };
     let row: typeof base & { role: ConversationRole; kind: string; message_id: string | null };
-    if (event.type === 'chat.message') {
-      row = { ...base, role: 'user', kind: 'message', message_id: idText(payload.message_id) };
+    if (event.type === 'chat.message' && !person) {
+      // A workflow's message, whatever name its payload carries: the daemon's, never a person's.
+      row = { ...base, role: 'daemon', kind: 'message', message_id: idText(payload.message_id) };
+    } else if (event.type === 'chat.message') {
+      const judged = addressed === undefined ? null : addressed(eventRecord(event)) ? 1 : 0;
+      row = {
+        ...base,
+        role: 'user',
+        kind: 'message',
+        message_id: idText(payload.message_id),
+        addressed: judged,
+      };
     } else if (event.type === 'chat.reply') {
       // `message_id` is the question's (a bot message); the answer's own id, if typed, is ours.
       row = { ...base, role: 'user', kind: 'reply', message_id: idText(payload.answer_message_id) };
     } else {
       const ref = typeof payload.ref === 'string' ? payload.ref : null;
-      if (ref !== null && this.entryByRefStmt.get(conversationId, ref) !== undefined) {
-        return undefined; // what a runner appended and then sent, maybe in parts
+      const own =
+        ref === null
+          ? undefined
+          : (this.entryByRefStmt.get(conversationId, ref) as EntryRow | undefined);
+      if (own !== undefined) {
+        // What a runner appended and then sent, maybe in parts: remember each part's id, so
+        // a person's reply to it can be quoted.
+        const id = idText(payload.message_id);
+        if (id !== null) {
+          this.mapIdStmt.run(conversationId, id, own.id);
+        }
+        return undefined;
       }
       row = { ...base, role: 'daemon', kind: 'sent', ref, message_id: idText(payload.message_id) };
     }
@@ -698,6 +852,64 @@ export class ConversationStore {
       return undefined;
     }
     return rowToEntry(this.entryByIdStmt.get(Number(info.lastInsertRowid)));
+  }
+
+  /** The quoted message as stored with the message that quotes it; null when unknown. */
+  private quotedSnapshot(conversationId: number, messageId: string): JsonValue {
+    const entry = this.quote(conversationId, messageId);
+    if (entry === undefined) {
+      return null;
+    }
+    const c = entry.content;
+    const content = c !== null && typeof c === 'object' && !Array.isArray(c) ? c : {};
+    const from = content.from;
+    const name =
+      from !== null && typeof from === 'object' && !Array.isArray(from) ? from.name : undefined;
+    const text = entry.text ?? '';
+    const out: QuotedMessage = {
+      role: entry.role,
+      text:
+        text.length <= QUOTE_CHARS
+          ? text
+          : `${text.slice(0, QUOTE_CHARS)}\n[cut: ${String(text.length - QUOTE_CHARS)} more characters]`,
+    };
+    if (entry.role === 'user' && typeof name === 'string') {
+      out.name = name;
+    }
+    if (typeof content.sender === 'string') {
+      out.sender = content.sender;
+    }
+    return out as unknown as JsonValue;
+  }
+
+  /** See `ConversationsPort.delivered`. */
+  delivered(conversationId: number, entryId: number, messageIds: readonly string[]): void {
+    for (const id of messageIds) {
+      this.mapIdStmt.run(conversationId, id, entryId);
+    }
+  }
+
+  /** See `ConversationsPort.undelivered`. */
+  undelivered(conversationId: number, from: number, upto: number, runId: string): number[] {
+    return this.undeliveredStmt.all(conversationId, from, upto, runId) as number[];
+  }
+
+  /** See `ConversationsPort.quote`. */
+  quote(conversationId: number, messageId: string): ConversationEntry | undefined {
+    const mapped = this.mappedStmt.get(conversationId, messageId);
+    if (mapped !== undefined) {
+      return rowToEntry(mapped);
+    }
+    const row = this.entryByMessageStmt.get(conversationId, messageId) as EntryRow | undefined;
+    if (row === undefined) {
+      return undefined;
+    }
+    // A part read before the runner appended its message: the runner's entry is the message.
+    const own =
+      row.event_id !== null && row.ref !== null
+        ? (this.entryByRefStmt.get(conversationId, row.ref) as EntryRow | undefined)
+        : undefined;
+    return rowToEntry(own ?? row);
   }
 
   /** See `ConversationsPort.append`. */
@@ -721,6 +933,7 @@ export class ConversationStore {
         event_id: entry.event_id ?? null,
         run_id: runId,
         tool_call_id: entry.tool_call_id ?? null,
+        addressed: null,
         ts: now,
       };
       const info = this.insertEntryStmt.run(row);
@@ -764,6 +977,10 @@ export class ConversationStore {
   entries(conversationId: number, filter: EntryFilter = {}): ConversationEntry[] {
     const limit = Math.min(Math.max(filter.limit ?? 1000, 1), 5000);
     const after = filter.after ?? 0;
+    if (filter.last !== undefined && filter.run_id === undefined) {
+      const n = Math.min(Math.max(filter.last, 1), 5000);
+      return this.lastEntriesStmt.all(conversationId, after, n).map(rowToEntry);
+    }
     const rows =
       filter.run_id === undefined
         ? this.entriesStmt.all(conversationId, after, limit)
@@ -843,6 +1060,11 @@ export function bindConversations(
     release: (id) => {
       store.release(id, bound.id);
     },
+    quote: (id, messageId) => store.quote(id, messageId),
+    delivered: (id, entryId, messageIds) => {
+      store.delivered(id, entryId, messageIds);
+    },
+    undelivered: (id, from, upto, runId) => store.undelivered(id, from, upto, runId),
     get: (id) => store.getById(id),
     entries: (id, filter) => store.entries(id, filter),
     search: (id, query, o) => store.search(id, query, o?.limit),

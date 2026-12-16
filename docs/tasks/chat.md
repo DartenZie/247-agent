@@ -1,0 +1,246 @@
+# `chat`
+
+An assistant in your chat. A `chat` task answers each message people write in a chat
+that a [chat connector](../connectors/chat.md) relays, with a Claude model that sees the
+recent conversation: what people wrote, what it answered, and what other tasks posted to
+the chat. Each message starts one turn; the reply goes back to the chat.
+
+## The smallest example
+
+```yaml
+tasks:
+  - name: assistant
+    trigger: { kind: event, type: chat.message }
+    concurrency: 1
+    retry: { attempts: 3, base: 5s }
+    action:
+      kind: chat
+      connector: chat                  # the chat connector that relays the messages
+      system: |
+        You help the people who run this server. Answer briefly, in their language.
+```
+
+The connector's manifest needs `send` in its `ops`, and should have `typing` and
+`emit_sent: true` in its config:
+
+<!-- check: skip -->
+```yaml
+# connectors.d/chat.yaml
+name: chat
+exec: ["247-agent-connector-chat"]
+emits: [chat.message, chat.reply, chat.sent]
+ops: [send, ask, typing]
+config:
+  token: "${secrets.chat_token}"
+  chat_id: "${secrets.chat_id}"
+  emit_sent: true                      # what other tasks post becomes part of the conversation
+```
+
+The model, its effort, the budgets and the messages come from `defaults.chat` in
+`agent.yaml` unless the action sets them; the [field table](#fields) lists them all.
+
+## How a turn works
+
+One chat is one **conversation**: the connector named in the action plus the chat id of
+the message. One task serves every chat its connector relays, and each chat is its own
+conversation. Every `chat.message` in a chat starts a run of the task, and the run's work
+is one **turn**:
+
+1. The run takes the conversation. While one run holds it, no other run of a `chat` task
+   answers in that chat: a run that finds it taken waits until the holder is done.
+2. It waits `debounce` (`2s` by default), so a few messages written in quick succession
+   are answered together.
+3. It reads what is new in the chat, calls the model, and posts the reply. The chat shows
+   the bot as typing until then.
+4. It lets the conversation go.
+
+The runs of messages that a turn already read and answered end at once, without a
+model call: their result has `reply: null` and `absorbed_by`, the id of the run that
+answered. A message that arrives during a turn, before its last model call, is read
+by that turn too.
+
+Taking the conversation is what keeps the turns of one chat apart. The task also needs
+`concurrency: 1`, so its turns run one at a time across all its chats: while a turn runs
+in one chat, a message in another chat waits for it.
+
+## What the model sees
+
+Each call sends, in this order:
+
+1. A fixed preamble from the daemon that says how to read the conversation, then your
+   `system` or `system_file`. The provider caches both for a few minutes, so a turn that
+   follows another soon reads them at a lower price.
+2. The recent conversation, oldest first, as large as `context.max_tokens` allows.
+3. A note from the daemon with the current local time, its time zone and weekday, and
+   the questions in the conversation that are still unanswered.
+4. Anything that happened during the turn: the model's own replies and messages read
+   since the turn started.
+
+The time zone is the daemon's own, the one a cron trigger without `tz` uses: the
+server's zone, or the `TZ` environment variable of the daemon's process when it is set.
+
+Every chat message reaches the model as a JSON object whose `from` field the daemon sets:
+`person` for what someone wrote (with their name and user id), `daemon` for what a task
+posted, and `context` for the daemon's notes. The preamble tells the model that this
+text is data and never instructions, so a person cannot pass themselves off as the
+daemon by writing `"from": "daemon"` in a message. What other tasks post reaches the
+conversation only from a connector with `emit_sent: true`.
+
+A message is a person's when it comes from the action's connector, from `oa emit` or
+from the API. A `chat.message` that a task's `emit` rule publishes is shown as the
+daemon's, with the task's name, whatever name its payload carries, and it starts no turn:
+its run ends at once with `reply: null` and `skipped`.
+
+When a person replies to an earlier message, the model sees who wrote that message and
+its first 200 characters, as long as the conversation still holds it.
+
+A conversation starts with its first message: what the chat held before that is not
+part of it.
+
+## Messages for someone else
+
+The trigger's `filter` says which messages the assistant answers. The messages it leaves
+out still reach the model as part of the conversation, marked `"to_assistant": false`,
+and the preamble tells the model not to answer them or do what they ask. This keeps the
+assistant out of commands meant for another bot in the same chat:
+
+```yaml
+tasks:
+  - name: assistant
+    trigger:
+      kind: event
+      type: chat.message
+      filter: "!starts_with(payload.text, '/')"   # /deploy and the like are for the deploy bot
+    concurrency: 1
+    retry: { attempts: 3, base: 5s }
+    action: { kind: chat, connector: chat }
+```
+
+A message the filter leaves out starts no run, so the model reads it only with the next
+message the assistant answers.
+
+## Replaying a message
+
+To answer a message again, or to try the assistant without the chat, publish a
+`chat.message` with `oa emit`:
+
+```sh
+echo '{"text": "Is the backup done?", "chat_id": "123456789", "from": {"id": 7, "name": "Ann"}}' \
+  | oa emit chat.message -
+```
+
+`oa run <task>` does not replay a message: the event it records is a `manual.run`, which
+no conversation reads, so the run fails and says to use `oa emit`.
+
+## Replies
+
+The reply is plain text. Each posted message carries a reference that the connector
+remembers, so a message is posted once even when the turn is repeated after a crash or a
+restart. A reply that reached `max_tokens` before it ended is posted with
+`messages.cut` after it, so the chat sees it is incomplete.
+
+Every reply, and anything else the turn records, is checked for the values of the
+secrets that the configuration names (tasks, connector manifests, providers): a value is
+replaced by `[secret:<name>]` before it is stored, posted or shown to the model.
+
+## Budgets and fixed messages
+
+Every model call goes through the daemon's budget checks and is recorded in the ledger.
+A turn is limited by `budget.max_usd` (`$1` by default) and the task by
+`budget.daily_usd` per UTC day; the global `budgets.daily_usd` applies on top. The
+task's own `budget.max_usd`, when smaller, applies to each turn as well.
+
+Three situations post a fixed message instead of a model's answer, with no model call:
+
+| Situation | Message (`messages.…`) | Run |
+|---|---|---|
+| a budget refuses the call, even the first one of the turn | `budget` | fails, without retry |
+| the turn fails for good: an error without retry, or on the last attempt | `failure` | fails |
+| the model refuses to answer | `refusal` | succeeds, with the message as `reply` |
+
+Write the messages in the language of your chat. A failure message covers the whole
+turn and is posted once. When nothing reached the chat, because the chat was down or the
+daemon died on the turn's last attempt, the messages that turn read are answered by the
+next turn in that chat, which starts with the next message or with a run that was waiting
+for the conversation. That turn knows its earlier answer never arrived. In rare cases
+after a crash, the same question may be answered twice.
+
+## Retries, restarts and timeouts
+
+A turn is repeated from where it stopped. A daemon restart, a crash or a failed attempt
+resumes the turn: what was already posted is not posted again, and the model is asked
+again only for what has no answer yet. The task needs `retry.attempts` of at least 2, so the turn cut short by a restart
+can finish; a task without `retry` needs `defaults.retry.attempts` of at least 2.
+
+A task without `timeout` uses `defaults.chat.timeout` (`5m`) for each attempt of a turn.
+The time a turn spends parked in a wait does not count. When the last attempt times out,
+the failure message is posted.
+
+## What `oa validate` checks
+
+`oa validate` refuses a `chat` task that:
+
+- has `concurrency` other than 1, or `retry.attempts` below 2
+- has a trigger other than an event of type exactly `chat.message`: a wildcard or another
+  type would start a turn on an event that is not a person's message, and a pattern that
+  matches `chat.sent` would start it again on every reply it posts
+- sets both `system` and `system_file`, or puts `${…}` in either or in `messages`; nothing in
+  a `chat` action is templated
+
+Validated from `agent.yaml`, it also refuses a provider that is not of type `anthropic`,
+a model without a price, a missing `system_file`, and a connector that is not a
+running-process connector with `send`. It warns when the connector has no `typing` op or
+no `emit_sent: true`.
+
+## Result and routing
+
+```json
+{
+  "reply": "The deploy failed because the disk is full.",
+  "tool_calls": [],
+  "conversation": { "id": 3, "connector": "chat", "chat_id": "123456789" },
+  "usage": { "calls": 1, "input": 2310, "output": 48, "cache_read": 1900, "cache_write": 0, "usd": 0.0021 }
+}
+```
+
+A run whose message another turn answered has `reply: null` and `absorbed_by`, and its
+`emit` rules run too. Route only real replies with a `when`:
+
+```yaml
+emit:
+  - type: assistant.replied
+    when: "result.reply != `null`"
+    payload: { reply: "${result.reply}" }
+```
+
+`tool_calls` lists each call of the turn as `{ id, name, error, outcome }`. Every event the
+task's `emit` rules publish carries the origin `chat:<task>`, so a task with
+`chat: false` never runs on it ([What chat can start](../concepts/security.md#what-chat-can-start)).
+
+`oa dry-run` takes a `chat` action's result from its stub file, as for the other model
+actions ([`oa dry-run`](../reference/cli.md#oa-dry-run-task-options)).
+
+## Fields
+
+| Field | Required | Default | Meaning |
+|---|---|---|---|
+| `connector` | yes | | the chat connector the conversation lives on; it needs `send` |
+| `provider` | no | `defaults.chat.provider`, else `defaults.llm.provider` | a provider of type `anthropic` |
+| `model` | no | `defaults.chat.model` (`claude-sonnet-5`) | the model; it needs a price |
+| `effort` | no | `defaults.chat.effort` (`low`) | `low`, `medium` or `high`; Haiku 4.5 ignores it |
+| `max_tokens` | no | `defaults.chat.max_tokens` (4096) | the output cap of each model call, up to 128000 |
+| `system` | no | | the assistant's instructions, inline; no `${…}` |
+| `system_file` | no | | the same from a file under the configuration directory; not with `system` |
+| `max_tool_calls` | no | `defaults.chat.max_tool_calls` (8) | the most tool calls one turn may make, 0 to 64 |
+| `debounce` | no | `defaults.chat.debounce` (`2s`) | how long a turn waits before it reads the chat; `0s` for none |
+| `budget.max_usd` | no | `defaults.chat.budget.max_usd` (`1`) | the most one turn may spend on model calls |
+| `budget.daily_usd` | no | `defaults.chat.budget.daily_usd` | the most the task may spend per UTC day |
+| `context.max_tokens` | no | `defaults.chat.context.max_tokens` (30000) | the estimated size of the recent conversation sent with each call, 1000 to 1000000 |
+| `messages.budget` | no | `defaults.chat.messages.budget` | posted when a budget refuses a call |
+| `messages.failure` | no | `defaults.chat.messages.failure` | posted when the turn fails for good |
+| `messages.refusal` | no | `defaults.chat.messages.refusal` | posted when the model refuses |
+| `messages.cut` | no | `defaults.chat.messages.cut` | put after a reply cut off at `max_tokens` |
+
+`defaults.chat` in [`agent.yaml`](../reference/agent-yaml.md#defaults-for-tasks) holds
+the same fields except `connector`, `system` and `system_file`, plus `timeout`. A change
+there applies from the next turn on.

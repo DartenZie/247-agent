@@ -27,6 +27,7 @@ defaults:
   llm: { max_tokens: 1024 }          # provider, model and effort have no default
   decide: { model: typesafe/jev-1.13 }   # provider has no default
   agent: { max_tool_calls: 40 }      # connector, budget and work_dir: see below
+  chat: { model: claude-sonnet-5, effort: low, max_tokens: 4096, max_tool_calls: 8, debounce: 2s, timeout: 5m, budget: { max_usd: 1 }, context: { max_tokens: 30000 } }   # provider, daily_usd and messages: see below
 secrets: { backend: env, prefix: OA_SECRET_ }
 providers: {}
 pricing: {}
@@ -84,6 +85,23 @@ shows `metrics.listen_failed`.
 | `defaults.agent.max_tool_calls` | The tool-call cap for `agent` actions without their own. | `40` |
 | `defaults.agent.budget.max_usd` | The per-run dollar cap for `agent` actions without their own `budget`. | none |
 | `defaults.agent.work_dir` | Where run workspaces go, as `<work_dir>/<run_id>`. It is also the one writable path of a sandboxed agent program, whose home is `<work_dir>/home/<connector>`. It must not contain the database, the socket, this file or the secrets file. | `work/` next to the database |
+| `defaults.chat.provider` | The provider for `chat` actions without `provider`; `defaults.llm.provider` when unset. It must be of type `anthropic`. | none |
+| `defaults.chat.model` | The model for `chat` actions without `model`. | `claude-sonnet-5` |
+| `defaults.chat.effort` | `low`, `medium` or `high`, for `chat` actions without `effort`. | `low` |
+| `defaults.chat.max_tokens` | The output cap of each model call of a turn, 1 to 128000. | `4096` |
+| `defaults.chat.max_tool_calls` | The most tool calls one turn may make, 0 to 64. | `8` |
+| `defaults.chat.debounce` | How long a turn waits before it reads the chat, so quick messages are answered together. | `2s` |
+| `defaults.chat.timeout` | Wall-clock limit per attempt of a turn, for `chat` tasks without `timeout`. Time spent `waiting` does not count. | `5m` |
+| `defaults.chat.budget.max_usd` | The most one turn may spend on model calls. | `1` |
+| `defaults.chat.budget.daily_usd` | The most one `chat` task may spend per UTC day. | none |
+| `defaults.chat.context.max_tokens` | The estimated size of the recent conversation sent with each call, 1000 to 1000000. | `30000` |
+| `defaults.chat.messages.budget` | Posted to the chat when a budget refuses a call. | `I cannot answer right now: the budget for the assistant is used up.` |
+| `defaults.chat.messages.failure` | Posted when a turn fails for good. | `Sorry, something went wrong and I could not answer. Please try again later.` |
+| `defaults.chat.messages.refusal` | Posted when the model refuses to answer. | `I cannot help with that.` |
+| `defaults.chat.messages.cut` | Put after a reply that was cut off at `max_tokens`. | `[The answer was cut off here: it was too long.]` |
+
+A change to `defaults.chat` applies from the next turn on; a turn in progress keeps the
+model, effort and budgets it started with. See [`chat`](../tasks/chat.md).
 
 ## Secrets
 
