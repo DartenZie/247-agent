@@ -226,7 +226,8 @@ const SENT_EVENT = 'chat.sent';
  * connector's config has `emit_sent: true`. A connector event has no parent, so a task on
  * `chat.*` that also posts would start itself with every message it sends, and neither
  * the depth guard nor the chain cap would see a chain. An exact `chat.sent` trigger is
- * taken as meant. Run by `oa validate agent.yaml` and logged by the core in `activate()`.
+ * taken as meant. A trigger `filter` does not clear the warning: whether it keeps
+ * `chat.sent` out cannot be told without running it. Run by `oa validate agent.yaml` and logged by the core in `activate()`.
  */
 export function sentEventWarnings(
   tasks: readonly TaskConfig[],
@@ -258,7 +259,7 @@ export function sentEventWarnings(
           `"${p}" matches ${SENT_EVENT}, which connector ${by} emits for every message it ` +
           'posts (emit_sent: true): if this task posts through it, every message starts the ' +
           'task again, and neither limits.max_event_depth nor limits.max_runs_per_chain ' +
-          `stops that; list the types it needs, or filter ${SENT_EVENT} out`,
+          'stops that; list the types the task needs instead of the wildcard',
       });
     }
   });

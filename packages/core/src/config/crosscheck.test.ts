@@ -313,7 +313,7 @@ describe('sentEventWarnings', () => {
           '"chat.*" matches chat.sent, which connector "chat" emits for every message it ' +
           'posts (emit_sent: true): if this task posts through it, every message starts the ' +
           'task again, and neither limits.max_event_depth nor limits.max_runs_per_chain ' +
-          'stops that; list the types it needs, or filter chat.sent out',
+          'stops that; list the types the task needs instead of the wildcard',
       },
       expect.objectContaining({ path: 'tasks[1].trigger.type_any[1]', task: 'any_sent' }),
     ]);
