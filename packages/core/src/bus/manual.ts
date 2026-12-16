@@ -3,7 +3,6 @@ import type { EventRecord, JsonValue, RunRecord } from '../store/types.js';
 import type { Store } from '../store/store.js';
 import type { EventBus } from './bus.js';
 import { MANUAL_RUN, type CompiledConfig } from './matcher.js';
-import { chatVetoes } from './origin.js';
 
 export interface ManualInput {
   /** Type of the event the action should see as its trigger; defaults to `manual.input`. */
@@ -30,6 +29,22 @@ export class TaskVetoedError extends Error {
   constructor(readonly task: string) {
     super(`task "${task}" sets chat: false: it cannot be started from chat`);
     this.name = 'TaskVetoedError';
+  }
+}
+
+/**
+ * The `manual.run` is a child of an event whose chain is past `limits.max_event_depth`
+ * (`depth`) or has started `limits.max_runs_per_chain` runs (`chain_runs`): the dispatcher
+ * dropped it, and `loop.detected` reports the chain.
+ */
+export class ChainLimitError extends Error {
+  constructor(
+    readonly task: string,
+    readonly reason: 'depth' | 'chain_runs',
+    detail: string,
+  ) {
+    super(`task "${task}" was not started: ${detail}`);
+    this.name = 'ChainLimitError';
   }
 }
 
@@ -66,9 +81,10 @@ export class TaskPausedError extends Error {
  * are filled in otherwise. Without a `chain` never deduplicated: every call is a new run.
  *
  * With a `chain` the event is a child of `chain.parent_id` and carries an origin; a repeated
- * `chain.dedup_key` returns the run of the first call. The dispatcher applies `chat: false`
- * as to any event: a vetoed task gets no run and a `chat.refused`, and this throws
- * `TaskVetoedError`.
+ * `chain.dedup_key` returns the run of the first call, before any other check, so a retry
+ * after a pause or a reload still gets it. The dispatcher applies `chat: false` and the
+ * chain limits as to any event: a vetoed task gets no run and a `chat.refused`, and this
+ * throws `TaskVetoedError`; a chain past its limits throws `ChainLimitError`.
  *
  * Executor rule: for a `manual.run` trigger event the action context's `event` is
  * `payload.event` when present, otherwise the `manual.run` event itself.
@@ -81,6 +97,13 @@ export function runTaskManually(
   input?: ManualInput,
   chain?: ManualChain,
 ): { event_id: string; run: RunRecord } {
+  // A retried call returns what the first one did, whatever changed since (a pause, a reload).
+  if (chain?.dedup_key !== undefined) {
+    const earlier = store.events.getByDedupKey(chain.dedup_key);
+    if (earlier !== undefined) {
+      return settle(bus, store, taskName, earlier, chain.dedup_key);
+    }
+  }
   const task = config.byName.get(taskName);
   if (task === undefined) {
     throw new UnknownTaskError(taskName);
@@ -112,25 +135,52 @@ export function runTaskManually(
       event,
     },
   });
-  let runEvent: EventRecord | undefined;
   if (published.status === 'inserted') {
-    runEvent = published.event;
-  } else {
-    runEvent = store.events.getByDedupKey(published.dedup_key);
-    const p = runEvent?.payload;
-    const named = p !== null && typeof p === 'object' && !Array.isArray(p) ? p.task : undefined;
-    if (runEvent?.type !== MANUAL_RUN || named !== taskName) {
-      throw new Error(`dedup key "${published.dedup_key}" belongs to another event`);
-    }
+    return settle(bus, store, taskName, published.event, undefined);
+  }
+  const earlier = store.events.getByDedupKey(published.dedup_key);
+  if (earlier === undefined) {
+    throw new Error(`dedup key "${published.dedup_key}" names no event`); // retention raced us
+  }
+  return settle(bus, store, taskName, earlier, published.dedup_key);
+}
+
+/**
+ * Dispatches the `manual.run` and returns the run it started for the task. Without one,
+ * throws why, as the dispatcher explains it: `TaskVetoedError` (and a `chat.refused` was
+ * published), `TaskPausedError`, or `ChainLimitError` when the parent's chain is past
+ * `limits.max_event_depth` or `limits.max_runs_per_chain`.
+ */
+function settle(
+  bus: EventBus,
+  store: Store,
+  taskName: string,
+  event: EventRecord,
+  dedupKey: string | undefined,
+): { event_id: string; run: RunRecord } {
+  const p = event.payload;
+  const named = p !== null && typeof p === 'object' && !Array.isArray(p) ? p.task : undefined;
+  if (event.type !== MANUAL_RUN || named !== taskName) {
+    throw new Error(`dedup key "${String(dedupKey)}" belongs to another event`);
   }
   bus.dispatcher.drain();
-  const run = store.runs.getByTaskAndEvent(taskName, runEvent.id);
-  if (run === undefined) {
-    if (chatVetoes(task.config, runEvent)) {
-      throw new TaskVetoedError(taskName);
-    }
-    // Unreachable otherwise: every task matches its manual.run, and a pause is checked above.
-    throw new Error(`run for task "${taskName}" was not queued`);
+  const run = store.runs.getByTaskAndEvent(taskName, event.id);
+  if (run !== undefined) {
+    return { event_id: event.id, run };
   }
-  return { event_id: runEvent.id, run };
+  const match = bus.dispatcher.explain(event).tasks.find((t) => t.task === taskName);
+  switch (match?.reason) {
+    case 'chat_veto':
+      throw new TaskVetoedError(taskName);
+    case 'paused':
+      throw new TaskPausedError(taskName);
+    case 'depth':
+    case 'chain_runs':
+      throw new ChainLimitError(taskName, match.reason, match.detail ?? '');
+    default:
+      if (match === undefined) {
+        throw new UnknownTaskError(taskName); // a reload removed it before the first call ran
+      }
+      throw new Error(`run for task "${taskName}" was not queued`);
+  }
 }

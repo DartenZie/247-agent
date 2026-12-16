@@ -6,11 +6,12 @@ interface RunRow extends Omit<RunRecord, 'result'> {
   result: string | null;
   progress: string | null;
   config: string | null;
+  wait_origin: string | null;
 }
 
 function rowToRun(row: unknown): RunRecord {
-  // `progress` and `config` are the executor's, read through `progress()` and `config()` only.
-  const { progress: _progress, config: _config, ...r } = row as RunRow;
+  // `progress`, `config` and `wait_origin` are internal, read through their accessors only.
+  const { progress: _progress, config: _config, wait_origin: _origin, ...r } = row as RunRow;
   return { ...r, result: r.result === null ? null : (JSON.parse(r.result) as JsonValue) };
 }
 
@@ -56,6 +57,8 @@ export class RunStore {
   private readonly progressStmt: Statement;
   private readonly setProgressStmt: Statement;
   private readonly configStmt: Statement;
+  private readonly waitOriginStmt: Statement;
+  private readonly setWaitOriginStmt: Statement;
   private readonly setConfigStmt: Statement;
 
   constructor(db: Database) {
@@ -100,6 +103,10 @@ export class RunStore {
     this.progressStmt = db.prepare('SELECT progress FROM runs WHERE id = ?');
     this.setProgressStmt = db.prepare('UPDATE runs SET progress = ? WHERE id = ?');
     this.configStmt = db.prepare('SELECT config FROM runs WHERE id = ?');
+    this.waitOriginStmt = db.prepare('SELECT wait_origin FROM runs WHERE id = ?');
+    this.setWaitOriginStmt = db.prepare(
+      'UPDATE runs SET wait_origin = COALESCE(wait_origin, ?) WHERE id = ?',
+    );
     this.setConfigStmt = db.prepare('UPDATE runs SET config = ? WHERE id = ?');
   }
 
@@ -189,6 +196,20 @@ export class RunStore {
   config(id: string): unknown {
     const row = this.configStmt.get(id) as { config: string | null } | undefined;
     return row?.config == null ? undefined : (JSON.parse(row.config) as unknown);
+  }
+
+  /**
+   * The origin of the first event with one that ended a wait of the run
+   * (`setWaitOrigin`); `undefined` when none did.
+   */
+  waitOrigin(id: string): string | undefined {
+    const row = this.waitOriginStmt.get(id) as { wait_origin: string | null } | undefined;
+    return row?.wait_origin ?? undefined;
+  }
+
+  /** Records the origin of an event that ended a wait of the run; the first one stays. */
+  setWaitOrigin(id: string, origin: string): void {
+    this.setWaitOriginStmt.run(origin, id);
   }
 
   /** Pins the task definition the run runs under; `null` clears it. */

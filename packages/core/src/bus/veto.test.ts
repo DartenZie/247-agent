@@ -1,10 +1,10 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { Metrics } from '../metrics.js';
 import type { EventRecord, NewEvent } from '../store/types.js';
 import { Dispatcher } from './dispatcher.js';
 import { CHAT_REFUSED, MANUAL_RUN } from './matcher.js';
-import { chatOrigin } from './origin.js';
+import { chatOrigin, runVetoesChat } from './origin.js';
 import { publishEvent } from './publish.js';
 import { config, shell, testEnv, type TestEnv } from './testing.js';
 
@@ -128,6 +128,32 @@ describe('chat: false', () => {
     expect(metrics.render()).toMatch(/^oa_events_vetoed_total\{task="deploy",kind="run"\} 1$/m);
   });
 
+  it('logs and counts every skip once, with one chat.refused per event and task, across a rolled-back batch', () => {
+    armWait('run_1', 'deploy', 'x.deploy');
+    armWait('run_2', 'deploy', 'x.deploy');
+    const { deploy } = chatChain(); // matches deploy's trigger and both of its waits
+    const spy = vi.spyOn(env.store.cursors, 'set').mockImplementationOnce(() => {
+      throw new Error('disk full');
+    });
+    expect(() => dispatcher.drain()).toThrow('disk full');
+    spy.mockRestore();
+    expect(env.lines.filter((l) => String(l.msg).includes('skipped_chat_veto'))).toEqual([]);
+    dispatcher.drain();
+    env.store.cursors.set('dispatch', 0);
+    dispatcher.drain(); // a replay of what was committed
+    expect(refusals().map((e) => e.parent_id)).toEqual([deploy.id]);
+    const skips = env.lines
+      .filter((l) => String(l.msg).includes('skipped_chat_veto') && l.task === 'deploy')
+      .map((l) => [l.msg, l.run_id]);
+    expect(skips).toEqual([
+      ['wait.skipped_chat_veto', 'run_1'],
+      ['wait.skipped_chat_veto', 'run_2'],
+      ['task.skipped_chat_veto', null],
+    ]);
+    expect(metrics.render()).toMatch(/^oa_events_vetoed_total\{task="deploy",kind="wait"\} 2$/m);
+    expect(metrics.render()).toMatch(/^oa_events_vetoed_total\{task="deploy",kind="run"\} 1$/m);
+  });
+
   it('starts the vetoed task from the same event without a chat origin', () => {
     const deploy = publish({ type: 'x.deploy', source: 'api' });
     dispatcher.drain();
@@ -217,6 +243,7 @@ describe('chat: false', () => {
     // Checked again (a later suspend of the run): still one refusal.
     expect(dispatcher.matchWaitAgainstBacklog('run_w', trigger.seq)).toBeUndefined();
     expect(refusals()).toHaveLength(1);
+    expect(env.lines.filter((l) => l.msg === 'wait.skipped_chat_veto')).toHaveLength(1);
 
     // An event without the origin, past the vetoed one, still ends it.
     const human = publish({ type: 'x.answer' });
@@ -265,5 +292,16 @@ describe('chat: false', () => {
       detail: expect.stringContaining(ORIGIN) as unknown,
     });
     expect(after.tasks.find((t) => t.task === 'audit')?.outcome).toBe('started');
+  });
+
+  it('answers whether a run belongs to a vetoed task, by its pinned or the current definition', () => {
+    armWait('run_now', 'deploy', 'x.answer', { name: 'deploy' });
+    armWait('run_then', 'audit', 'x.answer', { name: 'audit', chat: false });
+    armWait('run_free', 'audit', 'x.answer', { name: 'audit' });
+    const ask = (id: string, task: string) => runVetoesChat(env.store, tasks, { id, task });
+    expect(ask('run_now', 'deploy')).toBe(true);
+    expect(ask('run_then', 'audit')).toBe(true);
+    expect(ask('run_free', 'audit')).toBe(false);
+    expect(ask('run_gone', 'removed')).toBe(false);
   });
 });

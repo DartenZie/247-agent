@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import { createBus, type EventBus } from './bus.js';
 import {
+  ChainLimitError,
   InvalidParamsError,
   runTaskManually,
   TaskVetoedError,
@@ -207,6 +208,50 @@ describe('runTaskManually', () => {
           dedup_key: 'k1',
         }),
       ).toThrow(TaskVetoedError);
+    });
+
+    it('returns the first call’s run on a retry after a pause or a reload', () => {
+      const chain = { origin, dedup_key: 'chat:run_1:call_2' };
+      const first = runTaskManually(bus, env.store, tasks, 'm', undefined, chain);
+      env.store.pauses.pause('m', env.clock.now().toISOString());
+      expect(runTaskManually(bus, env.store, tasks, 'm', undefined, chain)).toEqual(first);
+      const reloaded = config([{ name: 'other', trigger: { kind: 'manual' }, action: shell }]);
+      bus.dispatcher.setConfig(reloaded);
+      expect(runTaskManually(bus, env.store, reloaded, 'm', undefined, chain)).toEqual(first);
+      // A new key still gets the checks.
+      expect(() =>
+        runTaskManually(bus, env.store, reloaded, 'm', undefined, { origin, dedup_key: 'new' }),
+      ).toThrow(UnknownTaskError);
+    });
+
+    it('throws ChainLimitError when the parent’s chain is too deep, vetoed task or not', () => {
+      bus.dispatcher.configure({ maxDepth: 1 });
+      const root = bus.publish({ type: 'chat.message', source: 'chat' });
+      if (root.status !== 'inserted') {
+        throw new Error('dup');
+      }
+      const deep = bus.publish({
+        type: 'x.asked',
+        source: 'task:a',
+        parent_id: root.event.id,
+        origin,
+      });
+      if (deep.status !== 'inserted') {
+        throw new Error('dup');
+      }
+      for (const task of ['m', 'guarded']) {
+        const err = (() => {
+          try {
+            runTaskManually(bus, env.store, tasks, task, undefined, { parent_id: deep.event.id });
+          } catch (e) {
+            return e;
+          }
+          return undefined;
+        })();
+        expect(err, task).toBeInstanceOf(ChainLimitError);
+        expect(err).toMatchObject({ task, reason: 'depth' });
+      }
+      expect(env.store.events.list({ type: CHAT_REFUSED })).toEqual([]);
     });
   });
 });

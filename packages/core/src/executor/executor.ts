@@ -1006,13 +1006,13 @@ export class Executor {
     log: Logger,
   ): void {
     const source = taskSource(run.task);
-    const origins = runOrigins(task?.config);
+    const trigger = this.store.events.getById(run.event_id);
+    const origins = runOrigins(task?.config, this.waitOrigin(run, trigger));
     let emitted: NewEvent[] = [];
     let updates: ReturnType<typeof renderStateUpdates> = [];
     let final = outcome;
     if (outcome.ok && task !== undefined) {
       try {
-        const trigger = this.store.events.getById(run.event_id);
         const scope: TemplateScope = {
           event: trigger === undefined ? null : eventView(contextEvent(trigger)),
           result: outcome.result,
@@ -1099,7 +1099,10 @@ export class Executor {
     const finishedAt = this.clock.now().toISOString();
     // Read before the pin is cleared below; a queued run has none yet.
     const pinned = this.store.runs.config(run.id) as TaskConfig | undefined;
-    const origins = runOrigins(pinned ?? this.config().byName.get(run.task)?.config);
+    const origins = runOrigins(
+      pinned ?? this.config().byName.get(run.task)?.config,
+      this.waitOrigin(run, this.store.events.getById(run.event_id)),
+    );
     this.store.transaction(() => {
       this.store.waits.delete(run.id);
       this.store.runs.setProgress(run.id, null);
@@ -1160,6 +1163,17 @@ export class Executor {
         Math.max(0, (Date.parse(finishedAt) - queuedAt) / 1000),
       );
     }
+  }
+
+  /**
+   * The origin a chat-origin event that ended one of the run's waits gave it, when its
+   * trigger has none (`runOrigins`); kept in `runs.wait_origin` across waits, retries and
+   * restarts.
+   */
+  private waitOrigin(run: RunRecord, trigger: EventRecord | undefined): string | undefined {
+    return trigger === undefined || trigger.origin === null
+      ? this.store.runs.waitOrigin(run.id)
+      : undefined;
   }
 
   /** The `run` template scope: ids, attempt, and where an `agent` run's workspace is. */

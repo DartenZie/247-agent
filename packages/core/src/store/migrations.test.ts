@@ -103,6 +103,7 @@ const SEEDS: readonly string[] = [
   `
   INSERT INTO events (id, type, source, ts, correlation_id, parent_id, depth, payload, root_id, origin)
     VALUES ('evt_5', 'note.requested', 'task:assistant', '2026-01-01T00:00:06.000Z', 'cor_5', NULL, 0, '{}', 'evt_5', 'chat:assistant');
+  UPDATE runs SET wait_origin = 'chat:assistant' WHERE id = 'run_4';
   `,
 ];
 
@@ -112,7 +113,7 @@ const SEEDS: readonly string[] = [
  */
 const ADDED_COLUMNS: Readonly<Record<string, Readonly<Record<string, unknown>>>> = {
   events: { root_id: null, origin: null },
-  runs: { progress: null, config: null },
+  runs: { progress: null, config: null, wait_origin: null },
   waits: { consumed: '[]' },
 };
 
@@ -319,6 +320,7 @@ describe('migrations with data', () => {
       expect(store.events.rootOf('evt_4')).toBe('evt_4');
       // An event stored before `origin` existed has none.
       expect(store.events.getById('evt_2')?.origin).toBeNull();
+      expect(store.runs.waitOrigin('run_4')).toBeUndefined();
       expect(store.state.get('triage', 'seen')?.value).toEqual({ 'mail:1': true });
       expect(store.waits.get('run_2')?.consumed).toEqual(['evt_9']);
       // A wait written before `consumed` existed reads the default.

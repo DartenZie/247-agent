@@ -14,7 +14,7 @@ import { CHAT_REFUSED } from './bus/matcher.js';
 import { chatOrigin } from './bus/origin.js';
 import { startDaemon, type Daemon } from './daemon.js';
 import { createLogger } from './log.js';
-import type { EventRecord } from './store/types.js';
+import type { EventRecord, JsonValue } from './store/types.js';
 
 const TASKS = `tasks:
   - name: relay
@@ -28,6 +28,26 @@ const TASKS = `tasks:
   - name: approve
     trigger: { kind: manual }
     action: { kind: wait, for: { type: x.answer }, timeout: 1h }
+    chat: false
+  # The shape of approve_general_change and publish_site in docs/examples/website-updates.yaml.
+  - name: approve_change
+    trigger: { kind: event, type: site.change_ready }
+    action:
+      kind: sequence
+      steps:
+        - kind: wait
+          for: { type: chat.reply, filter: "payload.correlation_id == '\${event.correlation_id}'" }
+          timeout: 24h
+          on_timeout: fail
+        - kind: shell
+          when: "steps[0].payload.approved == \`true\`"
+          cmd: ["true"]
+    emit:
+      - type: site.change_pushed
+        when: "result.steps[1] != \`null\`"
+  - name: publish_site
+    trigger: { kind: event, type: site.change_pushed }
+    action: { kind: shell, cmd: ["true"] }
     chat: false
   - name: watch_chat
     trigger: { kind: event, type: "x.*", filter: "origin == 'chat:assistant'" }
@@ -71,7 +91,7 @@ async function settle(): Promise<void> {
  * What a `chat` run will publish: a child of the user's message (which has no origin),
  * marked as begun in chat.
  */
-function publishFromChat(type: string): EventRecord {
+function publishFromChat(type: string, payload: JsonValue = null): EventRecord {
   const message = daemon.core.bus.publish({ type: 'chat.message', source: 'chat' });
   if (message.status !== 'inserted') {
     throw new Error('dup');
@@ -81,6 +101,7 @@ function publishFromChat(type: string): EventRecord {
     source: 'task:assistant',
     parent_id: message.event.id,
     origin: ORIGIN,
+    payload,
   });
   if (r.status !== 'inserted') {
     throw new Error('dup');
@@ -141,5 +162,40 @@ describe('chat: false on the daemon', () => {
       daemon.core.runTask('approve', undefined, { origin: ORIGIN, dedup_key: 'chat:r:c' }),
     ).toThrow(/chat: false/);
     expect(daemon.core.runTask('approve').run.task).toBe('approve');
+  });
+
+  it('does not publish the site when chat answers the approval question', async () => {
+    const ready = await api.emit({ type: 'site.change_ready', source: 'api' });
+    if (ready.status !== 'inserted') {
+      throw new Error('dup');
+    }
+    const correlation = ready.event.correlation_id;
+    await settle();
+    publishFromChat('chat.reply', { correlation_id: correlation, approved: true });
+    await settle();
+    const [approve] = await api.listRuns({ task: 'approve_change' });
+    expect(approve?.status).toBe('succeeded');
+    const [pushed] = await api.listEvents({ type: 'site.change_pushed' });
+    expect(pushed).toMatchObject({ parent_id: ready.event.id, origin: ORIGIN });
+    expect(await api.listRuns({ task: 'publish_site' })).toEqual([]);
+    expect(await api.listEvents({ type: CHAT_REFUSED })).toMatchObject([
+      { parent_id: pushed?.id, payload: { task: 'publish_site' } },
+    ]);
+
+    // A person's answer publishes it.
+    const again = await api.emit({ type: 'site.change_ready', source: 'api' });
+    if (again.status !== 'inserted') {
+      throw new Error('dup');
+    }
+    await settle();
+    await api.emit({
+      type: 'chat.reply',
+      source: 'chat',
+      payload: { correlation_id: again.event.correlation_id, approved: true },
+    });
+    await settle();
+    expect((await api.listRuns({ task: 'publish_site' })).map((r) => r.status)).toEqual([
+      'succeeded',
+    ]);
   });
 });

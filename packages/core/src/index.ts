@@ -122,6 +122,7 @@ export {
 export { Dispatcher, type DispatchResult, type QueuedListener } from './bus/dispatcher.js';
 export {
   runTaskManually,
+  ChainLimitError,
   InvalidParamsError,
   TaskPausedError,
   TaskVetoedError,
@@ -129,7 +130,14 @@ export {
   type ManualChain,
   type ManualInput,
 } from './bus/manual.js';
-export { chatOrigin, chatVetoes, isChatTask, runOrigins, type RunOrigins } from './bus/origin.js';
+export {
+  chatOrigin,
+  chatVetoes,
+  isChatTask,
+  runOrigins,
+  runVetoesChat,
+  type RunOrigins,
+} from './bus/origin.js';
 export { listTasks, pauseTask, resumeTask, type TaskEntry, type TaskInfo } from './bus/pause.js';
 export type { EventExplanation, SkipReason, TaskMatch } from './bus/explain.js';
 export type { MatchVerdict, NoMatchReason } from './bus/matcher.js';
