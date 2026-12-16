@@ -1,3 +1,4 @@
+import type { ChatDefaultsConfig } from '../actions/chat-config.js';
 import type { Logger } from '../log.js';
 import type { PricedBy } from '../store/ledger.js';
 import type { JsonValue, RunRecord } from '../store/types.js';
@@ -373,6 +374,8 @@ export interface AgentTurnResult {
 export interface LlmPort {
   readonly defaults: LlmDefaultsConfig;
   readonly decideDefaults: DecideDefaultsConfig;
+  /** `defaults.chat`: what a `chat` action falls back to, current after every reload. */
+  readonly chatDefaults: ChatDefaultsConfig;
   /** Names of the configured providers. */
   providers(): string[];
   /** Contents of a `system_file` (relative to the agent.yaml directory); `NonRetryableError` when unreadable. */

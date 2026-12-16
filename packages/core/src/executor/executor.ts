@@ -16,7 +16,7 @@ import {
 import type { SandboxConfig, SandboxHost } from '../actions/sandbox.js';
 import { eventView } from '../actions/wait.js';
 import type { EventBus } from '../bus/bus.js';
-import { runOrigins } from '../bus/origin.js';
+import { isChatTask, runOrigins } from '../bus/origin.js';
 import {
   compileTask,
   MANUAL_RUN,
@@ -747,7 +747,15 @@ export class Executor {
                 event:
                   resume.event_id === null ? undefined : this.store.events.getById(resume.event_id),
               };
-        const performed = await this.perform(current, task, slot, resumeInfo, log, output);
+        const performed = await this.perform(
+          current,
+          task,
+          slot,
+          resumeInfo,
+          log,
+          output,
+          policy.attempts,
+        );
         this.store.attempts.setOutput(run.id, attempt, output.snapshot());
         if (performed === 'cancelled') {
           this.finishCancelled(current, log);
@@ -864,6 +872,7 @@ export class Executor {
     resume: ResumeInfo | undefined,
     log: Logger,
     output: OutputTail,
+    attempts: number,
   ): Promise<Outcome | 'stopped' | 'cancelled' | 'suspended'> {
     if (task === undefined) {
       return fatal(`task "${run.task}" is no longer configured`);
@@ -889,7 +898,11 @@ export class Executor {
     output.addSecrets(secrets);
     // An error message can quote what the command printed (a shell step's stderr tail).
     const hide = redactions(secrets);
-    const timeout = task.config.timeout ?? this.defaultTimeout;
+    // A chat turn has a timeout of its own by default (`defaults.chat.timeout`).
+    const timeout =
+      task.config.timeout ??
+      (isChatTask(task.config) ? this.llm?.chatDefaults.timeout : undefined) ??
+      this.defaultTimeout;
     const attemptController = new AbortController();
     const timer = setTimeout(() => {
       attemptController.abort(new RunTimeoutError(timeout));
@@ -905,6 +918,7 @@ export class Executor {
     };
     const base: ActionContext = {
       run,
+      attempts,
       event,
       task: task.config,
       signal,

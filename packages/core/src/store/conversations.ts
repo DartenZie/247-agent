@@ -91,6 +91,11 @@ export interface EntryFilter {
   run_id?: string | undefined;
   /** Capped at 5000; default 1000. */
   limit?: number | undefined;
+  /**
+   * Only the newest `last` entries after `after` (capped at 5000), still oldest first: how
+   * a window finds the end of a long conversation. Without `run_id`; `limit` is ignored.
+   */
+  last?: number | undefined;
 }
 
 export type AcquireResult =
@@ -302,6 +307,7 @@ export class ConversationStore {
   private readonly entryByToolStmt: Statement;
   private readonly entriesStmt: Statement;
   private readonly entriesOfRunStmt: Statement;
+  private readonly lastEntriesStmt: Statement;
   private readonly searchStmt: Statement;
   private readonly purgeStmt: Statement;
   private readonly db: Database;
@@ -396,6 +402,12 @@ export class ConversationStore {
       `SELECT * FROM conversation_entries e
        WHERE e.conversation_id = ? AND e.id > ? AND e.run_id = ? AND ${VISIBLE}
        ORDER BY e.id LIMIT ?`,
+    );
+    this.lastEntriesStmt = db.prepare(
+      `SELECT * FROM (
+         SELECT * FROM conversation_entries e WHERE e.conversation_id = ? AND e.id > ? AND ${VISIBLE}
+         ORDER BY e.id DESC LIMIT ?)
+       ORDER BY id`,
     );
     this.searchStmt = db.prepare(
       `SELECT e.* FROM conversation_entries_fts f
@@ -764,6 +776,10 @@ export class ConversationStore {
   entries(conversationId: number, filter: EntryFilter = {}): ConversationEntry[] {
     const limit = Math.min(Math.max(filter.limit ?? 1000, 1), 5000);
     const after = filter.after ?? 0;
+    if (filter.last !== undefined && filter.run_id === undefined) {
+      const n = Math.min(Math.max(filter.last, 1), 5000);
+      return this.lastEntriesStmt.all(conversationId, after, n).map(rowToEntry);
+    }
     const rows =
       filter.run_id === undefined
         ? this.entriesStmt.all(conversationId, after, limit)
