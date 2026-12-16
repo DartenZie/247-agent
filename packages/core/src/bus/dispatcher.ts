@@ -9,7 +9,14 @@ import type { Store } from '../store/store.js';
 import type { EventRecord, NewEvent, RunRecord } from '../store/types.js';
 import type { WaitRecord } from '../store/waits.js';
 import type { EventExplanation, SkipReason, TaskMatch } from './explain.js';
-import { CRON_TICK, LOOP_DETECTED, type CompiledConfig, type CompiledTask } from './matcher.js';
+import {
+  CHAT_REFUSED,
+  CRON_TICK,
+  LOOP_DETECTED,
+  type CompiledConfig,
+  type CompiledTask,
+} from './matcher.js';
+import { chatVetoes } from './origin.js';
 import { publishEvent, type PublishResult } from './publish.js';
 
 export interface DispatcherOptions {
@@ -23,7 +30,10 @@ export interface DispatcherOptions {
   /** Runs one causal chain may start; its later events start none (fan-out storm guard). */
   maxChainRuns?: number;
   metrics?: Metrics | undefined;
-  /** Publishes `loop.detected`; the bus passes its own so the event is counted and wakes. */
+  /**
+   * Publishes `loop.detected` and `chat.refused`; the bus passes its own so the event is
+   * counted and wakes.
+   */
   publish?: ((input: NewEvent) => PublishResult) | undefined;
 }
 
@@ -92,7 +102,8 @@ function filterView(event: EventRecord): Omit<EventRecord, 'seq'> {
  * replays the batch; `UNIQUE(task, event_id)` makes the replay a no-op.
  *
  * A paused task (`store.pauses`) matches nothing: its events start no run, and they are
- * not replayed when it is resumed.
+ * not replayed when it is resumed. A task with `chat: false` starts no run from an event
+ * with a chat origin, and such an event ends none of its waits (`refuse`).
  *
  * Also ends waits (docs/internal/actions.md): an event matching a `waiting` run's wait, or a wait
  * past its `expires_at`, marks the wait resolved and re-queues the run, which is handed to
@@ -284,7 +295,12 @@ export class Dispatcher {
     const waitingRuns = dispatched
       ? []
       : this.pendingWaits()
-          .all.filter((w) => !expiredBy(w, event) && this.waitMatches(w, event, true))
+          .all.filter(
+            (w) =>
+              !expiredBy(w, event) &&
+              this.waitMatches(w, event, true) &&
+              !this.waitVetoed(w.wait, event),
+          )
           .map((w) => w.wait.run_id);
     return { event_id: event.id, dispatched, runs, tasks, waiting_runs: waitingRuns };
   }
@@ -299,6 +315,12 @@ export class Dispatcher {
       return {
         reason: 'depth',
         detail: `depth ${String(event.depth)} is over limits.max_event_depth ${String(this.maxDepth)}`,
+      };
+    }
+    if (chatVetoes(task.config, event)) {
+      return {
+        reason: 'chat_veto',
+        detail: `the event's chain began in chat (origin ${String(event.origin)}) and the task sets chat: false`,
       };
     }
     const pausedAt = this.store.pauses.pausedAt(task.name);
@@ -378,6 +400,10 @@ export class Dispatcher {
       }
       for (const event of events) {
         if (!consumed.has(event.id) && this.waitMatches(compiled, event)) {
+          if (this.waitVetoed(wait, event)) {
+            this.refuse(event, wait.task, wait.run_id);
+            continue;
+          }
           const run = this.endWait(wait, 'matched', event);
           if (run !== undefined) {
             this.handOff([run]);
@@ -450,6 +476,60 @@ export class Dispatcher {
     }
   }
 
+  /**
+   * Whether `chat: false` keeps the event from ending the wait: the event has a chat origin
+   * and the run's task sets the veto in the configuration now or in the definition the run
+   * is pinned to (`runs.config`). Either is enough, so a reload that adds the veto holds
+   * for runs in flight and one that removes it does not free them.
+   */
+  private waitVetoed(wait: WaitRecord, event: EventRecord): boolean {
+    if (event.origin === null) {
+      return false;
+    }
+    if (chatVetoes(this.config.byName.get(wait.task)?.config, event)) {
+      return true;
+    }
+    const pinned = this.store.runs.config(wait.run_id) as { chat?: boolean } | undefined;
+    return chatVetoes(pinned, event);
+  }
+
+  /**
+   * `chat: false` kept the event from starting a run of `task` (`runId` null) or from
+   * ending the wait of `runId`. Publishes one `chat.refused`, a child of the event, per
+   * event and task (`dedup_key`), inside the caller's transaction, then logs and counts it;
+   * a replayed batch or a wait checked again finds the key taken and does neither. A
+   * `chat.refused` is never answered with another, so a vetoed listener cannot loop.
+   */
+  private refuse(event: EventRecord, task: string, runId: string | null): void {
+    if (event.type !== CHAT_REFUSED) {
+      const r = this.publish({
+        type: CHAT_REFUSED,
+        source: 'core',
+        parent_id: event.id,
+        dedup_key: `chat.refused:${event.id}:${task}`,
+        payload: {
+          task,
+          event_id: event.id,
+          event_type: event.type,
+          origin: event.origin,
+          run_id: runId,
+        },
+      });
+      if (r.status === 'duplicate') {
+        return;
+      }
+    }
+    this.metrics.eventsVetoed.inc({ task, kind: runId === null ? 'run' : 'wait' });
+    this.log.warn(runId === null ? 'task.skipped_chat_veto' : 'wait.skipped_chat_veto', {
+      task,
+      run_id: runId,
+      event_id: event.id,
+      event_type: event.type,
+      origin: event.origin,
+      correlation_id: event.correlation_id,
+    });
+  }
+
   private handOff(runs: readonly RunRecord[]): void {
     if (runs.length === 0) {
       return;
@@ -506,6 +586,10 @@ export class Dispatcher {
               continue;
             }
             consumed = true;
+            if (this.waitVetoed(w.wait, event)) {
+              this.refuse(event, w.wait.task, w.wait.run_id);
+              continue;
+            }
             ended.add(w.wait.run_id);
             const run = this.endWait(w.wait, 'matched', event);
             if (run !== undefined) {
@@ -525,6 +609,10 @@ export class Dispatcher {
             continue;
           }
           consumed = true;
+          if (chatVetoes(task.config, event)) {
+            this.refuse(event, task.name, null);
+            continue;
+          }
           if (paused.has(task.name)) {
             this.log.info('task.skipped_paused', { task: task.name, event_id: event.id });
             continue;

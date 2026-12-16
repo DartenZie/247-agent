@@ -167,6 +167,7 @@ describe('labelledEventTypes', () => {
     expect([...types].sort()).toEqual([
       'approval.given',
       'budget.exceeded',
+      'chat.refused',
       'cron.missed',
       'cron.tick',
       'email.received',
