@@ -147,13 +147,18 @@ REFERENCES conversations(id)`, `role` (`user`, `assistant`, `tool`, `daemon`), `
 `text`, `content` (JSON), `raw` (the provider's content, JSON), `message_id` (text, so a
 Telegram number and a Matrix id both fit), `ref`, `event_id`, `run_id`, `tool_call_id`,
 `ts`. Indexes `conversation_entries_conversation(conversation_id, id)`,
-`conversation_entries_ts(ts)`, and four partial unique indexes that make recording
+`conversation_entries_run(conversation_id, run_id)`, `conversation_entries_ts(ts)`, and four partial unique indexes that make recording
 idempotent: `(conversation_id, message_id)`, `(conversation_id, ref)` where `event_id IS
 NULL` (what a runner appended), `(conversation_id, event_id)`, `(conversation_id,
 tool_call_id, kind)`. A `BEFORE UPDATE` trigger refuses every update: entries are
 append-only, and compaction writes a summary on the conversation instead. `run_id` and
 `event_id` carry no foreign key, so an entry outlives the run and the event it names.
 Written only through `ctx.conversations` (`store/conversations.ts`, below).
+
+**`conversation_handovers`**: `entry_id INTEGER PRIMARY KEY REFERENCES
+conversation_entries(id) ON DELETE CASCADE`, `run_id`. The run that answers a person's
+message instead of the run that read it, because that one was cancelled. Written by
+`acquire`; a row is replaced when its run is cancelled too, and goes with its entry.
 
 **`conversation_entries_fts`**: an FTS5 table over `conversation_entries.text` (external
 content, `content_rowid = 'id'`), tokenizer `unicode61 remove_diacritics 2`, kept by an
@@ -169,19 +174,29 @@ Each call is one `BEGIN IMMEDIATE` transaction, and better-sqlite3 runs it witho
 so a check and the write that depends on it cannot be split by another turn.
 
 - `acquire(key)` finds or creates the conversation and takes its hold. It answers:
-  - `read` with the run that read the caller's trigger: an entry for the trigger exists
-    and names another run. The caller was absorbed and ends.
+  - `read` with the run that answers the caller's trigger: an entry for the trigger exists,
+    and the run it was handed over to (`conversation_handovers`), or else the run that read
+    it, is another run that was not cancelled: active, succeeded, failed (its failure
+    message covers the message) or gone. The caller was absorbed and ends.
   - `busy` with the holder's run id and task: another run that is `queued`, `running` or
     `waiting` holds it.
   - `held` otherwise. `taken_from` names a previous holder that is no longer active or no
-    longer exists. `turn_started` says the caller already read its own trigger in an earlier
-    attempt, so it resumes its turn from `entries(id, { run_id })`.
+    longer exists. `turn_started` says the caller read or wrote an entry, or took messages
+    over, before this call: an earlier attempt started its turn, and it resumes from
+    `entries(id, { run_id })` without repeating an effect it recorded.
 
   A new conversation starts just before the earliest of its chat events that started an
   active run of the caller's task, or before the trigger, not at the start of the event
   history. So a run adopted before the run of an earlier message loses nothing. When the
   caller holds and the cursor already passed its trigger unread, the trigger is recorded
   then: a holder's own message is never skipped, though it may then follow later entries.
+  A caller whose trigger is a `chat.message` also takes over every person's message whose
+  answering run was cancelled (a `conversation_handovers` row each): they are in its
+  window, so its turn answers them, and their own runs then get `read` with the caller.
+  Two runs parked behind a holder that read both messages and was cancelled therefore make
+  one turn. An event turn takes nothing over, since it may not act on a person's message.
+  Because a turn may start with its trigger already in the window, a runner builds the
+  turn from `entries` (after the summary), never from what `catchUp` returned.
 - `catchUp(id, { stopBeforeMessage })` (holder only) reads `chat.message`, `chat.reply` and
   `chat.sent` events past the cursor whose `payload.chat_id` is the chat's, from the
   conversation's connector or from a source that is no configured connector (the API, `oa
@@ -205,7 +220,8 @@ told `busy` does not end: it parks through `ctx.suspend` on `task.<holder_task>.
 (succeeded, failed, cancelled, failed by recovery), and acquires again when it resumes. The
 wait's backlog check covers a holder that ended between the answer and the park. A holder
 reads every message that arrived before it calls `catchUp`; the run of such a message
-then gets `read` and ends. A message that arrives after the holder's last `catchUp` stays
+then gets `read` and ends, unless the holder is cancelled: then the first such run to
+resume takes the hold and the others' messages over, and answers them. A message that arrives after the holder's last `catchUp` stays
 unread until its own run takes the hold.
 
 ## Ids

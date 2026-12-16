@@ -402,6 +402,55 @@ describe('the conversations port', () => {
     expect(ctx.acquire(KEY)).toMatchObject({ status: 'busy', holder: other.runId });
   });
 
+  it('hands the messages a cancelled run read to the next run of a person message', () => {
+    const first = message('one');
+    const a = hold(first);
+    const m2 = message('two');
+    const m3 = message('three');
+    const b = port(run(m2));
+    const c = port(run(m3));
+    expect(a.ctx.catchUp(a.id).map((e) => e.text)).toEqual(['one', 'two', 'three']);
+    store.runs.setStatus(a.runId, 'cancelled', { finished_at: now });
+    // An event turn takes the hold first: it takes nothing over.
+    const notice = port(run(event('task.backup.failed', { run_id: 'run_x' }, 'task:backup')));
+    expect(notice.acquire(KEY)).toMatchObject({ status: 'held', taken_from: a.runId });
+    notice.release(a.id);
+    // b's message was read by a cancelled run: b holds and answers it, and c's too.
+    const rb = b.acquire(KEY);
+    expect(rb).toMatchObject({ status: 'held', turn_started: false });
+    expect(b.catchUp(a.id)).toEqual([]);
+    expect(c.acquire(KEY)).toMatchObject({ status: 'read', by: `run_${m2.id}` });
+    b.release(a.id);
+    expect(c.acquire(KEY)).toMatchObject({ status: 'read', by: `run_${m2.id}` });
+    // b is asked again (a retry): it started its turn, though it read and wrote nothing.
+    expect(b.acquire(KEY)).toMatchObject({ status: 'held', turn_started: true });
+    b.release(a.id);
+    // b is cancelled too: c takes its own message over.
+    store.runs.setStatus(`run_${m2.id}`, 'cancelled', { finished_at: now });
+    expect(c.acquire(KEY)).toMatchObject({ status: 'held', turn_started: false });
+    c.release(a.id);
+    // Every message a cancelled run answered is now c's.
+    expect(
+      store.db.prepare('SELECT entry_id, run_id FROM conversation_handovers ORDER BY 1').all(),
+    ).toEqual([
+      { entry_id: 1, run_id: `run_${m3.id}` },
+      { entry_id: 2, run_id: `run_${m3.id}` },
+      { entry_id: 3, run_id: `run_${m3.id}` },
+    ]);
+  });
+
+  it('leaves a message to the run that read it when that run failed or is gone', () => {
+    const first = message('one');
+    const a = hold(first);
+    const m2 = message('two');
+    const b = port(run(m2));
+    a.ctx.catchUp(a.id);
+    store.runs.setStatus(a.runId, 'failed', { finished_at: now });
+    expect(b.acquire(KEY)).toMatchObject({ status: 'read', by: a.runId });
+    store.runs.deleteByIds([a.runId]);
+    expect(b.acquire(KEY)).toMatchObject({ status: 'read', by: a.runId });
+  });
+
   it('stops an event turn before the first unread person message', () => {
     const first = message('hi');
     const { ctx, id } = hold(first);
@@ -619,7 +668,12 @@ describe('conversation retention', () => {
     fresh.catchUp(a.id);
     fresh.release(a.id);
 
+    // The old entry was handed over once; the hand-over goes with it.
+    store.db
+      .prepare('INSERT INTO conversation_handovers (entry_id, run_id) VALUES (1, ?)')
+      .run('run_x');
     expect(store.conversations.deleteEntriesBefore('2026-02-01T00:00:00.000Z', 500)).toBe(1);
+    expect(store.db.prepare('SELECT COUNT(*) FROM conversation_handovers').pluck().get()).toBe(0);
     expect(fresh.entries(a.id).map((e) => e.text)).toEqual(['alpha new']);
     expect(fresh.search(a.id, 'alpha').map((e) => e.text)).toEqual(['alpha new']);
     expect(b.entries(bId).map((e) => e.text)).toEqual(['alpha held']);

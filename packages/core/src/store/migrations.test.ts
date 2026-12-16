@@ -108,6 +108,7 @@ const SEEDS: readonly string[] = [
     VALUES (1, 'user', 'message', 'Žluťoučký kůň a záloha?', '{"from":{"id":7}}', NULL, '1001', NULL, 'evt_4', 'run_gone', NULL, '2026-01-01T00:00:05.000Z'),
            (1, 'assistant', 'text', 'Záloha běží.', NULL, '[{"type":"text","text":"Záloha běží."}]', NULL, 'chat:run_2:reply', NULL, 'run_2', NULL, '2026-01-01T00:00:06.000Z'),
            (1, 'assistant', 'tool_call', NULL, '{"name":"list_runs"}', NULL, NULL, NULL, NULL, 'run_2', 'toolu_1', '2026-01-01T00:00:06.000Z');
+  INSERT INTO conversation_handovers (entry_id, run_id) VALUES (1, 'run_2');
   `,
 ];
 
@@ -127,6 +128,7 @@ const INDEXES: readonly string[] = [
   'conversation_entries.conversation_entries_event',
   'conversation_entries.conversation_entries_message',
   'conversation_entries.conversation_entries_ref',
+  'conversation_entries.conversation_entries_run',
   'conversation_entries.conversation_entries_tool',
   'conversation_entries.conversation_entries_ts',
   'events.events_correlation',

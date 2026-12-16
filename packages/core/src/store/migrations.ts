@@ -227,6 +227,7 @@ export const MIGRATIONS: readonly string[] = [
     ts              TEXT    NOT NULL
   );
   CREATE INDEX conversation_entries_conversation ON conversation_entries(conversation_id, id);
+  CREATE INDEX conversation_entries_run ON conversation_entries(conversation_id, run_id);
   CREATE INDEX conversation_entries_ts ON conversation_entries(ts);
   -- Recording is idempotent: on the chat message id, on the ref of what a runner appended
   -- (its chat.sent events, one per part, are that entry), on the event read, on a tool call.
@@ -242,6 +243,12 @@ export const MIGRATIONS: readonly string[] = [
   BEGIN
     SELECT RAISE(ABORT, 'conversation entries are append-only');
   END;
+  -- Who answers a person's message that a run read and was then cancelled before it could:
+  -- the run of a later message that took the hold. Replaced when that one is cancelled too.
+  CREATE TABLE conversation_handovers (
+    entry_id INTEGER PRIMARY KEY REFERENCES conversation_entries(id) ON DELETE CASCADE,
+    run_id   TEXT    NOT NULL
+  );
   -- History search: case and diacritics folded, so "zlutoucky kun" finds "žluťoučký kůň".
   CREATE VIRTUAL TABLE conversation_entries_fts USING fts5(
     text, content = 'conversation_entries', content_rowid = 'id',

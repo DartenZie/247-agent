@@ -101,8 +101,9 @@ export type AcquireResult =
       /** The run that held it before and is no longer queued, running or waiting (or gone). */
       taken_from?: string | undefined;
       /**
-       * The run read its own trigger in an earlier attempt: its turn started then, and what
-       * it did so far is in `entries(id, { run_id })`. Resume it; do not start it again.
+       * Before this call the run read or wrote an entry, or took over messages: an earlier
+       * attempt started its turn, and what it did is in `entries(id, { run_id })`. Resume it;
+       * do not repeat an effect it already recorded.
        */
       turn_started: boolean;
     }
@@ -117,7 +118,11 @@ export type AcquireResult =
       conversation: ConversationRecord;
     }
   | {
-      /** Another run read the caller's trigger into the conversation: the caller was absorbed. */
+      /**
+       * The caller was absorbed: `by` answers its trigger. That is the run that read it, or
+       * the run that took it over from a reader that was cancelled; it is active, succeeded,
+       * failed (its failure message covers the message) or no longer exists.
+       */
       status: 'read';
       by: string;
       conversation: ConversationRecord;
@@ -138,12 +143,18 @@ export interface CatchUpOptions {
 export interface ConversationsPort {
   /**
    * Finds or creates the conversation and takes its hold (docs/internal/store.md). Answers
-   * `read` when another run already read the run's trigger, `busy` when another active run
+   * `read` when another run answers the run's trigger, `busy` when another active run
    * holds the conversation, `held` otherwise. A hold left by a run that is no longer
    * queued, running or waiting (or no longer exists) is taken over. A new conversation
    * starts just before the earliest chat event of this chat that triggered an active run of
    * the caller's task, not at the start of the event history. When it holds, the caller's
    * own trigger is recorded if the cursor had already passed it, so it is never skipped.
+   * A caller whose trigger is a `chat.message` also takes over every person's message that
+   * a cancelled run had read: they are in its window, and it answers them.
+   *
+   * The trigger may therefore already be in the window when the turn starts, and `catchUp`
+   * then returns nothing new: a runner builds its turn from `entries`, never from what
+   * `catchUp` returned.
    */
   acquire(key: ConversationKey): AcquireResult;
   /**
@@ -274,6 +285,10 @@ export class ConversationStore {
   private readonly summaryStmt: Statement;
   private readonly inputStmt: Statement;
   private readonly runStmt: Statement;
+  private readonly answererStmt: Statement;
+  private readonly didStmt: Statement;
+  private readonly orphansStmt: Statement;
+  private readonly handOverStmt: Statement;
   private readonly eventStmt: Statement;
   private readonly rootStmt: Statement;
   private readonly maxSeqStmt: Statement;
@@ -313,6 +328,28 @@ export class ConversationStore {
     );
     this.inputStmt = db.prepare('UPDATE conversations SET input_tokens = ? WHERE id = ?');
     this.runStmt = db.prepare('SELECT task, status FROM runs WHERE id = ?');
+    this.answererStmt = db.prepare(
+      'SELECT run_id FROM conversation_handovers WHERE entry_id = ?',
+    );
+    this.didStmt = db.prepare(
+      `SELECT EXISTS (SELECT 1 FROM conversation_entries WHERE conversation_id = @id AND run_id = @run)
+           OR EXISTS (SELECT 1 FROM conversation_handovers h
+                      JOIN conversation_entries e ON e.id = h.entry_id
+                      WHERE e.conversation_id = @id AND h.run_id = @run) AS did`,
+    );
+    // A person's message whose answering run (the reader, or the run it was handed to) was
+    // cancelled: nobody answers it unless the next holder takes it over.
+    this.orphansStmt = db.prepare(
+      `SELECT e.id FROM conversation_entries e
+       LEFT JOIN conversation_handovers h ON h.entry_id = e.id
+       JOIN runs r ON r.id = COALESCE(h.run_id, e.run_id)
+       WHERE e.conversation_id = ? AND e.role = 'user' AND e.kind = 'message'
+         AND r.status = 'cancelled'`,
+    ).pluck();
+    this.handOverStmt = db.prepare(
+      `INSERT INTO conversation_handovers (entry_id, run_id) VALUES (?, ?)
+       ON CONFLICT (entry_id) DO UPDATE SET run_id = excluded.run_id`,
+    );
     this.eventStmt = db.prepare(
       'SELECT seq, id, type, source, ts, payload FROM events WHERE id = ?',
     );
@@ -422,11 +459,10 @@ export class ConversationStore {
     return this.tx(() => {
       const trigger = this.eventStmt.get(run.event_id) as EventRow | undefined;
       let conv = this.find(key) ?? this.create(key, run, trigger, connectors, now);
-      const read = trigger === undefined ? undefined : this.entryByEvent(conv.id, trigger.id);
-      const readByOther = read?.run_id != null && read.run_id !== run.id;
+      const by = trigger === undefined ? undefined : this.answeredBy(conv.id, trigger.id, run.id);
       if (conv.held_by !== run.id) {
-        if (readByOther) {
-          return { status: 'read', by: read.run_id ?? '', conversation: conv };
+        if (by !== undefined) {
+          return { status: 'read', by, conversation: conv };
         }
         const previous = conv.held_by;
         const holderTask = previous === null ? undefined : this.activeTask(previous);
@@ -438,18 +474,38 @@ export class ConversationStore {
         if (previous !== null) {
           return { ...this.held(conv, run, trigger, connectors, now), taken_from: previous };
         }
-      } else if (readByOther) {
-        // Held already, yet another run read the trigger: it is that run's, not this turn's.
+      } else if (by !== undefined) {
+        // Held already, yet another run answers the trigger: it is that run's, not this turn's.
         this.releaseStmt.run(conv.id, run.id);
-        return { status: 'read', by: read.run_id ?? '', conversation: conv };
+        return { status: 'read', by, conversation: conv };
       }
       return this.held(conv, run, trigger, connectors, now);
     });
   }
 
   /**
+   * The run other than `runId` that answers the trigger's entry: the run it was handed over
+   * to, or else the run that read it, unless that run was cancelled. Undefined when there is
+   * no entry, or nobody else answers it.
+   */
+  private answeredBy(conversationId: number, eventId: string, runId: string): string | undefined {
+    const entry = this.entryByEvent(conversationId, eventId);
+    if (entry === undefined) {
+      return undefined;
+    }
+    const handedTo = (this.answererStmt.get(entry.id) as { run_id: string } | undefined)?.run_id;
+    const answerer = handedTo ?? entry.run_id;
+    if (answerer === null || answerer === runId) {
+      return undefined;
+    }
+    const status = (this.runStmt.get(answerer) as { status: string } | undefined)?.status;
+    return status === 'cancelled' ? undefined : answerer;
+  }
+
+  /**
    * The `held` answer. Records the trigger when the cursor passed it unread (a run of an
-   * earlier message took the hold first), so a holder's own message is never skipped.
+   * earlier message took the hold first), so a holder's own message is never skipped, and,
+   * for a person's message, takes over the messages a cancelled run read and never answered.
    */
   private held(
     conv: ConversationRecord,
@@ -458,18 +514,26 @@ export class ConversationStore {
     connectors: readonly string[],
     now: string,
   ): Extract<AcquireResult, { status: 'held' }> {
-    if (trigger === undefined) {
-      return { status: 'held', conversation: conv, turn_started: false };
-    }
-    if (this.entryByEvent(conv.id, trigger.id) !== undefined) {
-      return { status: 'held', conversation: conv, turn_started: true };
-    }
-    if (trigger.seq <= conv.cursor && this.belongs(conv, trigger, connectors)) {
-      if (this.fromEvent(conv.id, trigger, run.id) !== undefined) {
+    const started = (this.didStmt.get({ id: conv.id, run: run.id }) as { did: number }).did === 1;
+    if (trigger !== undefined && this.belongs(conv, trigger, connectors)) {
+      if (
+        trigger.seq <= conv.cursor &&
+        this.entryByEvent(conv.id, trigger.id) === undefined &&
+        this.fromEvent(conv.id, trigger, run.id) !== undefined
+      ) {
         this.activityStmt.run(now, conv.id);
       }
+      if (trigger.type === 'chat.message') {
+        for (const id of this.orphansStmt.all(conv.id) as number[]) {
+          this.handOverStmt.run(id, run.id);
+        }
+      }
     }
-    return { status: 'held', conversation: this.getById(conv.id) ?? conv, turn_started: false };
+    return {
+      status: 'held',
+      conversation: this.getById(conv.id) ?? conv,
+      turn_started: started,
+    };
   }
 
   private create(

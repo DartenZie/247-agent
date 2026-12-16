@@ -671,19 +671,45 @@ describe('the conversations port', () => {
     }
     const userTurn = ctx.event.type === 'chat.message';
     const text = userTurn ? (ctx.event.payload as { text: string }).text : ctx.event.type;
-    // `park` and `fail` wait for x.go first (a run_task wait, a confirmation).
-    if ((text === 'park' || text === 'fail') && ctx.resume?.event?.type !== 'x.go') {
+    const resumedBy = ctx.resume?.event?.type;
+    // `park` and `fail` wait for x.go first (a run_task wait, a confirmation); `park2` then
+    // reads again and waits for x.end.
+    if (['park', 'park2', 'fail'].includes(text) && resumedBy !== 'x.go' && resumedBy !== 'x.end') {
       port.catchUp(r.conversation.id);
       return ctx.suspend({ type: 'x.go', on_timeout: 'fail' }, null);
+    }
+    if (text === 'park2' && resumedBy === 'x.go') {
+      port.catchUp(r.conversation.id);
+      return ctx.suspend({ type: 'x.end', on_timeout: 'fail' }, null);
     }
     if (text === 'fail') {
       throw new NonRetryableError('the model is down');
     }
+    // `crash`: the first attempt of a run that took over dies before it answers.
+    if (text === 'crash' && r.taken_from !== undefined && !r.turn_started) {
+      port.catchUp(r.conversation.id);
+      return new Promise((_resolve, reject) => {
+        ctx.signal.addEventListener('abort', () => {
+          reject(new Error('stopped'));
+        });
+      });
+    }
     const read = port
       .catchUp(r.conversation.id, { stopBeforeMessage: !userTurn })
       .map((e) => e.text);
+    // The turn is built from the window, not from what catchUp returned.
+    const window = port
+      .entries(r.conversation.id)
+      .filter((e) => e.kind === 'message')
+      .map((e) => e.text);
+    port.append(r.conversation.id, {
+      role: 'assistant',
+      kind: 'text',
+      text: `answer to ${window.join(', ')}`,
+      ref: `reply:${ctx.run.id}`,
+    });
     port.release(r.conversation.id);
-    return { read, taken_from: r.taken_from ?? null };
+    return { read, window, taken_from: r.taken_from ?? null, turn_started: r.turn_started };
   };
 
   beforeEach(() => {
@@ -703,7 +729,18 @@ describe('the conversations port', () => {
   const result = (id: string): unknown => env.store.runs.getById(id)?.result;
   const entries = (): unknown[] => {
     const conv = env.store.conversations.find(KEY);
-    return env.store.conversations.entries(conv?.id ?? 0).map((e) => [e.text, e.run_id]);
+    return env.store.conversations
+      .entries(conv?.id ?? 0)
+      .filter((e) => e.kind === 'message')
+      .map((e) => [e.text, e.run_id]);
+  };
+  /** The replies the assistant appended, by run. */
+  const replies = (): unknown[] => {
+    const conv = env.store.conversations.find(KEY);
+    return env.store.conversations
+      .entries(conv?.id ?? 0)
+      .filter((e) => e.role === 'assistant')
+      .map((e) => [e.run_id, e.text]);
   };
 
   /** Publishes an event, dispatches it and returns the id of the assistant's run, if any. */
@@ -736,7 +773,7 @@ describe('the conversations port', () => {
     send('x.go');
     await settle(ex);
     // a read b's message when it resumed: b was absorbed by a.
-    expect(result(a)).toEqual({ read: ['second'], taken_from: null });
+    expect(result(a)).toMatchObject({ read: ['second'], taken_from: null });
     expect(result(b)).toEqual({ absorbed_by: a });
     expect(entries()).toEqual([
       ['park', a],
@@ -754,7 +791,7 @@ describe('the conversations port', () => {
     await ex.cancel(a);
     await settle(ex);
     expect(status(a)).toBe('cancelled');
-    expect(result(b)).toEqual({ read: ['second'], taken_from: a });
+    expect(result(b)).toMatchObject({ read: ['second'], taken_from: a });
     expect(entries()).toEqual([
       ['park', a],
       ['second', b],
@@ -771,7 +808,7 @@ describe('the conversations port', () => {
     send('x.go');
     await settle(ex);
     expect(status(a)).toBe('failed');
-    expect(result(b)).toEqual({ read: ['second'], taken_from: a });
+    expect(result(b)).toMatchObject({ read: ['second'], taken_from: a });
   });
 
   it('takes over when the holder ends between busy and the park', async () => {
@@ -785,7 +822,7 @@ describe('the conversations port', () => {
     const b = say('second');
     await settle(ex);
     expect(status(a)).toBe('cancelled');
-    expect(result(b)).toEqual({ read: ['second'], taken_from: a });
+    expect(result(b)).toMatchObject({ read: ['second'], taken_from: a });
   });
 
   it('runs a turn whose trigger is not a chat event, and leaves a person message to its own run', async () => {
@@ -811,6 +848,84 @@ describe('the conversations port', () => {
       ['park', a],
       ['second', b],
     ]);
+  });
+
+  it('answers a message itself when the run that read it was cancelled', async () => {
+    const ex = make({ shell: protocol });
+    ex.start();
+    const a = say('park2');
+    await until(() => status(a) === 'waiting');
+    const b = say('second');
+    await until(() => status(b) === 'waiting');
+    send('x.go'); // a reads "second", then waits again
+    await until(() => entries().length === 2 && status(a) === 'waiting');
+    await ex.cancel(a);
+    await settle(ex);
+    expect(entries()).toEqual([
+      ['park2', a],
+      ['second', a],
+    ]);
+    // catchUp had nothing new for b: its message was already in the window.
+    expect(result(b)).toEqual({
+      read: [],
+      window: ['park2', 'second'],
+      taken_from: a,
+      turn_started: false,
+    });
+    expect(replies()).toEqual([[b, 'answer to park2, second']]);
+  });
+
+  it('makes one turn of two runs parked behind a holder that read both and was cancelled', async () => {
+    const ex = make({ shell: protocol });
+    ex.start();
+    const a = say('park2');
+    await until(() => status(a) === 'waiting');
+    const b = say('second');
+    await until(() => status(b) === 'waiting');
+    const c = say('third');
+    await until(() => status(c) === 'waiting');
+    send('x.go');
+    await until(() => entries().length === 3 && status(a) === 'waiting');
+    await ex.cancel(a);
+    await settle(ex);
+    // Whichever resumed first took over and answered both; the other was absorbed.
+    const answered = (result(b) as { absorbed_by?: string }).absorbed_by === undefined ? b : c;
+    const absorbed = answered === b ? c : b;
+    expect(result(answered)).toMatchObject({
+      window: ['park2', 'second', 'third'],
+      taken_from: a,
+      turn_started: false,
+    });
+    expect(result(absorbed)).toEqual({ absorbed_by: answered });
+    expect(replies()).toEqual([[answered, 'answer to park2, second, third']]);
+  });
+
+  it('resumes the turn of a run that took over after a crash, and absorbs a later message', async () => {
+    const ex = make({ shell: protocol });
+    ex.start();
+    const a = say('park2');
+    await until(() => status(a) === 'waiting');
+    const b = say('crash');
+    await until(() => status(b) === 'waiting');
+    send('x.go'); // a reads "crash"
+    await until(() => entries().length === 2 && status(a) === 'waiting');
+    await ex.cancel(a);
+    bus.dispatcher.drain();
+    await until(() => status(b) === 'running'); // b took over and is in its turn
+    const c = say('third'); // queued behind b
+    await ex.stop(); // the process dies in the middle of b's turn
+    expect(status(b)).toBe('running');
+    const again = make({ shell: protocol });
+    again.start();
+    await settle(again);
+    expect(result(b)).toEqual({
+      read: ['third'],
+      window: ['park2', 'crash', 'third'],
+      taken_from: null,
+      turn_started: true,
+    });
+    expect(result(c)).toEqual({ absorbed_by: b });
+    expect(replies()).toEqual([[b, 'answer to park2, crash, third']]);
   });
 });
 
