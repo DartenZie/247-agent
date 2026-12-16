@@ -195,7 +195,7 @@ millisecond; `seq` orders events, `id` orders ledger and transcript rows.
 ## Retention
 
 Policy from `retention:` in `agent.yaml` (`config/retention.ts`): `events` 90d, `runs`
-90d, `ledger` = `runs`, `workspaces` 7d, `interval` 1h; `never` keeps a kind forever;
+90d, `ledger` = `runs`, `workspaces` 7d, `conversations` never, `interval` 1h; `never` keeps a kind forever;
 `runs` and `ledger` are at least 1d because the daily cap sums today's ledger rows, and
 `ledger` cannot outlive `runs` because a run's rows go with the run.
 
@@ -209,11 +209,16 @@ the write lock for long. The order and the conditions:
    `run_attempts`, their `waits` row, then the runs. Active runs are never selected.
 2. **Ledger** rows older than `ledger` whose run is not `queued`, `running` or
    `waiting`.
-3. **Events** already dispatched (`seq <=` the cursor), older than `events`, referenced
+3. **Conversation entries** older than `conversations` (default `never`, `ts < cutoff`),
+   with their search index rows (the delete trigger), except those of a conversation
+   whose `held_by` run is `queued`, `running` or `waiting`. The conversation row, its
+   summary and its cursor stay. The same text also lives in `events` (`chat.message`,
+   `chat.sent`) and in the model inputs kept with runs, which `events` and `runs` govern.
+4. **Events** already dispatched (`seq <=` the cursor), older than `events`, referenced
    by no `runs.event_id` and no `waits.event_id`. A kept run therefore keeps its
    trigger event whatever `events` says, and `dedup_key` uniqueness spans only the
    events still kept.
-4. **Workspaces**: every `<work_dir>/run_*` directory whose run is unknown and whose
+5. **Workspaces**: every `<work_dir>/run_*` directory whose run is unknown and whose
    mtime is past the cutoff, or whose run is terminal and finished past the cutoff
    (`actions/agent-workspace.ts`): a git worktree is removed with `worktree remove
    --force`, the directory deleted, `worktree prune` run and the `agent/<run_id>`

@@ -93,7 +93,7 @@ All names start with `oa_`. Histograms use the buckets 0.01, 0.05, 0.1, 0.5, 1, 
 | `oa_connector_op_duration_seconds` | histogram | `connector`, `op` | seconds per operation call |
 | `oa_connector_health_checks_total` | counter | `connector`, `result` (`ok`, `failed`) | health pings |
 | `oa_sandbox_net_requests_total` | counter | `connector`, `result` (`allowed`, `denied`, `failed`, `dropped`) | what sandboxed agent programs asked their network allowlist proxy for |
-| `oa_retention_deleted_total` | counter | `kind` (`events`, `runs`, `ledger`, `transcripts`, `workspaces`) | rows and directories removed by retention |
+| `oa_retention_deleted_total` | counter | `kind` (`events`, `runs`, `ledger`, `transcripts`, `conversations`, `workspaces`) | rows and directories removed by retention |
 | `oa_retention_runs_total` | counter | `result` (`ok`, `failed`) | retention passes |
 | `oa_retention_workspaces_kept` | gauge | | workspaces past `retention.workspaces` that the last retention pass kept because they hold commits not pushed yet |
 | `oa_retention_last_success_timestamp_seconds` | gauge | | Unix time of the last completed retention pass |

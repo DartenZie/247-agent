@@ -85,6 +85,7 @@ const job = (
       events: '90d',
       runs: '30d',
       workspaces: '7d',
+      conversations: 'never',
       interval: '1h',
     }),
     workDir,
