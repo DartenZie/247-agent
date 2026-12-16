@@ -192,7 +192,9 @@ starts a chain of its own and is never dropped with the loop it reports.
 ### When chat cannot start a task
 
 An event whose causal chain began in a `chat` task carries `origin: chat:<task>`, and
-so does every event descended from it. A task with `chat: false` starts no run from
+so does every event descended from it. A run that such an event resumed from a `wait`
+publishes its `emit` and lifecycle events with that origin too, even when its trigger
+had none. A task with `chat: false` starts no run from
 such an event, however many hops later it arrives, and such an event does not end a
 `wait` of one of its runs. Each time this happens the daemon publishes one
 `chat.refused` per event and task, as a child of the refused event:
@@ -205,11 +207,13 @@ such an event, however many hops later it arrives, and such an event does not en
 ```
 
 `run_id` names the waiting run for a wait the event did not end, and is `null` for a
-run that was not started. `oa events show <id>` lists the task as `skipped  chat veto`.
-The same event published with `oa emit` or the API has no origin and starts the task.
+run that was not started; when one event is refused by a task more than once, it names
+the first, and the log has a line for each. `oa events show <id>` lists the task as
+`skipped  chat veto`. The same event published with `oa emit` or the API has no origin
+and starts the task, unless you pass a chat-origin event as its parent (`--parent`,
+`parent_id`): the new event continues that chain and carries its origin.
 
-The origin follows `parent_id` only. A chain that leaves the daemon and comes back, such
-as a sent mail that is answered or a state key another task reads, has no origin. See
+What carries no origin, and the limits of the veto, are in
 [Security](../concepts/security.md#what-chat-can-start).
 
 A truthy filter result is anything but `null`, `false`, an empty string, an empty list

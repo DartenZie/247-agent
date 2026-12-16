@@ -234,8 +234,9 @@ transaction: the run's status, the `state_updates`, `task.<name>.succeeded` (pay
   `each` inherits the trigger's `correlation_id`; each item of an `each` rule gets a new
   one (`renderEmits`). The item, not the poll that fetched it, is the happening, and a
   gate keyed on the correlation id must not resume on another item's answer. Emitted
-  and lifecycle events inherit the trigger's `origin`, except a `chat` run's
-  (`runOrigins`, [`architecture.md`](architecture.md#chat-origin-and-the-veto)).
+  and lifecycle events inherit the trigger's `origin`, or carry the origin of an event
+  that ended one of the run's waits when the trigger has none; a `chat` run's emits
+  carry its own (`runOrigins`, [`architecture.md`](architecture.md#chat-origin-and-the-veto)).
 - `task.<name>.failed` is published once, after the last attempt, with payload
   `{run_id, task, error, attempt}`.
 - `bus/matcher.ts` never matches a task to an event whose `source` is its own

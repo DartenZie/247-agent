@@ -71,12 +71,14 @@ queries.
 0`, `created_at`, `started_at`, `finished_at`, `result TEXT` (JSON), `error TEXT`,
 `progress TEXT` (the runner's private JSON, cleared when the run finishes), `config
 TEXT` (the task definition the run's first attempt started with, as JSON; cleared when
-the run finishes),
+the run finishes), `wait_origin TEXT` (the origin of the first event with one that ended
+a wait of the run, written by the dispatcher's `endWait`, migration 14;
+[`architecture.md`](architecture.md#chat-origin-and-the-veto)),
 `UNIQUE (task, event_id)`. Indexes `runs_task_status(task, status)`,
 `runs_status_created(status, created_at)`, `runs_event(event_id)`. Inserted by the
 dispatcher as `queued`; status, attempt, timings, result, error, progress and config written by
-the executor. `RunRecord` leaves `progress` and `config` out; the executor reads them
-with `runs.progress(id)` and `runs.config(id)`, hands the progress to the next attempt
+the executor. `RunRecord` leaves `progress`, `config` and `wait_origin` out; the executor
+reads them with `runs.progress(id)`, `runs.config(id)` and `runs.waitOrigin(id)`, hands the progress to the next attempt
 and runs every attempt under the config.
 
 **`cursors`**: `name TEXT PRIMARY KEY`, `seq INTEGER`; seeded with `('dispatch', 0)`.

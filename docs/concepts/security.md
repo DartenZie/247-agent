@@ -99,11 +99,24 @@ tasks:
     action: { kind: shell, cmd: ["./deploy.sh"] }
 ```
 
-The origin travels only from an event to the events it causes inside the daemon. A
-chain that leaves the daemon and comes back loses it: a mail a task sends that someone
-answers, a state key one task writes and another reads, or `oa emit` called from a
-`shell` step. Give the tasks at the end of such paths `chat: false` too. When the veto
-stops a task, the daemon publishes `chat.refused` ([Events](../reference/events.md#when-chat-cannot-start-a-task)).
+The origin travels from an event to the events it causes inside the daemon, and when
+chat answers a run's `wait`, everything that run publishes afterwards carries it too.
+These carry no origin, so a task with `chat: false` can still start from them:
+
+- a chain that leaves the daemon and comes back: a mail a task sends that someone
+  answers, a webhook or a poll that sees what chat changed;
+- a state key one task writes and another reads;
+- `oa emit` or `oa run` called from a `shell` step;
+- `loop.detected` and `budget.exceeded`, also when a chat conversation set them off;
+- the `task.<name>.succeeded`, `.failed` and `.cancelled` events of a chat turn that
+  your own message opened.
+
+The veto stops events, not the steps of a run that is already going. When chat answers
+the question of a task without `chat: false`, that run carries on with its next steps,
+such as the `git push` after an approval. Give such a task `chat: false` itself if chat
+must not approve it, and give the tasks at the end of the paths above `chat: false`
+too. When the veto stops a task, the daemon publishes `chat.refused`
+([Events](../reference/events.md#when-chat-cannot-start-a-task)).
 
 ## A connector with more privileges
 

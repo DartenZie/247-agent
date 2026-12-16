@@ -179,31 +179,47 @@ started; the veto treats any non-null origin as chat.
   `root_id`. `POST /v1/events` and the connector SDK have no such field (the strict
   `EmitBody` answers 400), and `POST /v1/runs` publishes a root. A caller that names a
   chat-origin event as `parent_id` continues that chain and inherits its origin.
-- A `chat` run's events (`runOrigins`, used by `Executor.finish` and
-  `finishCancelled`): what its `emit` rules publish carries `chat:<task>`; its lifecycle
-  events carry none, also when the run's trigger had one, because they report the turn
-  rather than act on chat's behalf. Every other run's events inherit the trigger's.
+- A run that a chat-origin event resumed. `endWait` records the origin of the first
+  event with one that ended a wait of the run in `runs.wait_origin`, in the same
+  transaction; the column outlives later waits, retries, restarts and cancellation and
+  goes with the run. When the run's trigger has no origin, everything it publishes
+  afterwards carries that one (`runOrigins(task, waitOrigin)`, used by `Executor.finish`
+  and `finishCancelled`): chat that answered the run's question caused what it does
+  next. A trigger's own origin wins.
+- A `chat` run's events: what its `emit` rules publish carries `chat:<task>`. Its
+  lifecycle events inherit the trigger's origin and never take the task's own or a
+  resuming event's, since a turn routinely waits on `task.*` events of chains it
+  started: a turn a person's message opened reports with no origin, an event turn with
+  its event's.
 - `runTaskManually(…, chain)` is the core's way to start a task on chat's behalf: the
-  `manual.run` is a child of `chain.parent_id` with `chain.origin`, and a repeated
-  `chain.dedup_key` returns the first call's run. `POST /v1/runs` never passes a chain.
+  `manual.run` is a child of `chain.parent_id` with `chain.origin`. A known
+  `chain.dedup_key` returns the first call's run before any other check, so a retry after
+  a pause or a reload gets it. When the dispatcher starts no run, the reason it explains
+  becomes the error: `TaskVetoedError` (`chat.refused` was published), `TaskPausedError`,
+  or `ChainLimitError` for a parent's chain past `limits.max_event_depth` or
+  `limits.max_runs_per_chain`. `POST /v1/runs` never passes a chain.
 - The veto. A task with `chat: false` starts no run from an event with an origin, a
   `manual.run` naming it included, and such an event does not end a wait of one of its
-  runs, neither in the batch nor in `matchWaitAgainstBacklog`. For a wait the run's
-  pinned definition (`runs.config`) and the current one are both read and either
-  vetoes: a reload that adds the veto holds for runs in flight, one that removes it
-  does not free a run pinned with it. A run already queued when a reload adds the veto
-  still runs: the veto decides what an event starts or resumes when it is dispatched.
-  A run that a chat chain started before the veto was added is not resumed by its own
-  chain's events either, its `llm.batch.ended` included: it ends at its wait's timeout
-  or with `oa runs cancel`.
+  runs, neither in the batch nor in `matchWaitAgainstBacklog`. Whether a run belongs to
+  a vetoed task is `runVetoesChat(store, config, run)`: its task sets the veto in the
+  current configuration or in the definition the run is pinned to (`runs.config`). A
+  reload that adds the veto holds for runs in flight, one that removes it does not free
+  a run pinned with it. A run already queued when a reload adds the veto still runs: the
+  veto decides what an event starts or resumes when it is dispatched. A run that a chat
+  chain started before the veto was added is not resumed by its own chain's events
+  either, its `llm.batch.ended` included: it ends at its wait's timeout or with `oa runs
+  cancel`.
 - `refuse(event, task, run)` publishes one `chat.refused` per event and task
   (`dedup_key: chat.refused:<event>:<task>`) as a child of the refused event, so it
-  carries the chain's origin and correlation, inside the batch or suspend transaction;
-  then it logs `task.skipped_chat_veto` or `wait.skipped_chat_veto` and counts
-  `oa_events_vetoed_total{task,kind}`. A replay or a second backlog check finds the key
-  taken and does neither again. A `chat.refused` is never answered with another, so a
-  vetoed task that listens for it is skipped without a new event and cannot loop; the
-  refusals of a chain are bounded by its events times its vetoed tasks.
+  carries the chain's origin and correlation, inside the batch or suspend transaction.
+  When one event refuses a task more than once (its trigger and waits of several runs),
+  the payload's `run_id` names the first. Every skip is logged (`task.skipped_chat_veto`,
+  `wait.skipped_chat_veto`) and counted (`oa_events_vetoed_total{task,kind}`) once: a
+  batch's skips after it commits, so a rolled-back batch's replay reports them once, and
+  a bounded set of reported `event:task:run` keys skips a committed replay and a second
+  backlog check. A `chat.refused` is never answered with another, so a vetoed task that
+  listens for it is skipped without a new event and cannot loop; the refusals of a chain
+  are bounded by its events times its vetoed tasks.
 - The limit: origin follows `parent_id` only ([`security.md`](security.md)).
 
 ## Waits
