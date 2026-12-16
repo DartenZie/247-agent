@@ -4,7 +4,7 @@ import { join } from 'node:path';
 
 import { runSequence } from '../actions/sequence.js';
 import { runShell } from '../actions/shell.js';
-import type { ActionRunner, ActionRunners } from '../actions/types.js';
+import type { ActionRunner } from '../actions/types.js';
 import { runWait } from '../actions/wait.js';
 import { createBus, type EventBus } from '../bus/bus.js';
 import { CHAT_REFUSED, compileConfig } from '../bus/matcher.js';
@@ -17,15 +17,15 @@ import { Executor } from './executor.js';
 /**
  * The seam #311's `chat` action uses: what a `chat` run's `emit` rules publish carries its
  * origin; its lifecycle events inherit the trigger's. Any other run that a chat-origin
- * event resumed publishes with that origin from then on. The kind has no schema yet, so
- * the `chat` task is a parsed task with its action swapped.
+ * event resumed publishes with that origin from then on. The `chat` runner here is a stub
+ * that returns what each test gives it.
  */
 const parsed = TasksFile.parse({
   tasks: [
     {
       name: 'assistant',
       trigger: { kind: 'event', type: 'chat.message' },
-      action: { kind: 'shell', cmd: ['true'] },
+      action: { kind: 'chat', connector: 'chat' },
       emit: [
         { type: 'x.asked', when: "result != 'fail'", payload: { n: 1 } },
         { type: 'x.item', each: '${`[1, 2]`}', payload: '${item}' },
@@ -64,10 +64,7 @@ const parsed = TasksFile.parse({
     },
   ],
 });
-const assistant = {
-  ...parsed.tasks[0],
-  action: { kind: 'chat' },
-} as unknown as TaskConfig;
+const [assistant] = parsed.tasks as [TaskConfig, ...TaskConfig[]];
 const tasks = compileConfig({ tasks: [assistant, ...parsed.tasks.slice(1)] });
 const ORIGIN = chatOrigin('assistant');
 
@@ -98,7 +95,7 @@ function make(chat: ActionRunner): Executor {
       wait: runWait,
       sequence: runSequence,
       chat,
-    } as unknown as ActionRunners,
+    },
     env: { MARKER: join(env.dir, 'marker') },
   });
   executor.start();

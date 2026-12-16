@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { issuesFromZod } from './load.js';
-import { EmitRule, Retry, Task } from './schema.js';
+import { EmitRule, Retry, Task, TasksFile } from './schema.js';
 
 const base = {
   name: 'a',
@@ -155,5 +155,74 @@ describe('Task schema: emit, retry, state_updates and templates', () => {
     expect(issues({ ...base, action: { kind: 'wait', for: { type: 'chat reply' } } })).toEqual([
       expect.stringMatching(/^action\.for\.type/),
     ]);
+  });
+});
+
+describe('chat tasks', () => {
+  const parse = (over: Record<string, unknown> = {}, action: Record<string, unknown> = {}) =>
+    TasksFile.safeParse({
+      tasks: [
+        {
+          name: 'assistant',
+          trigger: { kind: 'event', type: 'chat.message' },
+          action: { kind: 'chat', connector: 'tg', ...action },
+          ...over,
+        },
+      ],
+    });
+  const messages = (r: ReturnType<typeof parse>): string[] =>
+    r.success ? [] : r.error.issues.map((i) => i.message);
+
+  it('accepts a chat task and leaves its fields to defaults.chat', () => {
+    const r = parse();
+    expect(r.success).toBe(true);
+    expect(r.data?.tasks[0]?.action).toEqual({ kind: 'chat', connector: 'tg' });
+  });
+
+  it('refuses concurrency above 1, a single retry attempt and a trigger other than an event', () => {
+    expect(messages(parse({ concurrency: 2 }))).toEqual([
+      'a chat task runs one turn at a time: concurrency must be 1',
+    ]);
+    expect(messages(parse({ retry: { attempts: 1 } }))).toEqual([
+      expect.stringMatching(/retry.attempts of at least 2/),
+    ]);
+    expect(messages(parse({ trigger: { kind: 'manual' } }))).toEqual([
+      expect.stringMatching(/use trigger kind event/),
+    ]);
+  });
+
+  it('refuses a trigger that matches chat.sent or misses chat.message', () => {
+    expect(messages(parse({ trigger: { kind: 'event', type: 'chat.*' } }))).toEqual([
+      expect.stringMatching(/"chat\.\*" matches chat\.sent/),
+    ]);
+    expect(
+      messages(parse({ trigger: { kind: 'event', type_any: ['chat.message', 'chat.sent'] } })),
+    ).toEqual([expect.stringMatching(/"chat\.sent" matches chat\.sent/)]);
+    expect(messages(parse({ trigger: { kind: 'event', type: 'chat.reply' } }))).toEqual([
+      expect.stringMatching(/must match chat\.message/),
+    ]);
+  });
+
+  it('refuses templates, system with system_file, and unknown fields', () => {
+    expect(messages(parse({}, { system: 'Hi ${event.payload.text}' }))).toEqual([
+      expect.stringMatching(/static: nothing in it is rendered/),
+    ]);
+    expect(messages(parse({}, { system: 'a', system_file: 'b.md' }))).toEqual([
+      'use either "system" or "system_file", not both',
+    ]);
+    expect(messages(parse({}, { prompt: 'x' }))).toEqual([expect.stringMatching(/prompt/)]);
+  });
+
+  it('is not a sequence step', () => {
+    const r = TasksFile.safeParse({
+      tasks: [
+        {
+          name: 's',
+          trigger: { kind: 'manual' },
+          action: { kind: 'sequence', steps: [{ id: 'c', kind: 'chat', connector: 'tg' }] },
+        },
+      ],
+    });
+    expect(r.success).toBe(false);
   });
 });
