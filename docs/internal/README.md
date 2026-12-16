@@ -12,6 +12,7 @@ agents load on every turn; this file is the human one.
 | [`actions.md`](actions.md) | you touch `shell`, `connector`, `wait`, `sequence`, `emit`, `state_updates` or templating |
 | [`model-actions.md`](model-actions.md) | you touch the `ctx.llm` port, an adapter, pricing, budgets, batches or `decide` |
 | [`agent-action.md`](agent-action.md) | you touch the agent runner, the ACP client, the permission policy, the tool bridge, workspaces or transcripts |
+| [`chat-action.md`](chat-action.md) | you touch the chat runner, its window, its tools, fixed messages or `defaults.chat` |
 | [`connectors.md`](connectors.md) | you touch the supervisor, the connector protocol, the SDK, the poller, `managed_by: systemd`, or a bundled connector |
 | [`config.md`](config.md) | you touch the config schemas, loading, `oa validate` cross-checks or reload |
 | [`store.md`](store.md) | you touch a table, a migration or retention |
@@ -37,7 +38,7 @@ packages/core/src/         the daemon
   bus/                     publish, matcher, dispatch loop, manual runs
   scheduler/               schedule timers → cron.tick events
   executor/                worker pool: concurrency, timeouts, retries, secrets, emit and state routing, wait suspend and resume, recovery
-  actions/                 one runner per kind; agent-*.ts (policy, workspace, result, session config, transcript); sandbox.ts, sandbox-net.ts
+  actions/                 one runner per kind; agent-*.ts (policy, workspace, result, session config, transcript); chat-*.ts (config, window, tools); sandbox.ts, sandbox-net.ts
   llm/                     the ctx.llm port (service.ts), pricing, batches, one adapter per provider type
   connectors/              supervisor, launchers per transport, acp client, mcp-bridge, net-proxy, poller, host + socket-transport (managed_by: systemd), child-env
   secrets/                 env, file, systemd-credentials backends

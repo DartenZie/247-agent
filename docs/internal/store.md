@@ -188,7 +188,9 @@ so a check and the write that depends on it cannot be split by another turn.
   - `held` otherwise. `taken_from` names a previous holder that is no longer active or no
     longer exists. `turn_started` says the caller read or wrote an entry, or took messages
     over, before this call: an earlier attempt started its turn, and it resumes from
-    `entries(id, { run_id })` without repeating an effect it recorded.
+    `entries(id, { run_id })` without repeating an effect it recorded. `entries(id, {
+    after, last })` gives the newest `last` entries past `after`, oldest first: how the
+    `chat` runner finds the end of a long conversation for its window.
 
   A new conversation starts just before the earliest of its chat events that started an
   active run of the caller's task, or before the trigger, not at the start of the event

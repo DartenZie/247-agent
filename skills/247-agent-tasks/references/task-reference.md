@@ -155,6 +155,26 @@ session on an ACP agent connector in a fresh workspace and ends in a `RESULT.jso
 the threshold lives. Full shapes and design rules in the `247-agent-model-actions`
 skill.
 
+### `chat`
+
+```yaml
+- name: assistant
+  trigger: { kind: event, type: chat.message }   # never a pattern that matches chat.sent
+  concurrency: 1                                 # required
+  retry: { attempts: 3, base: 5s }               # at least 2, so a turn cut by a restart finishes
+  action:
+    kind: chat
+    connector: chat                              # needs send; typing and emit_sent: true recommended
+    system_file: prompts/assistant.md            # static; no ${…} anywhere in the action
+```
+
+One turn per `chat.message`: the run holds the conversation (connector + `chat_id`),
+waits `debounce`, reads the chat, and answers through a budgeted tool loop. Messages a
+turn already read end their own runs with `reply: null` and `absorbed_by`. Model,
+effort, budgets (`budget.max_usd` per turn, `budget.daily_usd` per task), the window size
+and the fixed `messages` (budget, failure, refusal) default from `defaults.chat`. Its
+`emit` events carry origin `chat:<task>`. Not a sequence step. See `docs/tasks/chat.md`.
+
 ## Routing: `emit`
 
 ```yaml

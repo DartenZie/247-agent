@@ -11,6 +11,9 @@ that the bot is working. With `emit_sent: true`, every message the bot posts als
 becomes a `chat.sent` event. Ops and events are the same on both backends, so a task
 file does not change when the backend does.
 
+To have a model answer what people write in the chat, add a [`chat`](../tasks/chat.md)
+task on top of this connector.
+
 ## Set up Telegram
 
 1. **Create the bot.** Talk to [@BotFather](https://t.me/BotFather), send `/newbot` and

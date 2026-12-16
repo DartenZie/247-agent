@@ -12,7 +12,8 @@ turns; see [`agent-action.md`](agent-action.md). The user-facing pages are
 
 `llm/types.ts`, `LlmPort`, implemented by `llm/service.ts` (`LlmService`): `call`,
 `decide`, `converse`, `submitBatch`, `batchResult`, `pollBatches`, `checkBudget`,
-`record`, `readSystemFile`, `providers`, plus the `defaults` it was configured with. Runners see
+`record`, `readSystemFile`, `providers`, plus the `defaults`, `decideDefaults` and
+`chatDefaults` it was configured with. Runners see
 nothing else: no SDK, no store, no provider key. The invariants:
 
 - Every call is priced, checked against the run's cap and the daily cap, and written

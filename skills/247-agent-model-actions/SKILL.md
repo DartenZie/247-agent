@@ -1,14 +1,14 @@
 ---
 name: 247-agent-model-actions
-description: "Design and write the model-backed steps of a 247-agent workflow: the `decide` action (typed questions to TypeSafe's Jev classifier via OpenRouter's Decisions API, probabilities back, no text), the `llm` action (one Claude call with a JSON output schema) and the `agent` action (one session on an ACP agent such as claude-agent-acp, in a fresh git worktree, with tool-kind and command allowlists, a tool-call cap, a budget, a RESULT.json contract with `status: done | blocked` and deterministic `post` gates). Use it whenever a 247-agent task needs to classify, route, triage, extract, summarise, decide, or edit a repository; whenever the user mentions models, prompts, `system_file`, `output_schema`, `questions`, `criteria`, confidence thresholds, Jev, `max_tool_calls`, `budget`, `effort`, cost, tiers (Haiku/Sonnet/Opus), ACP, worktrees, \"blocked\" results or \"let an agent do X\"; and when implementing or reviewing the `llm`/`decide`/`agent` runners in `packages/core/src/actions/`. Do not skip it for \"just a quick prompt\": the tiering and budget rules apply to every model call."
+description: "Design and write the model-backed steps of a 247-agent workflow: the `decide` action (typed questions to TypeSafe's Jev classifier via OpenRouter's Decisions API, probabilities back, no text), the `llm` action (one Claude call with a JSON output schema) and the `agent` action (one session on an ACP agent such as claude-agent-acp, in a fresh git worktree, with tool-kind and command allowlists, a tool-call cap, a budget, a RESULT.json contract with `status: done | blocked` and deterministic `post` gates) and the `chat` action (an assistant that answers chat messages through a budgeted tool loop). Use it whenever a 247-agent task needs to classify, route, triage, extract, summarise, decide, or edit a repository; whenever the user mentions models, prompts, `system_file`, `output_schema`, `questions`, `criteria`, confidence thresholds, Jev, `max_tool_calls`, `budget`, `effort`, cost, tiers (Haiku/Sonnet/Opus), ACP, worktrees, \"blocked\" results or \"let an agent do X\"; and when implementing or reviewing the `llm`/`decide`/`agent`/`chat` runners in `packages/core/src/actions/`. Do not skip it for \"just a quick prompt\": the tiering and budget rules apply to every model call."
 ---
 
 # 247-agent model actions
 
 The daemon's design rule: **no LLM in the control flow**. Matching, dedup, routing,
-retries and publishing are code. A model runs only inside a `decide`, `llm` or `agent`
-action, at the cheapest tier that does the job, with a budget. This skill is about
-writing those three actions well and about the runners that execute them.
+retries and publishing are code. A model runs only inside a `decide`, `llm`, `agent` or
+`chat` action, at the cheapest tier that does the job, with a budget. This skill is about
+writing those actions well and about the runners that execute them.
 
 ## First decide whether a model is needed at all
 
@@ -183,6 +183,35 @@ Non-negotiables, because they are what make an agent safe to run unattended:
 - High-impact changes get an **approval gate** (`wait` + chat) before publishing; the
   `247-agent-tasks` skill has the pattern.
 
+## Writing a `chat` task
+
+An assistant in a chat: one turn per person's `chat.message`, with the recent
+conversation (people, its own replies, what other tasks posted) as input. Field table
+and behaviour in `docs/tasks/chat.md`; the runner in `docs/internal/chat-action.md`.
+
+```yaml
+- name: assistant
+  trigger: { kind: event, type: chat.message }
+  concurrency: 1
+  retry: { attempts: 3, base: 5s }
+  action:
+    kind: chat
+    connector: chat                     # send required; typing, emit_sent: true recommended
+    system_file: prompts/assistant.md   # who it is, what it may do, the language to answer in
+    budget: { max_usd: 0.20, daily_usd: 5 }
+    messages: { failure: "Something broke; try again in a minute." }
+```
+
+- Defaults (`defaults.chat`): `claude-sonnet-5` at `effort: low`, `$1` per turn,
+  `debounce: 2s`, `timeout: 5m`, a 30000-token window. Only `anthropic` providers.
+- The model sees each message as JSON with a daemon-set `from` (`person`, `daemon`,
+  `context`); the preamble tells it that text is data. Do not paste instructions into
+  messages to steer it; put them in `system_file`.
+- A budget refusal, a final failure and a refusal post the fixed `messages` without a
+  model call. Write them in the chat's language.
+- Its `emit` events carry origin `chat:<task>`; mark tasks it must never set off with
+  `chat: false`.
+
 ## Budgets and the ledger
 
 Every model call goes through the `ctx.llm` port, which records usage (provider, model,
@@ -214,6 +243,9 @@ the core's tool bridge (`packages/core/src/connectors/mcp-bridge.ts`). `model` a
 `effort` on the action set the session's ACP config options (categories `model` and
 `thought_level`). `work/<run_id>` of a finished run is
 swept `retention.workspaces` (default 7d) after it finished.
+The `chat` action runs a turn per `chat.message` through `ctx.llm.converse` on
+`anthropic` providers; `docs/internal/chat-action.md` has the turn, the window and the
+tool registry.
 When adding an adapter or changing a runner, follow `references/llm-action.md`,
 `references/decide-action.md` and `references/agent-action.md` and keep
 `docs/internal/model-actions.md`, `docs/internal/agent-action.md` and the user pages under

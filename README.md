@@ -30,6 +30,7 @@ connector ──event──▶ trigger ──▶ task ──result──▶ more
   | `decide` | typed questions to a classification-only model, probabilities back | one call, very cheap |
   | `llm` | one model call with a JSON schema: classify, extract, summarise | one call |
   | `agent` | an agent session in a sandboxed git worktree with tool and command allowlists | a budgeted loop |
+  | `chat` | an assistant that answers in a chat, with the conversation in view | a budgeted loop per message |
 
 Events, runs, state and every model call's cost live in SQLite. The daemon runs under
 systemd; the `oa` CLI validates configuration, starts tasks by hand, injects events and

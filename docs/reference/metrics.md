@@ -84,7 +84,7 @@ All names start with `oa_`. Histograms use the buckets 0.01, 0.05, 0.1, 0.5, 1, 
 | `oa_model_cost_below_table_usd_total` | counter | `provider`, `model`, `task` | USD by which the table price exceeded the reported cost on those calls |
 | `oa_model_spend_today_usd` | gauge, at scrape | | dollars ledgered since 00:00 UTC |
 | `oa_model_daily_budget_usd` | gauge, at scrape | | `budgets.daily_usd`; absent when unset |
-| `oa_budget_exceeded_total` | counter | `scope` (`daily`, `task`) | calls refused or runs failed over a budget |
+| `oa_budget_exceeded_total` | counter | `scope` (`daily`, `task`, `task_daily`) | calls refused or runs failed over a budget: the global daily cap, a run's budget, or a `chat` task's `budget.daily_usd` |
 | `oa_llm_batches_total` | counter | `provider`, `status` (`submitted`, `succeeded`, `errored`, `expired`, `canceled`, `abandoned`, `poll_failed`) | Message Batches requests by what happened |
 | `oa_llm_batches_pending` | gauge, at scrape | | batches submitted and not settled |
 | `oa_connector_up` | gauge, at scrape | `connector`, `transport` | 1 when the connector is up; a built-in poller is always 1 |
