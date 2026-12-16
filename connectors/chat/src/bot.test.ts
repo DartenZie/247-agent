@@ -632,6 +632,24 @@ describe('ref', () => {
     ]);
   });
 
+  it('re-emits nothing for a ref whose text now splits differently', async () => {
+    const { core, bot } = setup({ emit_sent: true });
+    await core.putState(STATE_REFS, {
+      old: {
+        op: 'send',
+        chat_id: '42',
+        message_ids: [7, 8],
+        parts: 2,
+        options: null,
+        at: '2026-01-01T00:00:00.000Z',
+      },
+    });
+    expect(await bot.send({ text: 'short now', ref: 'old' })).toMatchObject({
+      message_ids: [7, 8],
+    });
+    expect(core.events).toEqual([]);
+  });
+
   it('keeps the newest refs only', async () => {
     const { tg, core, bot } = setup();
     for (let i = 0; i <= REF_LIMIT; i++) {

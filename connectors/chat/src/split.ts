@@ -30,8 +30,7 @@ export function splitText(text: string, limit: number, measure: Measure = utf16L
   let rest = text;
   while (measure(rest) > limit) {
     const fit = fitLength(rest, limit, measure);
-    const head = rest.slice(0, fit);
-    const [cut, next] = cutAt(head, fit);
+    const [cut, next] = cutAt(rest, fit);
     const part = rest.slice(0, cut).trimEnd();
     if (part !== '') {
       parts.push(part);
@@ -44,10 +43,16 @@ export function splitText(text: string, limit: number, measure: Measure = utf16L
   return parts;
 }
 
-/** Where to end the part within `head` and where the next one starts. */
-function cutAt(head: string, fit: number): [number, number] {
+/**
+ * Where to end the part, at most `fit` code units into `rest`, and where the next one
+ * starts. A boundary counts when it starts by `fit`: the part before it fits.
+ */
+function cutAt(rest: string, fit: number): [number, number] {
   let paragraph: [number, number] | undefined;
-  for (const m of head.matchAll(PARAGRAPH)) {
+  for (const m of rest.matchAll(PARAGRAPH)) {
+    if (m.index > fit) {
+      break;
+    }
     if (m.index > 0) {
       paragraph = [m.index, m.index + m[0].length];
     }
@@ -56,7 +61,7 @@ function cutAt(head: string, fit: number): [number, number] {
     return paragraph;
   }
   for (const sep of ['\n', ' ']) {
-    const i = head.lastIndexOf(sep);
+    const i = rest.lastIndexOf(sep, fit);
     if (i > 0) {
       return [i, i + 1];
     }

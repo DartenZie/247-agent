@@ -113,8 +113,12 @@ export class Outbox {
     const ids = [...(stored?.message_ids ?? [])];
     const at = stored?.at ?? new Date().toISOString();
     const out = { ...m, chat_id };
-    for (const [i, id] of ids.entries()) {
-      await this.emit(out, id, i, at);
+    // Only when the text splits as it did: a split that changed (an upgrade between the
+    // attempts) would put the wrong text on the event.
+    if (stored === undefined || stored.parts === m.parts.length) {
+      for (const [i, id] of ids.entries()) {
+        await this.emit(out, id, i, at);
+      }
     }
     for (let i = ids.length; i < m.parts.length; i++) {
       let id: MessageId;

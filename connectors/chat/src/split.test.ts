@@ -14,6 +14,12 @@ describe('splitText', () => {
     expect(splitText(text, 9)).toEqual(['aaaa', 'bbbb', 'cccc']);
   });
 
+  it('takes a boundary that starts right at the limit', () => {
+    expect(splitText('aa bb\n\ncc', 5)).toEqual(['aa bb', 'cc']);
+    expect(splitText('aa bb\ncc', 5)).toEqual(['aa bb', 'cc']);
+    expect(splitText('aaa bbb', 3)).toEqual(['aaa', 'bbb']);
+  });
+
   it('drops the blank lines at a cut, keeps the next paragraph indented', () => {
     expect(splitText('aaaa\n \n\n  bbbb', 8)).toEqual(['aaaa', '  bbbb']);
   });
