@@ -1,5 +1,5 @@
 import type { PricingConfig } from './config.js';
-import type { LlmCall, LlmUsage } from './types.js';
+import type { ConverseCall, ConverseMessage, LlmCall, LlmUsage } from './types.js';
 
 /** USD per million tokens, every component known. */
 export interface ModelPrice {
@@ -135,6 +135,46 @@ export function estimateCallUsage(
     cacheRead: 0,
     cacheWrite: estimateInputTokens(req.system ?? ''),
   };
+}
+
+/**
+ * The worst-case usage of one call of a tool-use conversation: a cache miss. Everything is
+ * counted in the order it is sent (tools, system blocks, messages); what lies up to the
+ * last cache mark is billed at the cache-write price, the rest at the input price, plus
+ * `maxTokens` of output. A turn of the tool loop in progress counts with its raw content
+ * (its thinking goes back to the provider); an earlier one with its text and tool calls.
+ * A cache hit costs a tenth of this, so a long cached conversation spends far less than
+ * its worst case, but the provider may evict the cache at any time.
+ */
+export function estimateConverseUsage(
+  req: Pick<ConverseCall, 'system' | 'messages' | 'tools' | 'maxTokens'>,
+): LlmUsage {
+  let prefix = 0;
+  let total = req.tools.length === 0 ? 0 : estimateInputTokens(JSON.stringify(req.tools));
+  const add = (tokens: number, cache: boolean | undefined): void => {
+    total += tokens;
+    if (cache === true) {
+      prefix = total;
+    }
+  };
+  for (const b of req.system) {
+    add(estimateInputTokens(b.text), b.cache);
+  }
+  for (const m of req.messages) {
+    add(estimateInputTokens(messageText(m)), m.cache);
+  }
+  return { input: total - prefix, output: req.maxTokens, cacheRead: 0, cacheWrite: prefix };
+}
+
+/** What a message puts on the wire, as text to estimate. */
+function messageText(m: ConverseMessage): string {
+  if (m.role === 'user') {
+    return m.content.map((p) => (p.type === 'text' ? p.text : p.content)).join('');
+  }
+  if (m.inLoop === true && m.raw !== undefined) {
+    return JSON.stringify(m.raw.content);
+  }
+  return m.text + (m.toolCalls.length === 0 ? '' : JSON.stringify(m.toolCalls));
 }
 
 /** `YYYY-MM-DD` of the UTC day; the daily budget window (docs/internal/model-actions.md). */

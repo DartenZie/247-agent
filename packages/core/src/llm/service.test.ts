@@ -15,9 +15,21 @@ import { resolvePricing } from './pricing.js';
 import { BUDGET_EXCEEDED, LlmService, type LlmServiceOptions } from './service.js';
 import { createAnthropicProvider } from './anthropic.js';
 import { createOpenRouterProvider } from './openrouter.js';
-import { fakeProviderFactory, recordingFetch, type FakeProvider } from './testing.js';
+import {
+  fakeConverseResponse,
+  fakeProviderFactory,
+  recordingFetch,
+  type FakeProvider,
+} from './testing.js';
 import { LLM_BATCH_ENDED } from '../bus/matcher.js';
-import type { BatchStatus, DecideCall, DecideResponse, LlmCall, LlmResponse } from './types.js';
+import type {
+  BatchStatus,
+  ConverseCall,
+  DecideCall,
+  DecideResponse,
+  LlmCall,
+  LlmResponse,
+} from './types.js';
 
 let env: TestEnv;
 let bus: EventBus;
@@ -1116,5 +1128,269 @@ describe('LlmService batches', () => {
       status: 'succeeded',
       result: { output: null, stopReason: 'context_window' },
     });
+  });
+});
+
+describe('LlmService.converse', () => {
+  const TOOLS = [
+    {
+      name: 'list_runs',
+      description: 'Lists recent runs.',
+      inputSchema: { type: 'object', properties: { task: { type: 'string' } } },
+    },
+  ];
+
+  function converse(
+    s: LlmService,
+    over: Partial<ConverseCall> = {},
+    r: RunRecord = run('assistant'),
+    signal = new AbortController().signal,
+  ): ReturnType<LlmService['converse']> {
+    return s.converse(
+      {
+        provider: 'anthropic',
+        model: 'claude-haiku-4-5',
+        system: [{ text: 'You are the operator assistant.', cache: true }],
+        messages: [{ role: 'user', content: [{ type: 'text', text: 'Did the backup run?' }] }],
+        tools: TOOLS,
+        maxTokens: 100,
+        ...over,
+      },
+      { run: r, task: r.task, signal, log: env.log },
+    );
+  }
+
+  const toolCall = { id: 'toolu_1', name: 'list_runs', input: { task: 'backup' } };
+
+  it('runs a tool loop through the adapter, ledgering and logging every call', async () => {
+    fake = fakeProviderFactory(undefined, undefined, undefined, [
+      fakeConverseResponse({
+        toolCalls: [toolCall],
+        usage: { input: 1000, output: 100, cacheRead: 0, cacheWrite: 0 },
+      }),
+      fakeConverseResponse({ text: 'It ran at 03:00.' }),
+    ]);
+    const s = service();
+    const r = run('assistant');
+    const first = await converse(s, { effort: 'low' }, r);
+    expect(first).toMatchObject({
+      toolCalls: [toolCall],
+      stopReason: 'tool_use',
+      priced_by: 'table',
+      usd: expect.closeTo(0.0015, 6) as number,
+    });
+    const messages: ConverseCall['messages'] = [
+      { role: 'user', content: [{ type: 'text', text: 'Did the backup run?' }] },
+      {
+        role: 'assistant',
+        text: first.text,
+        toolCalls: first.toolCalls,
+        raw: first.raw,
+        inLoop: true,
+      },
+      { role: 'user', content: [{ type: 'tool_result', toolCallId: 'toolu_1', content: 'ok' }] },
+    ];
+    const second = await converse(s, { messages }, r);
+    expect(second).toMatchObject({ text: 'It ran at 03:00.', stopReason: 'end', toolCalls: [] });
+    expect(fake.converses).toHaveLength(2);
+    expect(fake.converses[0]?.provider).toMatchObject({ name: 'anthropic', apiKey: 'sk-ant' });
+    expect(fake.converses[0]?.req).toMatchObject({
+      model: 'claude-haiku-4-5',
+      system: [{ text: 'You are the operator assistant.', cache: true }],
+      tools: TOOLS,
+      maxTokens: 100,
+      effort: 'low',
+    });
+    expect(fake.converses[1]?.req.messages).toEqual(messages);
+    expect(env.store.ledger.listByRun(r.id)).toMatchObject([
+      { task: 'assistant', provider: 'anthropic', in_tok: 1000, out_tok: 100, priced_by: 'table' },
+      { task: 'assistant', in_tok: 100, out_tok: 10 },
+    ]);
+    const lines = env.lines.filter((l) => l.msg === 'llm.converse');
+    expect(lines).toMatchObject([
+      { stop_reason: 'tool_use', tool_calls: 1 },
+      { stop_reason: 'end', tool_calls: 0 },
+    ]);
+    expect(JSON.stringify(lines)).not.toContain('backup');
+    expect(JSON.stringify(env.lines)).not.toContain('sk-ant');
+  });
+
+  it('fails non-retryably on a provider whose type has no tool use, with no ledger row', async () => {
+    const s = service(); // the default fake has no converse: an openrouter-style adapter
+    const p = converse(s);
+    await expect(p).rejects.toThrow(ProviderUnavailableError);
+    await expect(p).rejects.toThrow(/no tool use/);
+    expect(env.store.ledger.sumSince('2000-01-01')).toBe(0);
+  });
+
+  it('refuses before the call when the worst case over system, messages and tools exceeds the run cap', async () => {
+    fake = fakeProviderFactory(undefined, undefined, undefined, () => fakeConverseResponse());
+    // Haiku: 100 output tokens alone are $0.0005; the cached system prompt adds ~$0.00001.
+    await expect(converse(service(), { maxUsd: 0.000505 })).rejects.toThrow(/worst case/);
+    // A long history tips it too: 3000 ASCII characters are 1000 input tokens ($0.001).
+    const long = [
+      { role: 'user' as const, content: [{ type: 'text' as const, text: 'x'.repeat(3000) }] },
+    ];
+    await expect(converse(service(), { maxUsd: 0.0012, messages: long })).rejects.toThrow(
+      /worst case/,
+    );
+    expect(fake.converses).toHaveLength(0);
+    await expect(converse(service(), { maxUsd: 0.0012 })).resolves.toBeDefined();
+  });
+
+  it('ledgers the worst case of a call aborted in flight', async () => {
+    fake = fakeProviderFactory(
+      undefined,
+      undefined,
+      undefined,
+      (req) =>
+        new Promise((_, reject) => {
+          req.signal.addEventListener('abort', () => {
+            reject(req.signal.reason as Error);
+          });
+        }),
+    );
+    const r = run('assistant');
+    const ac = new AbortController();
+    const pending = converse(service(), {}, r, ac.signal);
+    ac.abort(new Error('timed out'));
+    await expect(pending).rejects.toThrow('timed out');
+    expect(env.store.ledger.listByRun(r.id)).toMatchObject([
+      { out_tok: 100, cache_write: expect.any(Number) as number, priced_by: 'estimate' },
+    ]);
+    expect(env.lines.find((l) => l.msg === 'llm.converse')).toMatchObject({ aborted: true });
+  });
+
+  it('maps a real Anthropic response into the ledger', async () => {
+    const { fetch, calls } = recordingFetch({
+      id: 'msg_1',
+      type: 'message',
+      role: 'assistant',
+      model: 'claude-sonnet-5',
+      content: [{ type: 'tool_use', id: 'toolu_1', name: 'list_runs', input: { task: 'backup' } }],
+      stop_reason: 'tool_use',
+      stop_sequence: null,
+      usage: {
+        input_tokens: 20,
+        output_tokens: 30,
+        cache_read_input_tokens: 5000,
+        cache_creation_input_tokens: 400,
+      },
+    });
+    const s = service({ factories: { anthropic: createAnthropicProvider({ fetch }) } });
+    const r = run('assistant');
+    const res = await converse(s, { model: 'claude-sonnet-5' }, r);
+    expect(res.toolCalls).toEqual([toolCall]);
+    expect(calls[0]?.body.tools).toEqual([
+      { name: 'list_runs', description: 'Lists recent runs.', input_schema: TOOLS[0]?.inputSchema },
+    ]);
+    // Sonnet 5: 20 × $2 + 30 × $10 + 5000 × $0.2 + 400 × $2.5 per Mtok.
+    expect(env.store.ledger.listByRun(r.id)).toMatchObject([
+      {
+        in_tok: 20,
+        out_tok: 30,
+        cache_read: 5000,
+        cache_write: 400,
+        usd: expect.closeTo(0.00234, 9) as number,
+      },
+    ]);
+  });
+});
+
+describe('LlmService: a task daily cap', () => {
+  it("sums the task's ledger rows of the UTC day and refuses before contacting the provider", async () => {
+    const metrics = new Metrics();
+    const s = service({ metrics });
+    // Each haiku call costs $0.0015 with a worst case of ~$0.0005.
+    await call(s, { taskDailyUsd: 0.004 }, run('chat'));
+    await call(s, { taskDailyUsd: 0.004 }, run('chat'));
+    // $0.003 spent + $0.0005 worst case fits $0.004; then $0.0045 is over it.
+    await call(s, { taskDailyUsd: 0.004 }, run('chat'));
+    const p = call(s, { taskDailyUsd: 0.004 }, run('chat'));
+    await expect(p).rejects.toBeInstanceOf(BudgetExceededError);
+    await expect(p).rejects.toMatchObject({ scope: 'task_daily' });
+    await expect(p).rejects.toThrow(/reached its daily budget/);
+    expect(fake.requests).toHaveLength(3);
+    expect(metrics.registry.value('oa_budget_exceeded_total', { scope: 'task_daily' })).toBe(1);
+    expect(isRetryable(await p.catch((e: unknown) => e))).toBe(false);
+    // Other tasks, and calls without the cap, are not affected; no breaker event either.
+    await expect(call(s, { taskDailyUsd: 0.004 }, run('other'))).resolves.toBeDefined();
+    await expect(call(s, {}, run('chat'))).resolves.toBeDefined();
+    expect(events(BUDGET_EXCEEDED)).toHaveLength(0);
+    // A new UTC day starts fresh.
+    env.clock.set('2026-09-20T00:00:00.000Z');
+    await expect(call(s, { taskDailyUsd: 0.004 }, run('chat'))).resolves.toBeDefined();
+  });
+
+  it('refuses when the worst case would not fit what is left of the day', async () => {
+    const s = service();
+    await call(s, {}, run('chat')); // $0.0015 spent
+    // $0.0015 + a worst case of ~$0.000505 is over $0.0019.
+    const p = call(s, { taskDailyUsd: 0.0019 }, run('chat'));
+    await expect(p).rejects.toMatchObject({ scope: 'task_daily' });
+    await expect(p).rejects.toThrow(/worst case/);
+    expect(fake.requests).toHaveLength(1);
+  });
+
+  it("counts the worst case of the task's calls in flight, not other tasks'", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    fake = fakeProviderFactory(
+      async () => {
+        await gate;
+        return usage(1000, 100);
+      },
+      undefined,
+      undefined,
+      async () => {
+        await gate;
+        return fakeConverseResponse();
+      },
+    );
+    const s = service();
+    const cctx = (r: RunRecord) => ({
+      run: r,
+      task: r.task,
+      signal: new AbortController().signal,
+      log: env.log,
+    });
+    const req: ConverseCall = {
+      provider: 'anthropic',
+      model: 'claude-haiku-4-5',
+      system: [],
+      messages: [{ role: 'user', content: [{ type: 'text', text: 'hi' }] }],
+      tools: [],
+      maxTokens: 100,
+      taskDailyUsd: 0.0008,
+    };
+    // Each worst case is ~$0.0005: one fits $0.0008, a second of the same task does not.
+    const r1 = run('chat');
+    const r2 = run('chat');
+    const first = s.converse(req, cctx(r1));
+    const second = s.converse(req, cctx(r2));
+    const other = call(s, { taskDailyUsd: 0.0008 }, run('other'));
+    await expect(second).rejects.toMatchObject({ scope: 'task_daily' });
+    release();
+    await expect(first).resolves.toBeDefined();
+    await expect(other).resolves.toBeDefined();
+    expect(fake.converses).toHaveLength(1);
+  });
+
+  it("counts the task's batches in flight", async () => {
+    fake = fakeProviderFactory(usage(1000, 100), undefined, () => ({ status: 'in_progress' }));
+    const s = service();
+    const r = run('chat');
+    const cctx = { run: r, task: r.task, signal: new AbortController().signal, log: env.log };
+    const req: LlmCall = {
+      provider: 'anthropic',
+      model: 'claude-haiku-4-5',
+      input: 'x',
+      maxTokens: 100,
+    };
+    await s.submitBatch(req, cctx); // reserves ~$0.00025 at the batch price
+    await expect(call(s, { taskDailyUsd: 0.0007 }, run('chat'))).rejects.toMatchObject({
+      scope: 'task_daily',
+    });
+    await expect(call(s, { taskDailyUsd: 0.0007 }, run('other'))).resolves.toBeDefined();
   });
 });

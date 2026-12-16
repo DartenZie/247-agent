@@ -56,12 +56,14 @@ const GROUP_EXPR: Record<CostGroup, string> = {
 
 /**
  * The cost ledger (docs/internal/model-actions.md): one row per model call. Budgets are derived from it
- * (`sumSince` for the daily cap, `sumForRun` for a run's `max_usd`), so a restart loses nothing.
+ * (`sumSince` for the daily cap, `sumForTaskSince` for a task's daily cap, `sumForRun` for a
+ * run's `max_usd`), so a restart loses nothing.
  */
 export class LedgerStore {
   private readonly insertStmt: Statement;
   private readonly sumSinceStmt: Statement;
   private readonly sumForRunStmt: Statement;
+  private readonly sumForTaskSinceStmt: Statement;
   private readonly listByRunStmt: Statement;
   private readonly summaryStmts: Record<CostGroup, Statement>;
   private readonly deleteForRunStmt: Statement;
@@ -75,6 +77,9 @@ export class LedgerStore {
     this.sumSinceStmt = db.prepare('SELECT COALESCE(SUM(usd), 0) AS usd FROM ledger WHERE ts >= ?');
     this.sumForRunStmt = db.prepare(
       'SELECT COALESCE(SUM(usd), 0) AS usd FROM ledger WHERE run_id = ?',
+    );
+    this.sumForTaskSinceStmt = db.prepare(
+      'SELECT COALESCE(SUM(usd), 0) AS usd FROM ledger WHERE task = ? AND ts >= ?',
     );
     this.listByRunStmt = db.prepare('SELECT * FROM ledger WHERE run_id = ? ORDER BY id');
     this.deleteForRunStmt = db.prepare('DELETE FROM ledger WHERE run_id = ?');
@@ -113,6 +118,11 @@ export class LedgerStore {
 
   sumForRun(runId: string): number {
     return (this.sumForRunStmt.get(runId) as { usd: number }).usd;
+  }
+
+  /** A task's spend since `since` (its daily cap). */
+  sumForTaskSince(task: string, since: string): number {
+    return (this.sumForTaskSinceStmt.get(task, since) as { usd: number }).usd;
   }
 
   listByRun(runId: string): LedgerEntry[] {

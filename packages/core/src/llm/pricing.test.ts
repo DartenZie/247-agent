@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import {
   BUILTIN_PRICES,
   costUsd,
+  estimateConverseUsage,
   estimateInputTokens,
   PricingError,
   resolvePricing,
@@ -72,5 +73,68 @@ describe('costUsd and helpers', () => {
     expect(estimateInputTokens('😀')).toBe(2);
     // ASCII keeps 3 chars per token; the rest adds one each.
     expect(estimateInputTokens('abcdef数')).toBe(3);
+  });
+});
+
+describe('estimateConverseUsage', () => {
+  const tools = [{ name: 't', description: 'd', inputSchema: { type: 'object' } }];
+  const toolsTok = estimateInputTokens(JSON.stringify(tools));
+
+  it('bills everything up to the last cache mark as a cache write and the rest as input', () => {
+    const u = estimateConverseUsage({
+      tools,
+      system: [{ text: 'a'.repeat(300) }, { text: 'b'.repeat(300), cache: true }],
+      messages: [
+        { role: 'user', content: [{ type: 'text', text: 'c'.repeat(30) }], cache: true },
+        { role: 'assistant', text: 'd'.repeat(30), toolCalls: [] },
+        {
+          role: 'user',
+          content: [
+            { type: 'tool_result', toolCallId: 'x', content: 'e'.repeat(30) },
+            { type: 'text', text: 'ř'.repeat(5) },
+          ],
+        },
+      ],
+      maxTokens: 500,
+    });
+    expect(u).toEqual({
+      input: 10 + 10 + 5,
+      output: 500,
+      cacheRead: 0,
+      cacheWrite: toolsTok + 210,
+    });
+  });
+
+  it('bills all input at the input price without a mark', () => {
+    const u = estimateConverseUsage({
+      tools: [],
+      system: [{ text: 'a'.repeat(30) }],
+      messages: [{ role: 'user', content: [{ type: 'text', text: 'b'.repeat(30) }] }],
+      maxTokens: 1,
+    });
+    expect(u).toEqual({ input: 20, output: 1, cacheRead: 0, cacheWrite: 0 });
+  });
+
+  it('counts the raw content of a turn of the loop in progress and the text of an earlier one', () => {
+    const raw = {
+      format: 'anthropic',
+      content: [{ type: 'thinking', signature: 's'.repeat(3000) }],
+    };
+    const turn = { role: 'assistant' as const, text: 'ok', toolCalls: [], raw };
+    const user = { role: 'user' as const, content: [{ type: 'text' as const, text: 'go' }] };
+    const earlier = estimateConverseUsage({
+      tools: [],
+      system: [],
+      messages: [user, turn, user],
+      maxTokens: 0,
+    });
+    const inLoop = estimateConverseUsage({
+      tools: [],
+      system: [],
+      messages: [user, { ...turn, inLoop: true }, user],
+      maxTokens: 0,
+    });
+    expect(earlier.input).toBe(3);
+    expect(inLoop.input).toBe(2 + estimateInputTokens(JSON.stringify(raw.content)));
   });
 });
