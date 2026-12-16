@@ -9,6 +9,7 @@ import {
 } from '../actions/sandbox.js';
 import { netProxySocket } from '../actions/sandbox-net.js';
 import type { AgentActionConfig } from '../actions/agent.js';
+import type { ChatDefaultsConfig } from '../actions/chat-config.js';
 import type { ShellActionConfig } from '../actions/shell.js';
 import { socketPathProblem } from '../api/socket-path.js';
 import { compileTypePattern, isTypePattern } from '../expr/glob.js';
@@ -21,7 +22,7 @@ import {
 import type { PricingTable } from '../llm/pricing.js';
 import type { ConnectorConfig } from './connector.js';
 import type { ConfigIssue } from './load.js';
-import type { TaskConfig } from './schema.js';
+import type { RetryConfig, TaskConfig } from './schema.js';
 import { taskActions } from './walk.js';
 
 export interface LlmCheckContext {
@@ -142,6 +143,149 @@ export function checkLlmTasks(tasks: readonly TaskConfig[], ctx: LlmCheckContext
     });
   });
   return issues;
+}
+
+/** An issue unless `relative` names a file under the config directory. */
+function fileUnderIssue(
+  configDir: string,
+  field: string,
+  relative: string,
+  path: string,
+): ConfigIssue | undefined {
+  const abs = resolve(configDir, relative);
+  if (!isInside(configDir, abs)) {
+    return { path, message: `${field} must stay under the config directory ${configDir}` };
+  }
+  if (!existsSync(abs) || !statSync(abs).isFile()) {
+    return { path, message: `${field} not found: ${abs}` };
+  }
+  return undefined;
+}
+
+/** What `checkChatTasks` judges a `chat` task against. */
+export interface ChatCheckContext extends LlmCheckContext {
+  /** `defaults.chat`. */
+  chatDefaults: ChatDefaultsConfig;
+  /** `defaults.retry`: the policy of a task without `retry`. */
+  defaultRetry: RetryConfig;
+  /** The manifests; undefined when they are not at hand (one failed to load), so not checked. */
+  manifests?: readonly ConnectorConfig[] | undefined;
+}
+
+/** The tool-use providers: only the Anthropic adapter has `converse`. */
+const TOOL_USE_TYPES: readonly string[] = ['anthropic'];
+
+/**
+ * A `chat` task (docs/internal/chat-action.md) that the tasks file alone cannot judge: its
+ * provider exists and is of a type with tool use, its model has a price, its `system_file`
+ * exists under the config directory, its retry policy (its own or `defaults.retry`) has at
+ * least 2 attempts, and its connector is a process `stdio` connector that allows `send`.
+ * Run at daemon start, on reload and by `oa validate agent.yaml`.
+ */
+export function checkChatTasks(tasks: readonly TaskConfig[], ctx: ChatCheckContext): ConfigIssue[] {
+  const issues: ConfigIssue[] = [];
+  tasks.forEach((task, i) => {
+    const a = task.action;
+    if (a.kind !== 'chat') {
+      return;
+    }
+    const at = (field: string): string => `tasks[${String(i)}].action.${field}`;
+    const providerName = a.provider ?? ctx.chatDefaults.provider ?? ctx.defaults.provider;
+    const model = a.model ?? ctx.chatDefaults.model;
+    const provider = providerName === undefined ? undefined : ctx.providers[providerName];
+    if (providerName === undefined) {
+      issues.push({
+        path: at('provider'),
+        message:
+          'no provider: set action.provider, or defaults.chat.provider or defaults.llm.provider in agent.yaml',
+      });
+    } else if (provider === undefined) {
+      issues.push({
+        path: at('provider'),
+        message: `unknown provider "${providerName}" (not in providers: of agent.yaml)`,
+      });
+    } else if (!TOOL_USE_TYPES.includes(provider.type)) {
+      issues.push({
+        path: at('provider'),
+        message: `chat needs a provider with tool use (type anthropic); "${providerName}" is type ${provider.type}`,
+      });
+    } else if (!ctx.pricing.has(model)) {
+      issues.push({
+        path: at('model'),
+        message: `no price for model "${model}" on provider "${providerName}" (type ${provider.type}): add a pricing entry in agent.yaml`,
+      });
+    }
+    if (a.system_file !== undefined) {
+      const issue = fileUnderIssue(ctx.configDir, 'system_file', a.system_file, at('system_file'));
+      if (issue !== undefined) {
+        issues.push(issue);
+      }
+    }
+    if (task.retry === undefined && ctx.defaultRetry.attempts < 2) {
+      issues.push({
+        path: `tasks[${String(i)}].retry`,
+        message: `a chat task needs retry.attempts of at least 2, so a turn a restart cut short is finished; defaults.retry has ${String(ctx.defaultRetry.attempts)}: set retry on the task`,
+      });
+    }
+    if (ctx.manifests === undefined) {
+      return;
+    }
+    const m = ctx.manifests.find((x) => x.name === a.connector);
+    if (m === undefined) {
+      issues.push({ path: at('connector'), message: `unknown connector "${a.connector}"` });
+    } else if (m.transport !== 'stdio' || m.builtin !== undefined) {
+      issues.push({
+        path: at('connector'),
+        message: `connector "${m.name}" serves no ops (${m.builtin === undefined ? `transport ${m.transport}` : `built-in ${m.builtin}`}); a chat task posts its replies with send`,
+      });
+    } else if (m.ops.length > 0 && !m.ops.includes('send')) {
+      issues.push({
+        path: at('connector'),
+        message: `connector "${m.name}" (${m.file}) does not allow send, which a chat task posts its replies with`,
+      });
+    }
+  });
+  return issues;
+}
+
+/**
+ * Warnings, not errors, about a `chat` task's connector: without `typing` in its ops the chat
+ * shows no typing indicator during a turn, and without `emit_sent: true` in its config what
+ * other tasks post to the chat is not part of the conversation. Connectors `checkChatTasks`
+ * refuses get no warning. Run by `oa validate agent.yaml` and logged by the core in
+ * `activate()`.
+ */
+export function chatTaskWarnings(
+  tasks: readonly TaskConfig[],
+  manifests: readonly ConnectorConfig[],
+): ConfigIssue[] {
+  const out: ConfigIssue[] = [];
+  tasks.forEach((task, i) => {
+    const a = task.action;
+    if (a.kind !== 'chat') {
+      return;
+    }
+    const m = manifests.find((x) => x.name === a.connector);
+    if (m?.transport !== 'stdio' || m.builtin !== undefined) {
+      return;
+    }
+    const path = `tasks[${String(i)}].action.connector`;
+    if (m.ops.length > 0 && !m.ops.includes('typing')) {
+      out.push({
+        path,
+        task: task.name,
+        message: `connector "${m.name}" (${m.file}) does not allow typing: the chat shows no typing indicator while a turn runs`,
+      });
+    }
+    if (m.config.emit_sent !== true) {
+      out.push({
+        path,
+        task: task.name,
+        message: `connector "${m.name}" (${m.file}) has no emit_sent: true in its config: what other tasks post to the chat is not part of the conversation`,
+      });
+    }
+  });
+  return out;
 }
 
 /**

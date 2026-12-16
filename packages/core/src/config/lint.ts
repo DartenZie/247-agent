@@ -251,6 +251,7 @@ const RENDERED: Record<TaskConfig['action']['kind'], readonly string[]> = {
   llm: ['input'],
   decide: ['state'],
   agent: ['prompt', 'post'],
+  chat: [],
 };
 const SCOPE_ROOTS = [...ACTION_ROOTS, 'result', 'item', 'steps'];
 
