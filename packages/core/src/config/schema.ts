@@ -286,24 +286,18 @@ function checkChatTask(task: z.infer<typeof TaskShape>, ctx: z.RefinementCtx): v
     t.type !== undefined
       ? [{ p: t.type, path: ['trigger', 'type'] }]
       : (t.type_any ?? []).map((p, i) => ({ p, path: ['trigger', 'type_any', i] }));
-  const valid = patterns.filter(({ p }) => validateTypePattern(p) === null);
-  for (const { p, path } of valid) {
-    if (compileTypePattern(p)('chat.sent')) {
-      ctx.addIssue({
-        code: 'custom',
-        path,
-        message: `"${p}" matches chat.sent: every reply the chat task posts would start it again; name chat.message instead`,
-      });
+  // Until event turns (#319), every event a chat task takes is a person's message: a pattern
+  // that could match anything else would validate and then fail at run time.
+  for (const { p, path } of patterns) {
+    if (validateTypePattern(p) !== null || p === 'chat.message') {
+      continue;
     }
-  }
-  if (
-    valid.length === patterns.length &&
-    !valid.some(({ p }) => compileTypePattern(p)('chat.message'))
-  ) {
     ctx.addIssue({
       code: 'custom',
-      path: patterns[0]?.path ?? ['trigger'],
-      message: 'a chat task is started by chat.message events: its trigger must match chat.message',
+      path,
+      message: compileTypePattern(p)('chat.sent')
+        ? `"${p}" matches chat.sent: every reply the chat task posts would start it again; name chat.message instead`
+        : `"${p}" can match events other than chat.message: a chat task is started by chat.message only; name it exactly`,
     });
   }
 }

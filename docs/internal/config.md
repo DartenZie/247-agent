@@ -116,7 +116,7 @@ task or connector names across files, a poller's target connector and op.
   task without `retry` has `defaults.retry.attempts` of at least 2; its connector is a
   process `stdio` connector whose `ops`, when listed, include `send`. The connector part
   is skipped when a manifest failed to load. The task-local rules (`concurrency: 1`,
-  `retry.attempts` ≥ 2, an event trigger matching `chat.message` and not `chat.sent`) are
+  `retry.attempts` ≥ 2, an event trigger of type exactly `chat.message`) are
   schema refinements (`checkChatTask` in `schema.ts`).
 - `checkConnectorActions`: every `connector` action and sequence step names a process
   `stdio` connector and, when its manifest has `ops`, an op in them. `oa validate` skips

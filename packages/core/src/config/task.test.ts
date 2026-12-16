@@ -191,7 +191,7 @@ describe('chat tasks', () => {
     ]);
   });
 
-  it('refuses a trigger that matches chat.sent or misses chat.message', () => {
+  it('refuses a trigger that matches chat.sent or anything but chat.message', () => {
     expect(messages(parse({ trigger: { kind: 'event', type: 'chat.*' } }))).toEqual([
       expect.stringMatching(/"chat\.\*" matches chat\.sent/),
     ]);
@@ -199,8 +199,16 @@ describe('chat tasks', () => {
       messages(parse({ trigger: { kind: 'event', type_any: ['chat.message', 'chat.sent'] } })),
     ).toEqual([expect.stringMatching(/"chat\.sent" matches chat\.sent/)]);
     expect(messages(parse({ trigger: { kind: 'event', type: 'chat.reply' } }))).toEqual([
-      expect.stringMatching(/must match chat\.message/),
+      expect.stringMatching(/"chat\.reply" can match events other than chat\.message/),
     ]);
+    // Until event turns (#319), a chat task takes nothing but a person's message.
+    expect(
+      messages(parse({ trigger: { kind: 'event', type_any: ['chat.message', 'deploy.failed'] } })),
+    ).toEqual([expect.stringMatching(/"deploy\.failed" can match events other than/)]);
+    expect(messages(parse({ trigger: { kind: 'event', type: '*.message' } }))).toEqual([
+      expect.stringMatching(/name it exactly/),
+    ]);
+    expect(messages(parse({ trigger: { kind: 'event', type_any: ['chat.message'] } }))).toEqual([]);
   });
 
   it('refuses templates, system with system_file, and unknown fields', () => {
