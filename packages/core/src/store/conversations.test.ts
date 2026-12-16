@@ -196,11 +196,16 @@ describe('the conversations port', () => {
       raw: [{ type: 'text', text: 'part one\n\npart two' }],
       ref: `chat:${runId}:reply`,
     });
+    expect(reply.created).toBe(true);
     // A retry appends the same reply again: it is the same entry.
     expect(
-      ctx.append(id, { role: 'assistant', kind: 'text', text: 'again', ref: `chat:${runId}:reply` })
-        .id,
-    ).toBe(reply.id);
+      ctx.append(id, {
+        role: 'assistant',
+        kind: 'text',
+        text: 'part one\n\npart two',
+        ref: `chat:${runId}:reply`,
+      }),
+    ).toEqual({ entry: reply.entry, created: false });
     sent('part one', { ref: `chat:${runId}:reply` });
     sent('part two', { ref: `chat:${runId}:reply` });
     expect(ctx.catchUp(id)).toEqual([]);
@@ -211,15 +216,35 @@ describe('the conversations port', () => {
     expect(ctx.entries(id)[1]?.raw).toEqual([{ type: 'text', text: 'part one\n\npart two' }]);
   });
 
+  it('shows a reply once when its chat.sent parts were read before it was appended', () => {
+    const first = message('question');
+    const { ctx, id, runId } = hold(first);
+    sent('part one', { ref: `chat:${runId}:reply` });
+    sent('part two', { ref: `chat:${runId}:reply` });
+    expect(ctx.catchUp(id).map((e) => e.text)).toEqual(['question', 'part one', 'part two']);
+    ctx.append(id, {
+      role: 'assistant',
+      kind: 'text',
+      text: 'part one\n\npart two',
+      ref: `chat:${runId}:reply`,
+    });
+    expect(ctx.entries(id).map((e) => [e.role, e.text])).toEqual([
+      ['user', 'question'],
+      ['assistant', 'part one\n\npart two'],
+    ]);
+    expect(ctx.search(id, 'part').map((e) => e.role)).toEqual(['assistant']);
+  });
+
   it("keeps every part of another task's split notification", () => {
     const first = message('hi');
     const { ctx, id } = hold(first);
     sent('first half', { ref: 'notify:1' });
     sent('second half', { ref: 'notify:1' });
     expect(ctx.catchUp(id).map((e) => e.text)).toEqual(['hi', 'first half', 'second half']);
+    expect(ctx.entries(id)).toHaveLength(3);
   });
 
-  it('is idempotent on a message id and on a tool call', () => {
+  it('is idempotent on a message id and on a tool call, and refuses a different entry under a used key', () => {
     const first = message('run it');
     const { ctx, id } = hold(first);
     ctx.catchUp(id);
@@ -230,20 +255,35 @@ describe('the conversations port', () => {
       content: { name: 'run_task', input: { task: 'backup' } },
     });
     expect(
-      ctx.append(id, { role: 'assistant', kind: 'tool_call', tool_call_id: 'toolu_1' }).id,
-    ).toBe(call.id);
+      ctx.append(id, { role: 'assistant', kind: 'tool_call', tool_call_id: 'toolu_1' }),
+    ).toEqual({ entry: call.entry, created: false });
     const result = ctx.append(id, {
       role: 'tool',
       kind: 'tool_result',
       tool_call_id: 'toolu_1',
       text: 'started run_x',
     });
-    expect(result.id).not.toBe(call.id);
+    expect(result.created).toBe(true);
+    expect(() =>
+      ctx.append(id, { role: 'tool', kind: 'tool_result', tool_call_id: 'toolu_1', text: 'other' }),
+    ).toThrow(/different role, kind or text/);
     const m = ctx.append(id, { role: 'daemon', kind: 'note', text: 'n', message_id: 99 });
-    expect(ctx.append(id, { role: 'daemon', kind: 'note', text: 'n2', message_id: '99' }).id).toBe(
-      m.id,
+    expect(ctx.append(id, { role: 'daemon', kind: 'note', text: 'n', message_id: '99' })).toEqual({
+      entry: m.entry,
+      created: false,
+    });
+    // A user message's id cannot be reused for something else.
+    const userId = String((first.payload as { message_id: number }).message_id);
+    expect(() =>
+      ctx.append(id, { role: 'assistant', kind: 'text', text: 'x', message_id: userId }),
+    ).toThrow(/different role, kind or text/);
+    expect(() =>
+      ctx.append(id, { role: 'assistant', kind: 'text', text: 'x', ref: 'r', tool_call_id: null }),
+    ).not.toThrow();
+    expect(() => ctx.append(id, { role: 'assistant', kind: 'text', text: 'y', ref: 'r' })).toThrow(
+      /different role, kind or text/,
     );
-    expect(ctx.entries(id)).toHaveLength(4);
+    expect(ctx.entries(id)).toHaveLength(5);
   });
 
   it('lets one run hold a conversation and tells a second run who holds it', () => {
@@ -251,21 +291,34 @@ describe('the conversations port', () => {
     const { ctx, id, runId } = hold(first);
     const second = message('two');
     const other = port(run(second));
-    expect(other.acquire(KEY)).toMatchObject({ status: 'busy', holder: runId });
+    expect(other.acquire(KEY)).toMatchObject({
+      status: 'busy',
+      holder: runId,
+      holder_task: 'assistant',
+    });
     // The holder asks again (a resume after a wait, a retry): it still holds it.
-    expect(ctx.acquire(KEY)).toMatchObject({ status: 'held' });
+    expect(ctx.acquire(KEY)).toMatchObject({ status: 'held', turn_started: false });
     // A waiting run still holds its conversation.
     store.runs.setStatus(runId, 'waiting', {});
     expect(other.acquire(KEY)).toMatchObject({ status: 'busy', holder: runId });
     // The holder reads the second message: that run learns who read it.
     store.runs.setStatus(runId, 'running', {});
     expect(ctx.catchUp(id).map((e) => e.text)).toEqual(['one', 'two']);
+    expect(ctx.acquire(KEY)).toMatchObject({ status: 'held', turn_started: true });
     expect(other.acquire(KEY)).toMatchObject({ status: 'read', by: runId });
     expect(() => other.catchUp(id)).toThrow(/held by/);
     expect(() => other.append(id, { role: 'daemon', kind: 'note', text: 'x' })).toThrow(/held by/);
     expect(() => {
       other.setSummary(id, 's', null);
     }).toThrow(/held by/);
+    // Releasing what another run holds does nothing.
+    other.release(id);
+    expect(ctx.get(id)?.held_by).toBe(runId);
+    ctx.release(id);
+    expect(ctx.get(id)?.held_by).toBeNull();
+    // Absorbed: the second run never takes the hold, even now it is free.
+    expect(other.acquire(KEY)).toMatchObject({ status: 'read', by: runId });
+    expect(ctx.get(id)?.held_by).toBeNull();
   });
 
   it.each(['succeeded', 'failed', 'cancelled'] as const)(
@@ -298,48 +351,150 @@ describe('the conversations port', () => {
     ]);
   });
 
-  it('does not release while a message is unread, so nothing slips in as the holder finishes', () => {
-    const first = message('one');
-    const { ctx, id, runId } = hold(first);
-    ctx.catchUp(id);
-    // A message arrives just before the holder releases; its run finds the hold taken.
-    const late = message('wait, one more thing');
-    const lateRun = port(run(late));
-    expect(lateRun.acquire(KEY)).toMatchObject({ status: 'busy', holder: runId });
-    const r = ctx.release(id);
-    expect(r).toEqual({
-      released: false,
-      entries: [expect.objectContaining({ text: 'wait, one more thing', run_id: runId })],
+  it('starts a new conversation before an earlier message whose run is still queued', () => {
+    // M2's run is adopted first and creates the conversation.
+    const m1 = message('first');
+    const m2 = message('second');
+    const r1 = run(m1, 'queued');
+    const second = port(run(m2));
+    const r = second.acquire(KEY);
+    expect(r).toMatchObject({ status: 'held' });
+    expect(second.catchUp(r.conversation.id).map((e) => e.text)).toEqual(['first', 'second']);
+    second.release(r.conversation.id);
+    expect(port(r1).acquire(KEY)).toMatchObject({ status: 'read', by: `run_${m2.id}` });
+  });
+
+  it("records a holder's own trigger that the cursor passed unread", () => {
+    // M1's run belongs to another task, so M2's conversation starts at M2.
+    const m1 = message('first');
+    const m2 = message('second');
+    store.runs.insertQueued({
+      id: 'run_other',
+      task: 'other',
+      event_id: m1.id,
+      correlation_id: m1.correlation_id,
+      created_at: now,
     });
-    expect(ctx.get(id)?.held_by).toBe(runId);
-    expect(ctx.release(id)).toEqual({ released: true });
-    expect(ctx.get(id)?.held_by).toBeNull();
-    // A message after the release finds the conversation free.
-    const after = port(run(message('next')));
-    expect(after.acquire(KEY)).toMatchObject({ status: 'held' });
-    expect(after.catchUp(id).map((e) => e.text)).toEqual(['next']);
+    const second = hold(m2);
+    expect(second.ctx.catchUp(second.id).map((e) => e.text)).toEqual(['second']);
+    second.ctx.release(second.id);
+    // A run of M1 (say, a retry of the chat task's run) must not be told it was absorbed.
+    const firstRun = run(m1);
+    const first = port(firstRun);
+    const r = first.acquire(KEY);
+    expect(r).toMatchObject({ status: 'held', turn_started: false });
+    expect(first.entries(second.id).map((e) => [e.text, e.run_id])).toEqual([
+      ['second', second.runId],
+      ['first', firstRun],
+    ]);
+    expect(first.catchUp(second.id)).toEqual([]);
   });
 
-  it('records a notification that arrives as the holder finishes and releases anyway', () => {
+  it('tells a run that read its own trigger and let go that it started its turn', () => {
     const first = message('one');
     const { ctx, id } = hold(first);
     ctx.catchUp(id);
-    sent('Backup done.');
-    expect(ctx.release(id)).toEqual({ released: true });
-    expect(ctx.entries(id).map((e) => e.text)).toEqual(['one', 'Backup done.']);
+    ctx.release(id); // then the process died before the run finished
+    expect(ctx.acquire(KEY)).toMatchObject({ status: 'held', turn_started: true });
+    // When another run took the hold in between, it is busy, never "read" by itself.
+    ctx.release(id);
+    const other = hold(message('two'));
+    expect(ctx.acquire(KEY)).toMatchObject({ status: 'busy', holder: other.runId });
   });
 
-  it('releases by force and leaves unread messages for the next turn', () => {
-    const first = message('one');
+  it('stops an event turn before the first unread person message', () => {
+    const first = message('hi');
     const { ctx, id } = hold(first);
     ctx.catchUp(id);
-    message('unread');
-    expect(ctx.release(id, { force: true })).toEqual({ released: true });
-    // Releasing again, as a retry would, is harmless.
-    expect(ctx.release(id)).toEqual({ released: true });
-    const next = port(run(message('next')));
-    expect(next.acquire(KEY)).toMatchObject({ status: 'held' });
-    expect(next.catchUp(id).map((e) => e.text)).toEqual(['unread', 'next']);
+    ctx.release(id);
+    // An event turn (a non-chat trigger) takes the hold.
+    const notice = event(
+      'task.backup.failed',
+      { run_id: 'run_b', error: 'disk full' },
+      'task:backup',
+    );
+    const turn = port(run(notice));
+    expect(turn.acquire(KEY)).toMatchObject({ status: 'held', turn_started: false });
+    sent('Backup failed.');
+    event('chat.reply', {
+      correlation_id: 'cor_q',
+      approved: false,
+      choice: 'Skip',
+      text: 'Skip',
+      from: { id: 7, name: 'Miro', username: 'miro' },
+      message_id: 555,
+      chat_id: '42',
+      answer_message_id: null,
+    });
+    const asked = message('what happened?');
+    sent('Later notice.');
+    expect(turn.catchUp(id, { stopBeforeMessage: true }).map((e) => e.text)).toEqual([
+      'Backup failed.',
+      'Skip',
+    ]);
+    expect(turn.catchUp(id, { stopBeforeMessage: true })).toEqual([]);
+    turn.release(id);
+    // The message's own run reads it and what came after.
+    const own = port(run(asked));
+    expect(own.acquire(KEY)).toMatchObject({ status: 'held' });
+    expect(own.catchUp(id).map((e) => e.text)).toEqual(['what happened?', 'Later notice.']);
+  });
+
+  it('never answers read to a run whose trigger is not a chat event', () => {
+    const first = message('hi');
+    const { ctx, id, runId } = hold(first);
+    const notice = event('task.backup.failed', { run_id: 'run_b' }, 'task:backup');
+    const turn = port(run(notice));
+    expect(turn.acquire(KEY)).toMatchObject({ status: 'busy', holder: runId });
+    ctx.catchUp(id);
+    ctx.release(id);
+    expect(turn.acquire(KEY)).toMatchObject({ status: 'held', turn_started: false });
+  });
+
+  it('finds the conversation an event chain started in', () => {
+    const first = message('run the backup');
+    const { ctx } = hold(first);
+    // A chain: the chat message, a manual run of a task, its lifecycle event.
+    const child = store.events.insert(
+      {
+        id: 'evt_child',
+        type: 'manual.run',
+        source: 'task:assistant',
+        ts: now,
+        correlation_id: 'cor_c',
+        parent_id: first.id,
+        dedup_key: null,
+        depth: 1,
+        payload: { task: 'backup' },
+      },
+      first.id,
+    );
+    expect(child.inserted).toBe(true);
+    store.events.insert(
+      {
+        id: 'evt_grandchild',
+        type: 'task.backup.succeeded',
+        source: 'task:backup',
+        ts: now,
+        correlation_id: 'cor_c',
+        parent_id: 'evt_child',
+        dedup_key: null,
+        depth: 2,
+        payload: { run_id: 'run_b' },
+      },
+      first.id,
+    );
+    expect(ctx.keyFor('evt_grandchild', 'tg')).toEqual(KEY);
+    expect(ctx.keyFor(first.id, 'tg')).toEqual(KEY);
+    // The conversation key is the action's connector, whatever the source; another
+    // configured connector's chat is not this connector's conversation.
+    const api = message('from the api', { chat_id: '7' }, 'api');
+    expect(ctx.keyFor(api.id, 'tg')).toEqual({ connector: 'tg', chat_id: '7' });
+    const mx = message('matrix', {}, 'matrix');
+    expect(ctx.keyFor(mx.id, 'tg')).toBeUndefined();
+    const lone = event('cron.tick', { task: 'x' }, 'scheduler');
+    expect(ctx.keyFor(lone.id, 'tg')).toBeUndefined();
+    expect(ctx.keyFor('evt_missing', 'tg')).toBeUndefined();
   });
 
   it('keeps conversations of different connectors and chats apart', () => {

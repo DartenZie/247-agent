@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import { runConnector } from '../actions/connector.js';
-import type { ActionRunner, ActionRunners } from '../actions/types.js';
+import { NonRetryableError, type ActionRunner, type ActionRunners } from '../actions/types.js';
 import { createBus, type EventBus } from '../bus/bus.js';
 import { runTaskManually } from '../bus/manual.js';
 import { type CompiledConfig, taskSource } from '../bus/matcher.js';
@@ -637,69 +637,179 @@ describe('Executor', () => {
       { id: bare.event_id, type: 'manual.run', payload: { task: 'echo', event: null } },
     ]);
   });
+});
 
-  it('gives a runner a conversations port bound to its run', async () => {
+/**
+ * The hold protocol of the `chat` action (docs/internal/store.md), as its runner follows it:
+ * a run told `busy` parks on the holder's lifecycle event and acquires again when it
+ * resumes; `read` ends it as absorbed. Real runs, one task with `concurrency: 1`.
+ */
+describe('the conversations port', () => {
+  const KEY = { connector: 'chat', chat_id: '42' };
+  /** Called in a run that was told `busy`, before it parks. */
+  let onBusy: (holder: string) => void = () => undefined;
+
+  const protocol: ActionRunner = async (_a, ctx) => {
+    const port = ctx.conversations;
+    if (port === undefined) {
+      throw new Error('no conversations port');
+    }
+    const r = port.acquire(KEY);
+    if (r.status === 'read') {
+      return { absorbed_by: r.by };
+    }
+    if (r.status === 'busy') {
+      onBusy(r.holder);
+      return ctx.suspend(
+        {
+          type: `task.${r.holder_task}.*`,
+          filter: `payload.run_id == '${r.holder}'`,
+          on_timeout: 'succeed',
+        },
+        { behind: r.holder },
+      );
+    }
+    const userTurn = ctx.event.type === 'chat.message';
+    const text = userTurn ? (ctx.event.payload as { text: string }).text : ctx.event.type;
+    // `park` and `fail` wait for x.go first (a run_task wait, a confirmation).
+    if ((text === 'park' || text === 'fail') && ctx.resume?.event?.type !== 'x.go') {
+      port.catchUp(r.conversation.id);
+      return ctx.suspend({ type: 'x.go', on_timeout: 'fail' }, null);
+    }
+    if (text === 'fail') {
+      throw new NonRetryableError('the model is down');
+    }
+    const read = port
+      .catchUp(r.conversation.id, { stopBeforeMessage: !userTurn })
+      .map((e) => e.text);
+    port.release(r.conversation.id);
+    return { read, taken_from: r.taken_from ?? null };
+  };
+
+  beforeEach(() => {
+    onBusy = () => undefined;
     current = config([
       {
         name: 'assistant',
-        trigger: { kind: 'event', type: 'chat.message' },
+        trigger: { kind: 'event', type_any: ['chat.message', 'x.notice'] },
         action: shell,
-        concurrency: 2,
+        concurrency: 1,
       },
     ]);
     bus.dispatcher.setConfig(current);
-    const outcomes = new Map<string, unknown>();
-    let finish: () => void = () => undefined;
-    const gate = new Promise<void>((resolve) => (finish = resolve));
-    const key = { connector: 'chat', chat_id: '42' };
-    const ex = make({
-      shell: async (_a, ctx) => {
-        const port = ctx.conversations;
-        if (port === undefined) {
-          throw new Error('no conversations port');
-        }
-        const r = port.acquire(key);
-        if (r.status !== 'held') {
-          outcomes.set(ctx.run.id, r.status === 'busy' ? { busy: r.holder } : r.status);
-          return null;
-        }
-        const read = port.catchUp(r.conversation.id).map((e) => e.text);
-        outcomes.set(ctx.run.id, { held: read });
-        await gate;
-        // A message that came while the turn ran keeps the hold until it is read.
-        while (!port.release(r.conversation.id).released) {
-          read.push('(read at release)');
-        }
-        return read;
-      },
-    });
-    ex.start();
-    const say = (text: string, id: number): string => {
-      const r = bus.publish({
-        type: 'chat.message',
-        source: 'chat',
-        payload: { text, chat_id: '42', message_id: id },
-      });
-      if (r.status !== 'inserted') {
-        throw new Error('dup');
-      }
+  });
+
+  const status = (id: string): string | undefined => env.store.runs.getById(id)?.status;
+  const result = (id: string): unknown => env.store.runs.getById(id)?.result;
+  const entries = (): unknown[] => {
+    const conv = env.store.conversations.find(KEY);
+    return env.store.conversations.entries(conv?.id ?? 0).map((e) => [e.text, e.run_id]);
+  };
+
+  /** Publishes an event, dispatches it and returns the id of the assistant's run, if any. */
+  function send(type: string, payload: unknown = null): string {
+    const r = bus.publish({ type, source: 'chat', payload: payload as never });
+    if (r.status !== 'inserted') {
+      throw new Error('dup');
+    }
+    bus.dispatcher.drain();
+    return env.store.runs.getByTaskAndEvent('assistant', r.event.id)?.id ?? '';
+  }
+  let n = 0;
+  const say = (text: string): string =>
+    send('chat.message', { text, chat_id: '42', message_id: ++n });
+  /** Dispatches until every run has settled: a lifecycle event can end another run's wait. */
+  async function settle(ex: Executor): Promise<void> {
+    for (let i = 0; i < 10; i++) {
       bus.dispatcher.drain();
-      return r.event.id;
+      await ex.idle();
+    }
+  }
+
+  it('reads a message that came while the holder waited in a later turn of its own', async () => {
+    const ex = make({ shell: protocol });
+    ex.start();
+    const a = say('park');
+    await until(() => status(a) === 'waiting');
+    const b = say('second');
+    await until(() => status(b) === 'waiting'); // busy: parked behind a
+    send('x.go');
+    await settle(ex);
+    // a read b's message when it resumed: b was absorbed by a.
+    expect(result(a)).toEqual({ read: ['second'], taken_from: null });
+    expect(result(b)).toEqual({ absorbed_by: a });
+    expect(entries()).toEqual([
+      ['park', a],
+      ['second', a],
+    ]);
+  });
+
+  it('takes over when the holder is cancelled while it waits', async () => {
+    const ex = make({ shell: protocol });
+    ex.start();
+    const a = say('park');
+    await until(() => status(a) === 'waiting');
+    const b = say('second');
+    await until(() => status(b) === 'waiting');
+    await ex.cancel(a);
+    await settle(ex);
+    expect(status(a)).toBe('cancelled');
+    expect(result(b)).toEqual({ read: ['second'], taken_from: a });
+    expect(entries()).toEqual([
+      ['park', a],
+      ['second', b],
+    ]);
+  });
+
+  it('takes over when the holder fails', async () => {
+    const ex = make({ shell: protocol });
+    ex.start();
+    const a = say('fail');
+    await until(() => status(a) === 'waiting');
+    const b = say('second');
+    await until(() => status(b) === 'waiting');
+    send('x.go');
+    await settle(ex);
+    expect(status(a)).toBe('failed');
+    expect(result(b)).toEqual({ read: ['second'], taken_from: a });
+  });
+
+  it('takes over when the holder ends between busy and the park', async () => {
+    const ex = make({ shell: protocol });
+    ex.start();
+    const a = say('park');
+    await until(() => status(a) === 'waiting');
+    onBusy = (holder) => {
+      void ex.cancel(holder); // a waiting run is cancelled before this returns
     };
-    const first = env.store.runs.getByTaskAndEvent('assistant', say('hello', 1));
-    await until(() => outcomes.size === 1);
-    const second = env.store.runs.getByTaskAndEvent('assistant', say('one more thing', 2));
-    await until(() => outcomes.size === 2);
-    expect(outcomes.get(first?.id ?? '')).toEqual({ held: ['hello'] });
-    expect(outcomes.get(second?.id ?? '')).toEqual({ busy: first?.id });
-    finish();
-    await ex.idle();
-    expect(env.store.runs.getById(first?.id ?? '')?.result).toEqual(['hello', '(read at release)']);
-    const conv = env.store.conversations.find(key);
-    expect(conv?.held_by).toBeNull();
-    expect(env.store.conversations.entries(conv?.id ?? 0)).toMatchObject([
-      { text: 'hello', run_id: first?.id, message_id: '1' },
-      { text: 'one more thing', run_id: first?.id, message_id: '2' },
+    const b = say('second');
+    await settle(ex);
+    expect(status(a)).toBe('cancelled');
+    expect(result(b)).toEqual({ read: ['second'], taken_from: a });
+  });
+
+  it('runs a turn whose trigger is not a chat event, and leaves a person message to its own run', async () => {
+    const ex = make({ shell: protocol });
+    ex.start();
+    const a = say('park');
+    await until(() => status(a) === 'waiting');
+    const notice = send('x.notice', { what: 'backup failed' });
+    await until(() => status(notice) === 'waiting');
+    const b = say('second');
+    await until(() => status(b) === 'waiting');
+    await ex.cancel(a);
+    await settle(ex);
+    expect(env.store.runs.getById(notice)).toMatchObject({
+      status: 'succeeded',
+      result: { read: [] },
+    });
+    expect(env.store.runs.getById(b)).toMatchObject({
+      status: 'succeeded',
+      result: { read: ['second'] },
+    });
+    expect(entries()).toEqual([
+      ['park', a],
+      ['second', b],
     ]);
   });
 });

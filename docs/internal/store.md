@@ -164,27 +164,49 @@ joined by AND, so no input is read as query syntax.
 ## Conversations
 
 `store/conversations.ts` holds the SQL; `bindConversations()` makes the port the
-executor hands each run as `ctx.conversations`, bound to that run's id and trigger. Each
-call is one `BEGIN IMMEDIATE` transaction, and better-sqlite3 runs it without a yield, so a
-check and the write that depends on it cannot be split by another turn.
+executor hands each run as `ctx.conversations`, bound to that run's id, task and trigger.
+Each call is one `BEGIN IMMEDIATE` transaction, and better-sqlite3 runs it without a yield,
+so a check and the write that depends on it cannot be split by another turn.
 
-- `acquire(key)` finds or creates the conversation and takes its hold. A new one starts
-  just before the run's trigger (`cursor = trigger.seq - 1`), not at the start of the event
-  history. It answers `held` (also when the run held it already, as after a wait or a
-  retry; `taken_from` names a previous holder that is no longer `queued`, `running` or
-  `waiting`, or no longer exists), `busy` with the active holder, or `read` with the run
-  that already read the trigger.
-- `catchUp(id)` (holder only) reads `chat.message`, `chat.reply` and `chat.sent` events
-  past the cursor whose `payload.chat_id` is the chat's, from the conversation's connector
-  or from a source that is no configured connector (the API, `oa emit`), in `seq` order;
-  records each and moves the cursor. A `chat.sent` whose `ref` matches an entry a runner
-  appended adds nothing: the reply and its parts are that entry. `chat.reply` keys on the
-  answer's own message id, since its `message_id` is the question's.
-- `append(id, entry)` (holder only) returns the existing entry on any of the unique keys.
-- `release(id)` reads what is unread in the same transaction: a new `user` entry keeps
-  the hold and is returned, other entries are recorded and the hold goes. So a message
-  whose run was told `busy` is always read by the holder. `force` lets go without reading;
-  what is unread waits for the next turn.
+- `acquire(key)` finds or creates the conversation and takes its hold. It answers:
+  - `read` with the run that read the caller's trigger: an entry for the trigger exists
+    and names another run. The caller was absorbed and ends.
+  - `busy` with the holder's run id and task: another run that is `queued`, `running` or
+    `waiting` holds it.
+  - `held` otherwise. `taken_from` names a previous holder that is no longer active or no
+    longer exists. `turn_started` says the caller already read its own trigger in an earlier
+    attempt, so it resumes its turn from `entries(id, { run_id })`.
+
+  A new conversation starts just before the earliest of its chat events that started an
+  active run of the caller's task, or before the trigger, not at the start of the event
+  history. So a run adopted before the run of an earlier message loses nothing. When the
+  caller holds and the cursor already passed its trigger unread, the trigger is recorded
+  then: a holder's own message is never skipped, though it may then follow later entries.
+- `catchUp(id, { stopBeforeMessage })` (holder only) reads `chat.message`, `chat.reply` and
+  `chat.sent` events past the cursor whose `payload.chat_id` is the chat's, from the
+  conversation's connector or from a source that is no configured connector (the API, `oa
+  emit`), in `seq` order, records each and moves the cursor. With `stopBeforeMessage` it
+  stops before the first unread `chat.message`, which belongs to that message's own run: an
+  event turn reads this way, since it may not act on a person's message. A `chat.sent`
+  whose `ref` matches an entry a runner appended adds nothing; if its parts were read before
+  the runner appended the entry, `entries` and `search` leave them out. `chat.reply` keys on
+  the answer's own message id, since its `message_id` is the question's. The read scans the
+  chat events past the cursor of every chat: about 130 ms behind 300,000 events of other
+  chats, inside the write lock.
+- `append(id, entry)` (holder only) returns `{ entry, created }`: an entry under a used key
+  comes back with `created: false`, and a different role, kind or text under that key throws.
+- `release(id)` lets go; it does nothing when the run does not hold it.
+- `keyFor(eventId, connector)` resolves an event to the conversation whose chat event is the
+  root of its chain (`events.root_id`), for an event turn.
+
+The `chat` runner's protocol keeps every message answered without a turn lock. A run
+told `busy` does not end: it parks through `ctx.suspend` on `task.<holder_task>.*` with
+`payload.run_id == '<holder>'`, which the executor publishes however the holder ends
+(succeeded, failed, cancelled, failed by recovery), and acquires again when it resumes. The
+wait's backlog check covers a holder that ended between the answer and the park. A holder
+reads every message that arrived before it calls `catchUp`; the run of such a message
+then gets `read` and ends. A message that arrives after the holder's last `catchUp` stays
+unread until its own run takes the hold.
 
 ## Ids
 
