@@ -11,8 +11,8 @@ turns; see [`agent-action.md`](agent-action.md). The user-facing pages are
 ## The port
 
 `llm/types.ts`, `LlmPort`, implemented by `llm/service.ts` (`LlmService`): `call`,
-`decide`, `submitBatch`, `batchResult`, `pollBatches`, `checkBudget`, `record`,
-`readSystemFile`, `providers`, plus the `defaults` it was configured with. Runners see
+`decide`, `converse`, `submitBatch`, `batchResult`, `pollBatches`, `checkBudget`,
+`record`, `readSystemFile`, `providers`, plus the `defaults` it was configured with. Runners see
 nothing else: no SDK, no store, no provider key. The invariants:
 
 - Every call is priced, checked against the run's cap and the daily cap, and written
@@ -21,10 +21,14 @@ nothing else: no SDK, no store, no provider key. The invariants:
 - The service resolves the provider's `api_key` and `headers` secrets per call and
   hands them to a freshly built adapter; keys never reach a runner, a log line or an
   error message.
+- `call`, `decide` and `converse` share one path, `LlmService.execute()`: the precheck,
+  the in-flight hold, the adapter call, the ledger row, the breaker, the log line and the
+  post-hoc check. They differ only in the adapter method and the worst-case estimate.
 - Provider adapters (`llm/anthropic.ts`, `llm/openai.ts`, `llm/openrouter.ts`, the
   shared `llm/openai-compat.ts`) map one request shape to one vendor SDK and back,
-  and nothing more. `llm/testing.ts` has `fakeLlmPort`, `fakeProviderFactory()` and
-  `recordingFetch()` for tests; nothing in `npm test` reaches a provider.
+  and nothing more. `llm/testing.ts` has `fakeLlmPort`, `fakeProviderFactory()`,
+  `fakeConverseResponse()` and `recordingFetch()` for tests; nothing in `npm test`
+  reaches a provider.
 - The service survives a reload through `configure()`: providers, pricing, defaults,
   budgets and the batch interval change live.
 
@@ -55,7 +59,9 @@ not contain `${`), renders `input`, takes the smaller of the action's and the ta
    day's ledger sum (UTC day, `pricing.ts`) has reached `budgets.daily_usd`, or when
    that sum plus what is held in flight reaches it (see [The daily
    breaker](#the-daily-breaker)), and with
-   `BudgetExceededError('task')` when the run has already spent its cap. When the
+   `BudgetExceededError('task')` when the run has already spent its cap. A call that
+   carries `taskDailyUsd` is also checked against [its task's daily
+   cap](#a-tasks-daily-cap). When the
    model has a table price, the worst case is also checked (`estimateCallUsage()` in
    `pricing.ts`): the system prompt at the cache-write price, because it is sent as a
    cacheable block and a cache miss bills it so; the input and the JSON of
@@ -116,6 +122,123 @@ what the provider bills when the request was cut off early or not billed at all:
 errs on the safe side. A call that fails without an abort (a connection error, a 5xx)
 writes no row.
 
+## A task's daily cap
+
+`LlmCall.taskDailyUsd` and `ConverseCall.taskDailyUsd` set a cap per UTC day for one task.
+The action that makes the call sets it (the `chat` action's per-day budget). The precheck
+(`checkTaskDaily()`) adds up the task's ledger rows since UTC midnight
+(`LedgerStore.sumForTaskSince`, index `ledger_task_ts`), the worst case its calls hold in
+flight (`inFlight` entries carry their task) and what its batches reserve
+(`BatchStore.reservedUsdForTask`). It refuses with `BudgetExceededError('task_daily')` when
+that sum reaches the cap, or when the call's own worst case would take it over. The
+refusal comes before the provider is contacted, counts in
+`oa_budget_exceeded_total{scope="task_daily"}`, and publishes no event: the caller tells
+the user why it is quiet. Like the run cap, it is derived from the ledger, so retries and
+a restart change nothing. Unlike the run cap, it has no post-hoc check, because the next
+call's precheck already sees the row. Calls without the field have no task cap; the global
+daily cap is checked first either way.
+
+## Tool-use conversations (`converse`)
+
+`LlmPort.converse(ConverseCall)` is one call of a tool loop. The caller (the `chat`
+action) runs the tool calls and calls again with the results. Each call is priced,
+budgeted and ledgered like `call`, and logged as `llm.converse` with `stop_reason` and
+`tool_calls` (a count, never the text). The adapter method `converse` is optional, like
+`decide`: a provider type without it fails with `ProviderUnavailableError` before
+anything is ledgered. Only the Anthropic adapter has it.
+
+The request (`llm/types.ts`):
+
+- `system`: ordered `SystemBlock`s `{text, cache?}`, static for the conversation.
+- `messages`: oldest first. A user turn holds `text` and `tool_result` parts
+  (`toolCallId`, `content`, `isError?`). An assistant turn holds `text`, `toolCalls` and
+  the `raw` content the provider returned. The caller appends each response as
+  `{role: 'assistant', text, toolCalls, raw}` and its results and new user text as user
+  turns, in any grouping; it never edits or removes a turn.
+- `tools`: `{name, description, inputSchema}`, sent unchanged on every call of a
+  conversation.
+- `toolChoice`: `auto` (the default; the model decides) or `none` (text only, for the
+  closing message after `max_tool_calls`). `none` keeps `tools` as they are, so the
+  system and tools cache and the history's thinking stay valid; the API re-reads the
+  messages for that one call.
+- `cache: true` on a system block or a message ends a cacheable prefix there.
+
+The tool loop in progress (`toolLoopStart()` in `llm/conversation.ts`) is computed, not
+marked by the caller: it starts after the last user message that, as sent, carries no tool
+result, that is the last one that does not follow an assistant turn with tool calls. A user
+message that arrives with or after the results of the previous turn's calls continues the
+loop. Its assistant turns are replayed with their thinking; the worst-case estimate uses
+the same rule.
+
+The response has `text`, `toolCalls` (`{id, name, input}`), `raw`, `usage` and a
+`stopReason` that adds `tool_use` to the usual ones. Run the tool calls only on
+`tool_use`: after `max_tokens` a call may be cut off. The turn can be stored either way,
+because a call that never got a result is answered as not run (below). `raw` is
+`{format, content}` in plain JSON (the Anthropic adapter round-trips it through
+`JSON.stringify`), so a turn stored in the database and read back produces the same request
+as the one kept in memory.
+
+The worst case (`estimateConverseUsage()` in `pricing.ts`) is a cache miss. Everything
+sent is counted in render order (the tool-use system prompt, `TOOL_USE_SYSTEM_TOKENS` =
+700 whenever there are tools, then the tools, the system blocks and the messages): what
+lies up to the last cache mark at the cache-write price, the rest at the input price, plus
+`maxTokens` of output. A turn of the loop in progress counts with its raw content, because
+its thinking goes back to the provider; an earlier turn counts with its text and tool
+calls. The 700 tokens cover Anthropic's tool-use system prompt (286 to 675 tokens on the
+current models) with room for the short results the adapter adds for unanswered calls.
+Within one tool loop, calls seconds apart read the cached prefix at a tenth of the input
+price, so they cost well under the worst case. The first call of a turn usually does not:
+the caller rebuilds the tail of the context per turn, the previous loop's turns lose their
+thinking (below), and messages arrive minutes to hours apart, past the cache's lifetime.
+Budget a turn's first call at close to its worst case.
+
+Anthropic (`converseParams()` in `anthropic.ts`), checked against the platform docs on
+preserved thinking, prompt caching and tool-use pricing on 2026-12-16. Whatever the
+history holds, the adapter sends a valid request:
+
+- Thinking and effort as for `call`: adaptive thinking and `output_config.effort` on
+  Sonnet/Opus 5, neither on Haiku 4.5. `toolChoice: 'none'` becomes `tool_choice: {type:
+  'none'}`, which the API accepts with thinking; `auto` sends no `tool_choice`.
+- Consecutive user messages are sent as one user turn: its `tool_result` blocks first, in
+  the order of the previous assistant turn's calls, then its text, as the API requires.
+  Blank text parts are dropped, and a blank tool result is sent without content.
+- Every tool call gets a result in the next user turn. A call without one (a stop at
+  `max_tokens` mid call, a crash between storing the turn and its results, a partial set
+  of parallel results, a history that ends with the calling turn) gets
+  `{is_error: true, content: NOT_RUN}`. A result whose id the previous assistant turn did
+  not call is dropped, and so is a second result for the same id. Otherwise each would be
+  a 400 on every later call of the conversation.
+- The last turn sent must be a user turn: no prefill. A history that ends with an
+  assistant turn without tool calls, or with a user message that has only blank text, is
+  refused with `NonRetryableError` before anything is sent.
+- Replay: an assistant turn with `raw.format === 'anthropic'` in the loop in progress goes
+  back exactly as the API returned it, thinking blocks included (empty ones too); within a
+  tool loop the API needs them unchanged. Earlier turns go back without their `thinking`
+  and `redacted_thinking` blocks. The API allows leaving out the oldest thinking blocks of
+  a conversation but not one between others, and the models with preserved thinking (Opus
+  5.5, Sonnet 5.5 and later) reject or misuse a block whose prefix changed; the loop is
+  always a trailing run of turns, so both hold. The cost: the first call of a new turn
+  changes the previous loop's turns and rewrites the cache from there, also on Sonnet 5
+  and Opus 5, which would keep the thinking. A turn in another format goes back as its text
+  and tool calls. A turn left with no blocks is skipped, and the user turns around it are
+  sent as one.
+- Cache marks become `cache_control: {type: 'ephemeral'}` on the last block of each marked
+  system block or sent turn that can carry one: not a thinking block, and not a blank text
+  block. A mark on a user message merged with the next moves to the end of the merged turn.
+  The API takes at most four per request: the adapter keeps the first mark, which covers
+  the static prefix every call shares, and the last three. Tools render before `system`, so
+  a mark on a system block caches them too. A prefix under the model's minimum (512 tokens
+  on Opus 5, 1 024 on Sonnet 5, 4 096 on Haiku 4.5) is not cached and costs no write.
+- `stop_reason` `tool_use` maps to `tool_use`, `pause_turn` (server tools only, which are
+  never sent) to `other`, the rest as for `call`.
+
+Fakes: `fakeProviderFactory(respond, decide, poll, converse)` gives the fake adapter a
+`converse` when the fourth argument is a function of the request or a list of responses
+answered in order, and records each request, copied at the call, in `converses`.
+`fakeLlmPort({respondConverse})` does the same at the port and prices each answer at
+$0.001. `fakeConverseResponse({text, toolCalls, ...})` builds a response whose stop reason
+follows from its tool calls.
+
 ## The daily breaker
 
 `budgets.daily_usd` is derived from the ledger per UTC day, so a restart changes
@@ -174,7 +297,8 @@ in an error message.
   `claude-sonnet-5*`, `claude-opus-5*`); Haiku 4.5 gets neither. Usage maps
   `input_tokens`, `output_tokens`, `cache_read_input_tokens`,
   `cache_creation_input_tokens`. Also `submitBatch`/`pollBatch` over
-  `client.messages.batches` (below).
+  `client.messages.batches` (below) and `converse` ([Tool-use
+  conversations](#tool-use-conversations-converse)).
 - **OpenAI** (`openai.ts`): one non-streaming `responses.create` with `instructions`
   for the system prompt (prefix caching is the vendor's, from 1024 tokens), `input`,
   `max_output_tokens`, `text.format = {type: 'json_schema', name: 'output', schema,
@@ -278,8 +402,9 @@ row was written loses track of it, and the retry submits again.
 
 `oa_model_calls_total`, `oa_model_tokens_total{direction}`,
 `oa_model_cost_usd_total`, `oa_model_spend_today_usd`, `oa_model_daily_budget_usd`,
-`oa_budget_exceeded_total{scope}`, `oa_llm_batches_total{provider,status}`,
-`oa_llm_batches_pending` (`metrics.ts`). Log events: `llm.call`, `llm.decide`,
+`oa_budget_exceeded_total{scope}` (`daily`, `task`, `task_daily`),
+`oa_llm_batches_total{provider,status}`, `oa_llm_batches_pending` (`metrics.ts`). Log
+events: `llm.call`, `llm.decide`, `llm.converse`,
 `llm.batch_submitted`, `llm.batch_reused`, `llm.batch_ended`, `llm.batch_orphaned`,
 `llm.batch_abandoned`, `budget.exceeded`.
 

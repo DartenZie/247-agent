@@ -379,7 +379,7 @@ export class Metrics {
   );
   readonly budgetExceeded = this.registry.counter(
     'oa_budget_exceeded_total',
-    'Calls refused or runs failed over a budget, by scope (daily, task)',
+    'Calls refused or runs failed over a budget, by scope (daily, task, task_daily)',
     ['scope'],
   );
   readonly spendToday = this.registry.gauge(
