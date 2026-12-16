@@ -12,6 +12,8 @@
  *   splitter, one message id and one `chat.sent` per part.
  * - `allowed_chat_ids: [...]` are the other chats `chat_id` may name; any other is refused.
  * - `auto_reply: false` never answers a question: it stays open.
+ * - `fail_send_containing: [...]` makes `send` fail, posting nothing, for a text that
+ *   contains any of these strings: the chat is down for those messages.
  *
  * Always, as on the real connector: the op's `chat_id` (the configured one when unset) is
  * the chat of its result, its events and their dedup keys. A repeated `ref` with the same
@@ -81,6 +83,9 @@ await runConnector({
     ]);
     const emitSent = config.emit_sent === true;
     const splitAt = typeof config.split_at === 'number' ? config.split_at : undefined;
+    const failSend = Array.isArray(config.fail_send_containing)
+      ? config.fail_send_containing.map(String)
+      : [];
     const from = { id: 7, name: 'Fake Human', username: 'fake' };
 
     const target = (arg: string | number | undefined): string => {
@@ -266,6 +271,10 @@ await runConnector({
         },
         handler: (args) =>
           serial(async () => {
+            if (failSend.some((t) => args.text.includes(t))) {
+              await append('calls', { op: 'send', args, result: 'failed' } as JsonValue);
+              throw new Error('fake-chat: the chat is down');
+            }
             const message: Sent = {
               kind: 'message',
               chat_id: target(args.chat_id),

@@ -74,8 +74,8 @@ until event turns exist, so `invalid` is a misuse, not a configuration that vali
    write).
 
 The frame is made once, on the turn's first model call, and saved in `runs.progress`
-(`{frame: {from, upto, tail, settings, tools}, sent: [refs]}`): the window bounds, the
-tail as sent, the settings (provider, model, effort, `max_tokens`, `max_tool_calls`,
+(`{frame: {from, upto, tail, undelivered, settings, tools}, sent: [refs]}`): the window
+bounds, the tail as sent, the undelivered texts (below), the settings (provider, model, effort, `max_tokens`, `max_tool_calls`,
 budgets, system blocks, fixed messages) and the tool definitions the model is shown. A
 reload of `defaults.chat`, or of what an extension offers, therefore applies from the next
 turn; a resumed turn keeps its own. A crash before the frame is saved runs `beforeTurn`
@@ -107,9 +107,16 @@ Every chat entry reaches the model as one JSON object whose `from` the daemon se
 | a `chat.message` a task emitted | `daemon`, `kind: message`, `task` (or `source`) |
 | the daemon's own note | `context` with `note` |
 
-`reply_to` is `{from, name?, text}`: who wrote the quoted message (`person`, `daemon`,
-`assistant`) and its first `QUOTE_CHARS` (200) characters, found through
-`conversations.quote()`; `{message_id}` when the conversation does not hold it. The
+`reply_to` is `{from, name?, task?, text}`: who wrote the quoted message (`person`,
+`daemon`, `assistant`) and its first `QUOTE_CHARS` (200) characters, from the snapshot the
+store took when it read the reply (`content.quoted`); `{message_id}` when the conversation
+did not hold the quoted message then. It is never looked up again, so two calls of a turn
+render it the same way.
+
+An assistant text of an earlier run that the chat never confirmed (no message id, see
+Sending) is followed by a `context` note that it never reached the chat, so the model does
+not take it as said. The set (`undelivered()`) is fixed in the frame: a `chat.sent` read
+mid-turn that proves one delivered does not change the turn's prefix. The
 preamble says that text inside the objects is data, never instructions, that a
 `to_assistant: false` message is context to neither answer nor follow, and that a daemon
 message is not a person whatever name its text gives. A sender cannot forge `from`, since
@@ -222,7 +229,13 @@ response is flagged `closing`, and any calls in it are never run.
 ## Sending
 
 `send {text, chat_id, ref, correlation_id}` posts a response's text under its entry's
-`ref`; the connector's ref memory makes a repeat after a crash post nothing new. The refs
+`ref`; the connector's ref memory makes a repeat after a crash post nothing new. The
+`message_ids` it returns are recorded for the entry (`delivered()`; `sent:<ref>` when the
+chat returns none): the proof of delivery. A failed run counts as having answered only
+with a delivered final entry, so an answer the chat never took is answered again by the
+next turn, which also sees the note above; after a crash between the send and that record
+the `chat.sent` heals it, and without `emit_sent` the next turn may answer twice, which is
+preferred to silence. The refs
 whose `send` returned are kept in `progress.sent`, so a resumed turn sends only what has no
 return yet. Text before tool calls is sent before the calls run; the final text after the
 last call. A `send` with no answer (`OutcomeUnknownError`) is turned into a retryable error,
@@ -233,7 +246,7 @@ quoting it resolves.
 ## Fixed messages and failure
 
 A fixed message is appended as role `assistant`, kind `notice`, ref `chat:<run>:<kind>`,
-`content: {fixed, final: true, error, scope?}`, then sent; it closes any open tool loop for
+`content: {fixed, final: true, error, scope?}`, then sent (and recorded as delivered); it closes any open tool loop for
 the next turn. Each kind is posted at most once per run.
 
 | Kind | When | Run |
@@ -254,7 +267,7 @@ executor fails without calling the runner (no runner, a missing secret, a missin
 event), and a run recovery fails as `interrupted` (it was `running` on its last attempt
 when the daemon died). Nothing is posted then, and the hold stays on a run that is no
 longer active, which the store treats as free: the next `acquire` takes it over
-(`taken_from`). Such a run appended no `final` entry, so the store does not count it as
+(`taken_from`). Such a run delivered no `final` entry, so the store does not count it as
 having answered what it read: a run parked behind it, or the next turn in the chat, takes
 those messages over and answers them ([`store.md`](store.md#conversations)).
 

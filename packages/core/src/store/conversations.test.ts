@@ -440,20 +440,21 @@ describe('the conversations port', () => {
     ]);
   });
 
-  it('leaves a message to the run that read it when that run answered before it failed, or is gone', () => {
+  it('leaves a message to the run that read it when that run delivered an answer before it failed, or is gone', () => {
     const first = message('one');
     const a = hold(first);
     const m2 = message('two');
     const b = port(run(m2));
     a.ctx.catchUp(a.id);
-    // Its failure message answers the turn.
-    a.ctx.append(a.id, {
+    // Its failure message answers the turn once the chat has it.
+    const notice = a.ctx.append(a.id, {
       role: 'assistant',
       kind: 'notice',
       ref: `chat:${a.runId}:failure`,
       text: 'Sorry.',
       content: { fixed: 'failure', final: true },
-    });
+    }).entry;
+    a.ctx.delivered(a.id, notice.id, ['3001']);
     store.runs.setStatus(a.runId, 'failed', { finished_at: now });
     expect(b.acquire(KEY)).toMatchObject({ status: 'read', by: a.runId });
     store.runs.deleteByIds([a.runId]);
@@ -466,17 +467,59 @@ describe('the conversations port', () => {
     const m2 = message('two');
     const b = port(run(m2));
     a.ctx.catchUp(a.id);
-    // A reply that was not final (it called a tool), then a crash on the last attempt.
+    // A final reply recorded but never delivered (the chat was down, or a crash came
+    // first), then the run failed.
     a.ctx.append(a.id, {
       role: 'assistant',
       kind: 'reply',
       ref: `chat:${a.runId}:1`,
-      text: 'Looking.',
-      content: { stop_reason: 'tool_use' },
+      text: 'Here you go.',
+      content: { stop_reason: 'end', final: true },
     });
     store.runs.setStatus(a.runId, 'failed', { finished_at: now });
     expect(b.acquire(KEY)).toMatchObject({ status: 'held' });
     expect(b.catchUp(a.id)).toEqual([]);
+  });
+
+  it('lists the assistant texts of other runs that the chat never confirmed', () => {
+    const first = message('one');
+    const a = hold(first);
+    a.ctx.catchUp(a.id);
+    const append = (ref: string, text: string) =>
+      a.ctx.append(a.id, { role: 'assistant', kind: 'reply', ref, text }).entry;
+    const sentOne = append('r1', 'delivered by send');
+    const healed = append('r2', 'delivered, seen as chat.sent');
+    const lost = append('r3', 'lost');
+    a.ctx.delivered(a.id, sentOne.id, ['3001']);
+    sent('delivered, seen as chat.sent', { ref: 'r2', message_id: 3002 });
+    a.ctx.catchUp(a.id);
+    expect(a.ctx.undelivered(a.id, 0, lost.id, 'run_other')).toEqual([lost.id]);
+    expect(a.ctx.undelivered(a.id, 0, lost.id, a.runId)).toEqual([]);
+    expect(healed.id).toBeLessThan(lost.id);
+  });
+
+  it('stores what a reply quotes when it is read, so a later change does not alter it', () => {
+    const first = message('hi');
+    const { ctx, id, runId } = hold(first);
+    ctx.catchUp(id);
+    const answer = ctx.append(id, {
+      role: 'assistant',
+      kind: 'reply',
+      ref: `chat:${runId}:1`,
+      text: 'x'.repeat(250),
+      content: { final: true },
+    }).entry;
+    ctx.delivered(id, answer.id, ['3001']);
+    message('re: answer', { reply_to: 3001 });
+    message('re: unknown yet', { reply_to: 3009 });
+    message('re: hi', { reply_to: (first.payload as { message_id: number }).message_id });
+    sent('late', { message_id: 3009 });
+    const read = ctx.catchUp(id).filter((e) => e.role === 'user');
+    expect(read.map((e) => (e.content as { quoted: unknown }).quoted)).toEqual([
+      { role: 'assistant', text: `${'x'.repeat(200)}\n[cut: 50 more characters]` },
+      null,
+      { role: 'user', name: 'Miro', text: 'hi' },
+    ]);
   });
 
   it("records a workflow's chat.message as the daemon's, with its sender", () => {

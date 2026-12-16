@@ -477,9 +477,11 @@ class Turn {
     for (const ext of this.extensions) {
       Object.assign(extra, await ext.tail?.(this.turn, this.cfg, this.ctx));
     }
+    const upto = newest.at(-1)?.id ?? from;
     const frame: Frame = {
       from,
-      upto: newest.at(-1)?.id ?? from,
+      upto,
+      undelivered: this.conversations.undelivered(this.conv.id, from, upto, this.runId),
       tail: tailText(new Date(), serverTimeZone(), window, extra),
       settings,
       tools: [...this.tools.values()].map(toolDefinition),
@@ -608,7 +610,7 @@ class Turn {
       provider: s.provider,
       model: s.model,
       system: s.system,
-      messages: turnMessages(entries, frame, (id) => this.conversations.quote(this.conv.id, id)),
+      messages: turnMessages(entries, frame),
       tools: frame.tools,
       ...(hasTools ? { toolChoice } : {}),
       maxTokens: s.maxTokens,
@@ -674,24 +676,35 @@ class Turn {
     if (text.trim() === '' || ref === null || (this.progress.sent ?? []).includes(ref)) {
       return;
     }
-    await this.send(text, ref, this.ctx.signal);
+    await this.send(entry, this.ctx.signal);
     this.progress.sent = [...(this.progress.sent ?? []), ref];
     this.save();
     await this.step('sent');
   }
 
-  private async send(text: string, ref: string, signal: AbortSignal): Promise<void> {
+  /**
+   * Posts an entry's text under its `ref`, then records the message ids the chat returned:
+   * the proof of delivery that makes a failed run's answer count (`store.md`) and lets a
+   * reply quote it. A chat that returns no id is recorded as `sent:<ref>`.
+   */
+  private async send(entry: ConversationEntry, signal: AbortSignal): Promise<void> {
+    const ref = entry.ref ?? '';
     const args = {
-      text,
+      text: entry.text ?? '',
       chat_id: this.conv.chat_id,
       ref,
       correlation_id: this.ctx.event.correlation_id,
     };
     try {
-      await callConnector(this.connectors, this.cfg.connector, 'send', args, {
-        signal,
-        timeoutMs: SEND_TIMEOUT_MS,
-      });
+      const out = obj(
+        await callConnector(this.connectors, this.cfg.connector, 'send', args, {
+          signal,
+          timeoutMs: SEND_TIMEOUT_MS,
+        }),
+      );
+      const listed = Array.isArray(out?.message_ids) ? out.message_ids : [out?.message_id];
+      const ids = listed.map((id) => idText(id ?? undefined)).filter((id) => id !== null);
+      this.conversations.delivered(this.conv.id, entry.id, ids.length > 0 ? ids : [`sent:${ref}`]);
     } catch (err) {
       if (err instanceof OutcomeUnknownError) {
         // The ref makes a repeat safe: the connector finds the first message.
@@ -898,7 +911,7 @@ class Turn {
       await this.step('fixed_recorded');
       return this.endFixed(entry, contentOf(entry));
     }
-    await this.send(entry.text ?? '', entry.ref ?? '', signal);
+    await this.send(entry, signal);
     return this.endFixed(entry, contentOf(entry), true);
   }
 

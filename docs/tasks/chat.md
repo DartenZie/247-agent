@@ -159,10 +159,11 @@ Three situations post a fixed message instead of a model's answer, with no model
 | the model refuses to answer | `refusal` | succeeds, with the message as `reply` |
 
 Write the messages in the language of your chat. A failure message covers the whole
-turn and is posted once. It needs the turn's own run to end the turn: when the daemon
-dies on the turn's last attempt, the run fails as `interrupted` and nothing is posted.
-The messages that turn read are then answered by the next turn in that chat, which starts
-with the next message or with a run that was waiting for the conversation.
+turn and is posted once. When nothing reached the chat, because the chat was down or the
+daemon died on the turn's last attempt, the messages that turn read are answered by the
+next turn in that chat, which starts with the next message or with a run that was waiting
+for the conversation. That turn knows its earlier answer never arrived. In rare cases
+after a crash, the same question may be answered twice.
 
 ## Retries, restarts and timeouts
 

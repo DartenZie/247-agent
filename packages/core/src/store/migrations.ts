@@ -277,7 +277,8 @@ export const MIGRATIONS: readonly string[] = [
   // What the chat action needs to read a conversation. `addressed` says whether a person's
   // message passed the reading task's trigger (0: context only), judged when it was read,
   // since the event may be gone later. `conversation_message_ids` maps the chat's message
-  // ids of what a runner sent (each part) to its entry, so a reply quoting it resolves.
+  // ids of what a runner sent (each part) to its entry: the proof it was delivered, and how
+  // a reply quoting it resolves. What runners appended before it is taken as delivered.
   `
   ALTER TABLE conversation_entries ADD COLUMN addressed INTEGER;
   CREATE TABLE conversation_message_ids (
@@ -287,6 +288,9 @@ export const MIGRATIONS: readonly string[] = [
     PRIMARY KEY (conversation_id, message_id)
   );
   CREATE INDEX conversation_message_ids_entry ON conversation_message_ids(entry_id);
+  INSERT INTO conversation_message_ids (conversation_id, message_id, entry_id)
+    SELECT conversation_id, 'legacy:' || id, id FROM conversation_entries
+    WHERE role = 'assistant' AND event_id IS NULL AND COALESCE(text, '') <> '';
   `,
 ];
 

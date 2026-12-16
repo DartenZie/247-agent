@@ -219,6 +219,17 @@ export interface ConversationsPort {
    * conversation does not have it.
    */
   quote(conversationId: number, messageId: string): ConversationEntry | undefined;
+  /**
+   * Records that the chat holds entry `entryId` under `messageIds` (what `send` returned):
+   * the proof that it was delivered. Idempotent; a `chat.sent` for the entry's `ref` records
+   * the same mapping.
+   */
+  delivered(conversationId: number, entryId: number, messageIds: readonly string[]): void;
+  /**
+   * The assistant entries with text in `from..upto`, other than `runId`'s, that the chat
+   * never confirmed: no message id maps to them.
+   */
+  undelivered(conversationId: number, from: number, upto: number, runId: string): number[];
   get(conversationId: number): ConversationRecord | undefined;
   /** Entries in order, oldest first. */
   entries(conversationId: number, filter?: EntryFilter): ConversationEntry[];
@@ -307,7 +318,23 @@ const VISIBLE = `NOT (e.event_id IS NOT NULL AND e.ref IS NOT NULL AND EXISTS (
 const ANSWERED = (conv: string, run: string): string => `EXISTS (
   SELECT 1 FROM conversation_entries a
   WHERE a.conversation_id = ${conv} AND a.run_id = ${run} AND a.role = 'assistant'
-    AND json_extract(a.content, '$.final') = 1)`;
+    AND json_extract(a.content, '$.final') = 1
+    AND EXISTS (SELECT 1 FROM conversation_message_ids m WHERE m.entry_id = a.id))`;
+
+/** Characters of a quoted message kept with the message that quotes it. */
+export const QUOTE_CHARS = 200;
+
+/**
+ * What a person's message quotes, as stored with it when it is read (`content.quoted`): the
+ * quoted entry's role, the sender's name or source, and its first `QUOTE_CHARS` characters.
+ * Fixed at read time, so the model input of a turn never changes under it.
+ */
+export interface QuotedMessage {
+  role: ConversationRole;
+  name?: string;
+  sender?: string;
+  text: string;
+}
 
 /** The run a port is bound to. */
 export interface BoundRun {
@@ -362,6 +389,7 @@ export class ConversationStore {
   private readonly entryByRefStmt: Statement;
   private readonly mapIdStmt: Statement;
   private readonly mappedStmt: Statement;
+  private readonly undeliveredStmt: Statement;
   private readonly entryByMessageStmt: Statement;
   private readonly entryByEventStmt: Statement;
   private readonly entryByToolStmt: Statement;
@@ -452,6 +480,15 @@ export class ConversationStore {
       `SELECT e.* FROM conversation_message_ids m JOIN conversation_entries e ON e.id = m.entry_id
        WHERE m.conversation_id = ? AND m.message_id = ?`,
     );
+    this.undeliveredStmt = db
+      .prepare(
+        `SELECT e.id FROM conversation_entries e
+         WHERE e.conversation_id = ? AND e.id BETWEEN ? AND ? AND e.role = 'assistant'
+           AND e.event_id IS NULL AND COALESCE(e.text, '') <> '' AND e.run_id IS NOT ?
+           AND NOT EXISTS (SELECT 1 FROM conversation_message_ids m WHERE m.entry_id = e.id)
+         ORDER BY e.id`,
+      )
+      .pluck();
     this.entryByMessageStmt = db.prepare(
       'SELECT * FROM conversation_entries WHERE conversation_id = ? AND message_id = ?',
     );
@@ -761,6 +798,10 @@ export class ConversationStore {
     if (!person) {
       rest.sender = event.source;
     }
+    const replyTo = event.type === 'chat.message' && person ? idText(payload.reply_to) : null;
+    if (replyTo !== null) {
+      rest.quoted = this.quotedSnapshot(conversationId, replyTo);
+    }
     const base = {
       conversation_id: conversationId,
       text: typeof text === 'string' ? text : null,
@@ -811,6 +852,46 @@ export class ConversationStore {
       return undefined;
     }
     return rowToEntry(this.entryByIdStmt.get(Number(info.lastInsertRowid)));
+  }
+
+  /** The quoted message as stored with the message that quotes it; null when unknown. */
+  private quotedSnapshot(conversationId: number, messageId: string): JsonValue {
+    const entry = this.quote(conversationId, messageId);
+    if (entry === undefined) {
+      return null;
+    }
+    const c = entry.content;
+    const content = c !== null && typeof c === 'object' && !Array.isArray(c) ? c : {};
+    const from = content.from;
+    const name =
+      from !== null && typeof from === 'object' && !Array.isArray(from) ? from.name : undefined;
+    const text = entry.text ?? '';
+    const out: QuotedMessage = {
+      role: entry.role,
+      text:
+        text.length <= QUOTE_CHARS
+          ? text
+          : `${text.slice(0, QUOTE_CHARS)}\n[cut: ${String(text.length - QUOTE_CHARS)} more characters]`,
+    };
+    if (entry.role === 'user' && typeof name === 'string') {
+      out.name = name;
+    }
+    if (typeof content.sender === 'string') {
+      out.sender = content.sender;
+    }
+    return out as unknown as JsonValue;
+  }
+
+  /** See `ConversationsPort.delivered`. */
+  delivered(conversationId: number, entryId: number, messageIds: readonly string[]): void {
+    for (const id of messageIds) {
+      this.mapIdStmt.run(conversationId, id, entryId);
+    }
+  }
+
+  /** See `ConversationsPort.undelivered`. */
+  undelivered(conversationId: number, from: number, upto: number, runId: string): number[] {
+    return this.undeliveredStmt.all(conversationId, from, upto, runId) as number[];
   }
 
   /** See `ConversationsPort.quote`. */
@@ -980,6 +1061,10 @@ export function bindConversations(
       store.release(id, bound.id);
     },
     quote: (id, messageId) => store.quote(id, messageId),
+    delivered: (id, entryId, messageIds) => {
+      store.delivered(id, entryId, messageIds);
+    },
+    undelivered: (id, from, upto, runId) => store.undelivered(id, from, upto, runId),
     get: (id) => store.getById(id),
     entries: (id, filter) => store.entries(id, filter),
     search: (id, query, o) => store.search(id, query, o?.limit),

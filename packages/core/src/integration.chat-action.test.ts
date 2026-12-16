@@ -48,6 +48,10 @@ const TERMINAL = ['succeeded', 'failed', 'cancelled'];
 interface RigOptions {
   /** `defaults.chat` as YAML flow. */
   chat?: string;
+  /** More of the fake chat's config, as YAML flow entries. */
+  chatConfig?: string;
+  /** The fake chat's `emit_sent`; on by default. */
+  emitSent?: boolean;
   /** The assistant task's action fields beyond kind and connector, as YAML flow entries. */
   action?: string;
   /** Extra task YAML (list items). */
@@ -81,7 +85,7 @@ connectors:
     exec: [node, ${FIXTURES}fake-chat.ts]
     emits: [chat.reply, chat.sent]
     ops: [send, ask, typing]
-    config: { emit_sent: true, delay_ms: 10, chat_id: "42", auto_reply: false }
+    config: { emit_sent: ${String(o.emitSent ?? true)}, delay_ms: 10, chat_id: "42", auto_reply: false${o.chatConfig === undefined ? '' : `, ${o.chatConfig}`} }
 `;
 
 const tasksYaml = (o: RigOptions): string => `
@@ -1064,6 +1068,130 @@ describe('chat action: a stop while waiting', () => {
     const runs = await r.finished(2);
     expect(runs[1]?.status).toBe('succeeded');
     expect(await r.posted()).toEqual(['Heard: start + hello?']);
+  });
+});
+
+describe('chat action: delivery', () => {
+  /** A context note that an earlier assistant text never reached the chat. */
+  const lostNote = (req: ConverseRequest): boolean =>
+    objects(req).some(
+      (o) => o.from === 'context' && String(o.note).includes('never reached the chat'),
+    );
+
+  it('hands the messages of a turn whose answer never reached the chat to the run parked behind it', async () => {
+    const r = new Rig({
+      tools: [waitTool],
+      // The chat is down for the first turn's answer and its failure message.
+      chatConfig: 'fail_send_containing: ["Heard:", "Sorry, something went wrong"]',
+      script: (req) => (lostNote(req) ? reply(`Again: ${said(req).join(' + ')}`) : parkScript(req)),
+    });
+    rig = r;
+    await r.boot();
+    await r.say('start');
+    await until(async () => (await r.runs())[0]?.status === 'waiting');
+    await r.say('also this');
+    await until(async () => (await r.runs())[1]?.status === 'waiting');
+    await r.api.emit({ type: 'test.go', source: 'api', payload: {} });
+    const runs = await r.finished(2);
+
+    expect(runs.map((x) => x.status)).toEqual(['failed', 'succeeded']);
+    // The failed send ends the run (the error is not retried) with the failure message,
+    // which the chat does not take either.
+    expect(runs[0]?.error).toMatch(/chat is down/);
+    expect(await r.posted()).toEqual(['Again: start + also this']);
+    expect(runs[1]?.result).toMatchObject({ reply: 'Again: start + also this' });
+    // The second turn's model was told its earlier answers never arrived.
+    const last = r.model.converses.at(-1)?.req;
+    expect(last === undefined ? false : lostNote(last)).toBe(true);
+  });
+
+  it('hands over the messages of a turn that crashed on its last attempt between recording and sending its answer', async () => {
+    const r = new Rig({
+      chat: '{ debounce: 300ms }',
+      script: (req) =>
+        lostNote(req)
+          ? reply(`Again: ${said(req).join(' + ')}`)
+          : reply(`Heard: ${said(req).join(' + ')}`),
+    });
+    rig = r;
+    const stop = stopAt(r, 'recorded', 1);
+    await r.boot(stop.onStep);
+    // Both messages are read by the first turn; the second one's run is queued behind it.
+    await r.say('start');
+    await r.say('also this');
+    await stop.stopped();
+    const db = new Database(join(r.dir, 'state.db'), { readonly: true });
+    const holder = db.prepare('SELECT held_by FROM conversations').pluck().get() as string;
+    db.close();
+    onLastAttempt(r.dir, holder);
+    await r.boot();
+    const runs = await r.finished(2);
+
+    expect(runs.map((x) => [x.id === holder, x.status])).toEqual([
+      [true, 'failed'],
+      [false, 'succeeded'],
+    ]);
+    // A duplicate answer would be acceptable here; silence is not.
+    expect(await r.posted()).toEqual(['Again: start + also this']);
+  });
+
+  it('records the ids send returns, so a reply quotes an answer without emit_sent', async () => {
+    rig = new Rig({
+      emitSent: false,
+      script: (req) => reply(`seen ${String(said(req).length)}`),
+    });
+    await rig.boot();
+    await rig.say('hello');
+    await rig.finished(1);
+    const calls = await rig.calls();
+    const id = (calls.find((c) => c.op === 'send') as unknown as { result: { message_id: number } })
+      .result.message_id;
+    await rig.say('why?', { reply_to: id });
+    await rig.finished(2);
+    const req = rig.model.converses[1]?.req;
+    expect(
+      (req === undefined ? [] : objects(req)).find((o) => o.text === 'why?')?.reply_to,
+    ).toEqual({ from: 'assistant', text: 'seen 1' });
+  });
+
+  it('keeps the prefix of a turn identical when the quoted message is read mid-turn', async () => {
+    const r = new Rig({ script: toolScript, tools: [effectTool] });
+    rig = r;
+    let late: Promise<unknown> | undefined;
+    await r.boot((step) => {
+      if (step === 'tool_started' && late === undefined) {
+        // The chat.sent of the message the person quoted arrives during the turn.
+        late = r.api.emit({
+          type: 'chat.sent',
+          source: 'chat',
+          payload: {
+            text: 'Backup done.',
+            message_id: 9001,
+            chat_id: '42',
+            kind: 'message',
+            ref: null,
+          },
+        });
+        return late.then(() => undefined);
+      }
+      return undefined;
+    });
+    await r.say('about that', { reply_to: 9001 });
+    await r.finished(1);
+
+    const [first, second] = r.model.converses.map((c) => c.req);
+    const plain = (req: ConverseRequest | undefined) =>
+      (req?.messages ?? []).map(({ cache: _c, ...m }) => m);
+    const before = plain(first);
+    expect(before.length).toBeGreaterThan(1);
+    expect(plain(second).slice(0, before.length)).toEqual(before);
+    // The message read mid-turn is there, after the prefix; the quote is as first read.
+    expect(second === undefined ? [] : objects(second)).toContainEqual(
+      expect.objectContaining({ from: 'daemon', text: 'Backup done.' }),
+    );
+    expect(
+      (first === undefined ? [] : objects(first)).find((o) => o.text === 'about that')?.reply_to,
+    ).toEqual({ message_id: '9001' });
   });
 });
 

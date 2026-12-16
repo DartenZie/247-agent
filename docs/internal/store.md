@@ -170,8 +170,11 @@ goes with its entry.
 **`conversation_message_ids`**: `(conversation_id, message_id)` primary key, `entry_id
 REFERENCES conversation_entries(id) ON DELETE CASCADE`, index
 `conversation_message_ids_entry`. The chat's message id of each part of what a runner sent,
-mapped to the runner's entry: `catchUp` writes one per `chat.sent` whose `ref` names a
-runner entry, so `quote()` resolves a person's `reply_to` to an assistant message.
+mapped to the runner's entry: the proof that the entry was delivered, and how `quote()`
+resolves a person's `reply_to` to an assistant message. `delivered()` writes the ids `send`
+returned; `catchUp` writes one per `chat.sent` whose `ref` names a runner entry, which
+heals a crash between the send and that write. The migration maps every assistant text
+written before it to `legacy:<id>`, as delivered.
 
 **`conversation_entries_fts`**: an FTS5 table over `conversation_entries.text` (external
 content, `content_rowid = 'id'`), tokenizer `unicode61 remove_diacritics 2`, kept by an
@@ -189,11 +192,12 @@ so a check and the write that depends on it cannot be split by another turn.
 - `acquire(key)` finds or creates the conversation and takes its hold. It answers:
   - `read` with the run that answers the caller's trigger: an entry for the trigger exists,
     and the run it was handed over to (`conversation_handovers`), or else the run that read
-    it, is another run that answers it: active, succeeded, gone, or failed after it appended
-    an assistant entry with `content.final: true` (a final reply or a fixed message, such
-    as the failure message). A run that was cancelled, or failed without such an entry (a
-    crash on its last attempt that recovery failed as `interrupted`, a failure the executor
-    recorded without the runner), answers nothing. The caller was absorbed and ends.
+    it, is another run that answers it: active, succeeded, gone, or failed after it
+    delivered an answer: an assistant entry with `content.final: true` (a final reply or a
+    fixed message, such as the failure message) with a message id in
+    `conversation_message_ids`. A run that was cancelled, or failed without a delivered
+    answer (the chat was down, a crash on its last attempt that recovery failed as
+    `interrupted`, a failure the executor recorded without the runner), answers nothing. The caller was absorbed and ends.
   - `busy` with the holder's run id and task: another run that is `queued`, `running` or
     `waiting` holds it.
   - `held` otherwise. `taken_from` names a previous holder that is no longer active or no
@@ -224,7 +228,11 @@ so a check and the write that depends on it cannot be split by another turn.
   or `api` (`PERSON_SOURCES`, `isPersonSource()`); from any other source, such as
   `task:<name>`, it is recorded as role `daemon`, kind `message`, with `content.sender` set
   to the source, so no workflow passes itself off as a person. `addressed(event)` judges
-  each person's message read and is stored in `addressed`. With `stopBeforeMessage` it
+  each person's message read and is stored in `addressed`. A person's message with
+  `reply_to` gets `content.quoted`, a snapshot of the quoted entry (`role`, `name` or
+  `sender`, its first `QUOTE_CHARS` (200) characters) or null when the conversation does
+  not hold it: fixed when read, so neither a later `chat.sent` nor retention changes what a
+  turn shows. With `stopBeforeMessage` it
   stops before the first unread `chat.message`, which belongs to that message's own run: an
   event turn reads this way, since it may not act on a person's message. A `chat.sent`
   whose `ref` matches an entry a runner appended adds nothing; if its parts were read before
@@ -238,6 +246,9 @@ so a check and the write that depends on it cannot be split by another turn.
 - `quote(id, messageId)` finds the entry of a chat message id: a runner's entry through
   `conversation_message_ids`, else the entry with that `message_id` (a part read before
   the runner appended its entry resolves to that entry).
+- `delivered(id, entryId, messageIds)` records the ids a `send` returned for an entry.
+- `undelivered(id, from, upto, runId)` lists the assistant texts in `from..upto` of runs
+  other than `runId` that have no message id: what the chat never confirmed.
 - `keyFor(eventId, connector)` resolves an event to the conversation whose chat event is the
   root of its chain (`events.root_id`), for an event turn.
 

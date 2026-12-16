@@ -1,12 +1,12 @@
 import { describe, expect, it } from 'vitest';
 
 import type { ConversationEntry } from '../store/conversations.js';
+import type { JsonValue } from '../store/types.js';
 import {
   chatObject,
   localTime,
   MAX_ENTRY_CHARS,
   PREAMBLE,
-  QUOTE_CHARS,
   openQuestions,
   systemBlocks,
   tailText,
@@ -184,23 +184,51 @@ describe('chatObject', () => {
     expect(chatObject({ ...person('hi'), addressed: true })).not.toHaveProperty('to_assistant');
   });
 
-  it('shows the quoted message with its sender and beginning, or its id when unknown', () => {
-    const mine = entry({ role: 'assistant', kind: 'reply', text: 'x'.repeat(500) });
-    const theirs = person('the first one');
-    const quote = (id: string): ConversationEntry | undefined =>
-      id === '10' ? mine : id === '11' ? theirs : undefined;
-    const replying = (to: number): ConversationEntry =>
-      entry({ text: 'this', content: { from: { id: 7, name: 'Miro' }, reply_to: to } });
-    expect(chatObject(replying(10), quote)?.reply_to).toEqual({
+  it('shows the quote stored when the reply was read, or its id when there was none', () => {
+    const replying = (quoted: JsonValue | undefined): ConversationEntry =>
+      entry({
+        text: 'this',
+        content: {
+          from: { id: 7, name: 'Miro' },
+          reply_to: 12,
+          ...(quoted === undefined ? {} : { quoted }),
+        },
+      });
+    expect(chatObject(replying({ role: 'assistant', text: 'Done.' }))?.reply_to).toEqual({
       from: 'assistant',
-      text: `${'x'.repeat(QUOTE_CHARS)}\n[cut: 300 more characters]`,
+      text: 'Done.',
     });
-    expect(chatObject(replying(11), quote)?.reply_to).toEqual({
+    expect(chatObject(replying({ role: 'user', name: 'Miro', text: 'hi' }))?.reply_to).toEqual({
       from: 'person',
       name: 'Miro',
-      text: 'the first one',
+      text: 'hi',
     });
-    expect(chatObject(replying(12), quote)?.reply_to).toEqual({ message_id: '12' });
+    expect(
+      chatObject(replying({ role: 'daemon', sender: 'task:backup', text: 'Failed.' }))?.reply_to,
+    ).toEqual({ from: 'daemon', task: 'backup', text: 'Failed.' });
+    expect(chatObject(replying(null))?.reply_to).toEqual({ message_id: '12' });
+    expect(chatObject(replying(undefined))?.reply_to).toEqual({ message_id: '12' });
+  });
+});
+
+describe('undelivered texts', () => {
+  it("follows an earlier run's text the chat never got with a note, as the frame says", () => {
+    const a = person('hi');
+    const lost = entry({ role: 'assistant', kind: 'reply', text: 'Answer.', run_id: 'run_a' });
+    const b = person('hello?');
+    const msgs = turnMessages([a, lost, b], {
+      from: a.id,
+      upto: b.id,
+      tail: '{"from":"context"}',
+      undelivered: [lost.id],
+    });
+    expect(msgs.map((m) => (m.role === 'user' ? m.content[0] : m.text))).toEqual([
+      expect.objectContaining({ text: expect.stringContaining('"hi"') as string }),
+      'Answer.',
+      expect.objectContaining({ text: expect.stringMatching(/never reached the chat/) as string }),
+      expect.objectContaining({ text: expect.stringContaining('"hello?"') as string }),
+      { type: 'text', text: '{"from":"context"}' },
+    ]);
   });
 });
 
