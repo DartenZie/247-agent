@@ -89,7 +89,7 @@ shows `metrics.listen_failed`.
 | `defaults.chat.model` | The model for `chat` actions without `model`. | `claude-sonnet-5` |
 | `defaults.chat.effort` | `low`, `medium` or `high`, for `chat` actions without `effort`. | `low` |
 | `defaults.chat.max_tokens` | The output cap of each model call of a turn, 1 to 128000. | `4096` |
-| `defaults.chat.max_tool_calls` | Tool calls in one turn, 0 to 64. | `8` |
+| `defaults.chat.max_tool_calls` | The most tool calls one turn may make, 0 to 64. | `8` |
 | `defaults.chat.debounce` | How long a turn waits before it reads the chat, so quick messages are answered together. | `2s` |
 | `defaults.chat.timeout` | Wall-clock limit per attempt of a turn, for `chat` tasks without `timeout`. Time spent `waiting` does not count. | `5m` |
 | `defaults.chat.budget.max_usd` | The most one turn may spend on model calls. | `1` |
@@ -98,6 +98,7 @@ shows `metrics.listen_failed`.
 | `defaults.chat.messages.budget` | Posted to the chat when a budget refuses a call. | `I cannot answer right now: the budget for the assistant is used up.` |
 | `defaults.chat.messages.failure` | Posted when a turn fails for good. | `Sorry, something went wrong and I could not answer. Please try again later.` |
 | `defaults.chat.messages.refusal` | Posted when the model refuses to answer. | `I cannot help with that.` |
+| `defaults.chat.messages.cut` | Put after a reply that was cut off at `max_tokens`. | `[The answer was cut off here: it was too long.]` |
 
 A change to `defaults.chat` applies from the next turn on; a turn in progress keeps the
 model, effort and budgets it started with. See [`chat`](../tasks/chat.md).

@@ -159,7 +159,7 @@ skill.
 
 ```yaml
 - name: assistant
-  trigger: { kind: event, type: chat.message }   # never a pattern that matches chat.sent
+  trigger: { kind: event, type: chat.message }   # exactly chat.message; filter what it answers
   concurrency: 1                                 # required
   retry: { attempts: 3, base: 5s }               # at least 2, so a turn cut by a restart finishes
   action:
@@ -172,8 +172,11 @@ One turn per `chat.message`: the run holds the conversation (connector + `chat_i
 waits `debounce`, reads the chat, and answers through a budgeted tool loop. Messages a
 turn already read end their own runs with `reply: null` and `absorbed_by`. Model,
 effort, budgets (`budget.max_usd` per turn, `budget.daily_usd` per task), the window size
-and the fixed `messages` (budget, failure, refusal) default from `defaults.chat`. Its
-`emit` events carry origin `chat:<task>`. Not a sequence step. See `docs/tasks/chat.md`.
+and the fixed `messages` (budget, failure, refusal, cut) default from `defaults.chat`. A
+message the trigger `filter` leaves out is context marked `to_assistant: false`; a
+`chat.message` a task emits is the daemon's and opens no turn. Replay with `oa emit
+chat.message`; `oa run` is refused. Its `emit` events carry origin `chat:<task>`. Not a
+sequence step. See `docs/tasks/chat.md`.
 
 ## Routing: `emit`
 

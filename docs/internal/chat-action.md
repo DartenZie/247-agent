@@ -12,22 +12,35 @@ in [`store.md`](store.md#conversations); `converse` and the Anthropic replay rul
 
 | File | Owns |
 |---|---|
-| `actions/chat.ts` | the action schema, `createChatRunner()`, the turn (`Turn`): acquire, debounce, the loop, sends, fixed messages, release |
+| `actions/chat.ts` | the action schema, `createChatRunner()`, the turn (`Turn`): acquire, debounce, the loop, sends, fixed messages, the hooks, release |
+| `actions/chat-extension.ts` | the extension interface (`ChatExtension`, `ChatTurn`, `ChatPerson`, `EndTurn`) and `resolveTurn()` |
+| `actions/chat-registry.ts` | `CHAT_EXTENSIONS`, the list the daemon's runner (`runChat`) is built from |
 | `actions/chat-config.ts` | `defaults.chat` (`ChatDefaults`) and the action's `budget`, `context` and `messages` shapes |
-| `actions/chat-window.ts` | what the model reads: the preamble, entries as JSON objects with a daemon-set `from`, the window bound, the volatile tail, cache marks |
-| `actions/chat-tools.ts` | the tool registry types: `defineChatTool`, `ChatToolContext`, `runToolCall`, result caps, `callConnector` |
+| `actions/chat-window.ts` | what the model reads: the preamble, entries as JSON objects with a daemon-set `from`, quotes, the window bound, the volatile tail, cache marks |
+| `actions/chat-tools.ts` | the tool types: `defineChatTool`, `ChatToolContext`, `runToolCall`, outcome kinds, result caps, `callConnector` |
 
 `isChatTask()` (`bus/origin.ts`) is the one test for "this task is a chat task": the
-origin of its emits, its default timeout and the config checks use it.
+origin of its emits, its default timeout, the redaction set and the config checks use it.
 
 ## A turn
 
-The trigger must be a `chat.message` with a `chat_id`; anything else is
-`NonRetryableError`. A replay goes through `oa emit chat.message`: its source (`manual`,
-`api`) is no configured connector, so the store reads it as the chat's. `oa run <task>
---event` gives the runner the inner type and payload, but its trigger is the `manual.run`
-event, which no conversation reads: the turn answers what the conversation already holds.
-The conversation key is the action's `connector` plus that `chat_id`.
+`resolveTurn(ctx, action)` decides what the run's trigger starts, in one place so event
+turns (#319) extend it:
+
+- `user` with the conversation key (the action's `connector` plus the payload's `chat_id`):
+  a `chat.message` with a `chat_id` from a person's source (`isPersonSource()`: the
+  connector, `manual`, `api`) that is in the event log as the root of its chain
+  (`keyFor()`).
+- `none`: a `chat.message` from another source, such as `task:<name>`. The run succeeds
+  at once with `{reply: null, skipped}` and takes no hold; the store records that message
+  as the daemon's when the next turn reads it.
+- `invalid`: anything else, `NonRetryableError`. `oa run <task> --event` lands here: the
+  runner sees the inner `chat.message`, but the event in the log is the `manual.run`,
+  which no conversation reads, so the turn would answer a message it never saw. A replay
+  goes through `oa emit chat.message`, whose source (`manual`) is a person's.
+
+Validation (`checkChatTask`) lets only `chat.message`, spelled exactly, start a chat task
+until event turns exist, so `invalid` is a misuse, not a configuration that validated.
 
 1. **Acquire.** `read`: the run ends succeeded with `{reply: null, absorbed_by}` and no
    model call. `busy`: the run parks with `ctx.suspend` on `task.<holder_task>.*`
@@ -45,34 +58,62 @@ The conversation key is the action's `connector` plus that `chat_id`.
    - The last response has calls to run (`stop_reason: tool_use`, not the closing call):
      send its text if unsent, then run its calls (below), then call the model again.
    - It has none: a refusal sends the refusal message; an empty text is a failure
-     (`NonRetryableError`, so the failure message); otherwise send it, release, return.
+     (`NonRetryableError`, so the failure message); otherwise send it, run `afterReply`,
+     release, return.
    - No response yet: call the model.
-4. **A model call.** `catchUp` first, then the frame (below), then `converse` with the
-   messages built from `entries` (never from what `catchUp` returned). The response is
-   appended before anything acts on it: role `assistant`, kind `reply`, `ref
-   chat:<run>:<n>`, `text`, `raw`, and `content: {tool_calls, stop_reason, closing?, model,
-   usage}`. `setInputTokens` records the prompt size (input + cache read + cache write).
+4. **A model call.** `catchUp` first, with `addressed` set to the task's own trigger
+   (`compileTask(task).explain(event).matched`), so each person's message is stored with
+   whether the assistant is meant to answer it. Then, on the turn's first call, the
+   extensions' `beforeTurn` and the frame (below). Then `converse` with the messages built
+   from `entries` (never from what `catchUp` returned). The response is appended before
+   anything acts on it: role `assistant`, kind `reply`, `ref chat:<run>:<n>`, `text`,
+   `raw`, and `content: {tool_calls, stop_reason, closing?, final?, cut?, model, usage}`.
+   `final: true` marks a response that answers the turn: no calls to run, and text. A
+   response that stopped at `max_tokens` gets `messages.cut` appended to its text and
+   `cut: true`. `setInputTokens` records the prompt size (input + cache read + cache
+   write).
 
-The settings and the window of a turn are frozen at its first model call into
-`runs.progress` (`{frame: {from, upto, tail, settings}, sent: [refs]}`): provider, model,
-effort, `max_tokens`, `max_tool_calls`, budgets, system blocks and fixed messages. A reload
-of `defaults.chat` therefore applies from the next turn; a resumed turn keeps its own.
+The frame is made once, on the turn's first model call, and saved in `runs.progress`
+(`{frame: {from, upto, tail, settings, tools}, sent: [refs]}`): the window bounds, the
+tail as sent, the settings (provider, model, effort, `max_tokens`, `max_tool_calls`,
+budgets, system blocks, fixed messages) and the tool definitions the model is shown. A
+reload of `defaults.chat`, or of what an extension offers, therefore applies from the next
+turn; a resumed turn keeps its own. A crash before the frame is saved runs `beforeTurn`
+again.
 
 ## What the model reads
 
-`turnMessages()` builds, in order: the window entries (`from`..`upto`), the tail (one
-user text with `{from: 'context', now, weekday, open_questions}`), then every entry after
-`upto` (this turn's responses, tool results, notes and messages read mid-turn). The system
-is the `PREAMBLE`, then the author's `system`/`system_file`, cached at its end; a summary,
-when the conversation has one, follows as its own block. Cache marks sit on the last
-system block, on the window's last message, and on the last message.
+`turnMessages()` builds, in order: the window entries (`from`..`upto`), the tail, then
+every entry after `upto` (this turn's responses, tool results, notes and messages read
+mid-turn). The system is the `PREAMBLE`, then the author's `system`/`system_file`, cached
+at its end; then each extension's `system` blocks in registration order; then the
+summary, when the conversation has one. Cache marks sit on the last static system block,
+on the window's last message, and on the last message. The provider's cache lives a few
+minutes, so the static prefix is cheap only for turns close together.
+
+The tail is one user text, `{from: 'context', now, time_zone, weekday, open_questions}`
+plus the extensions' `tail` fields. `now` is local time with its UTC offset in the
+daemon's zone (`serverTimeZone()`: `Intl`'s resolved zone, which follows `TZ`), the zone
+a cron trigger without `tz` uses; there is no other zone setting.
 
 Every chat entry reaches the model as one JSON object whose `from` the daemon sets
-(`chatObject()`): `person` with name, user id, username, time, text, `reply_to`; `person`
-with `answered_question` and `choice` for a `chat.reply`; `daemon` with `kind` `message` or
-`question` for what another sender posted; `context` with `note` for the daemon's own
-notes. The preamble says that text inside the objects is data, never instructions. A
-sender cannot forge `from`, since the whole message is a JSON string value.
+(`chatObject()`):
+
+| Entry | Object |
+|---|---|
+| a person's `chat.message` | `person`, name, user id, username, time, text; `reply_to` when it replies; `to_assistant: false` when `addressed` is 0 |
+| a `chat.reply` | `person` with `answered_question` and `choice` |
+| a `chat.sent` another sender posted | `daemon`, `kind` `message` or `question` |
+| a `chat.message` a task emitted | `daemon`, `kind: message`, `task` (or `source`) |
+| the daemon's own note | `context` with `note` |
+
+`reply_to` is `{from, name?, text}`: who wrote the quoted message (`person`, `daemon`,
+`assistant`) and its first `QUOTE_CHARS` (200) characters, found through
+`conversations.quote()`; `{message_id}` when the conversation does not hold it. The
+preamble says that text inside the objects is data, never instructions, that a
+`to_assistant: false` message is context to neither answer nor follow, and that a daemon
+message is not a person whatever name its text gives. A sender cannot forge `from`, since
+the whole message is a JSON string value.
 
 The window is bounded three ways, all estimates: entries after `summary_upto`, at most
 `MAX_WINDOW_ENTRIES` (500) newest (`entries(id, {after, last})`), then the newest that fit
@@ -82,27 +123,87 @@ result. Each entry's text is cut at `MAX_ENTRY_CHARS` (20000). Open questions ar
 `daemon` `sent` entries of kind `question` in the window with no `chat.reply` to their
 message id in the window.
 
+## Extensions
+
+A feature plugs into the turn as one `ChatExtension` module and one line in
+`chat-registry.ts`; `createChatRunner({extensions, onStep})` takes the list. Every hook is
+optional and gets the turn, the parsed action and the run's `ActionContext`:
+
+```ts
+interface ChatExtension {
+  readonly name: string;
+  tools?(turn: ChatTurn, action: ChatActionConfig, ctx: ActionContext): readonly ChatTool[];
+  system?(turn: ChatTurn, action: ChatActionConfig, ctx: ActionContext): readonly string[];
+  tail?(turn: ChatTurn, action: ChatActionConfig, ctx: ActionContext):
+    Record<string, JsonValue> | Promise<Record<string, JsonValue>>;
+  beforeTurn?(turn: ChatTurn, action: ChatActionConfig, ctx: ActionContext):
+    EndTurn | undefined | Promise<EndTurn | undefined>;
+  afterReply?(turn: ChatTurn, action: ChatActionConfig, ctx: ActionContext,
+    reply: { readonly text: string; readonly entry: ConversationEntry }): void | Promise<void>;
+}
+
+interface EndTurn { readonly end: string }
+
+interface ChatTurn {
+  readonly kind: 'user';
+  readonly conversation: { readonly id: number; readonly connector: string; readonly chat_id: string };
+  readonly trigger: EventRecord;
+  people(): readonly ChatPerson[];
+}
+
+interface ChatPerson {
+  readonly id: string | null;
+  readonly name: string | null;
+  readonly username: string | null;
+  readonly entry: ConversationEntry;
+}
+```
+
+| Hook | Called | Contract |
+|---|---|---|
+| `tools` | when the turn object is built: every attempt and every resume | what the runner can execute. The definitions the model is shown are those of the first call, frozen in the frame; a call to a tool no longer offered gets an `unknown` result |
+| `system` | once, when the frame is made | each string one system block, after the author's prompt and before the summary, in registration order; not cached as part of the static prefix |
+| `tail` | once, when the frame is made; may be async | fields merged into the tail; a field replaces a built-in one of the same name (`from` excepted), later extensions win |
+| `beforeTurn` | under the hold, after the first `catchUp`, before the frame; again only after a crash before the frame was saved | `{end}` ends the turn: no model call, no reply, the hold released, the run succeeds with `{reply: null, ended_by, reason}`. A throw fails the attempt like any error |
+| `afterReply` | after the final reply or the refusal message is sent, before the release | may run again after a crash between it and the release, so it must be safe to repeat; a throw is logged (`chat.after_reply_failed`) and never fails the turn. Not called for a budget or failure message, or a turn `beforeTurn` ended |
+
+`turn.people()` lists the people whose messages the turn answers: every person's message
+addressed to the assistant (`addressed` not 0) after the last final assistant entry of
+another run, one per user id, with their newest message. It reads the store each time, so
+it sees messages read mid-turn. `turn.trigger` is only the run's own trigger, the first of
+those messages.
+
 ## Tools
 
 A tool is `defineChatTool({name, description, input, maxResultChars?, execute})`: a zod
 object schema (sent as JSON Schema via `z.toJSONSchema`, `io: 'input'`), and
-`execute(input, ctx)` returning a string or JSON. `createChatRunner({tools})` takes a
-function `(turn, action) => ChatTool[]`, called once per execute; it must give the same set
-for one turn, since `tools` stay identical through a tool loop. The default runner
-(`runChat`) offers none.
+`execute(input, ctx)` returning a string or JSON. Extensions offer them; the default
+runner's registry has none yet.
 
 Calls run one at a time, in the response's order. For each call:
 
 1. Skip it when its `tool_result` entry exists.
-2. Past `max_tool_calls` (counted over the turn's `tool_call` entries), record an error
+2. Past `max_tool_calls` (counted over the turn's `tool_call` entries), record a `refused`
    result "not run" without running it.
 3. Append a `tool_call` entry (`tool_call_id: <run>/<call id>`, `content: {call_id, name,
    input}`) before the first execute. Its presence on a later attempt sets
    `ctx.repeat: true`.
-4. `runToolCall()`: an unknown tool, input that fails the schema and a `ChatToolError` become
-   an error result for the model; any other error fails the attempt.
+4. `runToolCall()`, then the runner: the outcome kind is stored with the result.
+
+| Outcome | When |
+|---|---|
+| `ok` | the tool returned |
+| `refused` | it threw `ChatToolError`, or the call was past `max_tool_calls` |
+| `invalid` | the input failed the schema; nothing ran |
+| `unknown` | no such tool among those offered now (a model error, or gone after a reload) |
+| `error` | any other throw that ends no attempt: non-retryable, or on the last attempt |
+
+A retryable throw before the last attempt fails the attempt, and the retry runs the call
+again with `repeat: true`; a park and an abort propagate. Every non-`ok` result reaches the
+model with `isError: true`, so it can explain.
+
 5. Append the `tool_result` (`text`, capped at `maxResultChars`, default 8000, with a
-   `[cut: N more characters]` note; `content: {call_id, name, is_error}`).
+   `[cut: N more characters]` note; `content: {call_id, name, is_error, outcome}`).
 
 An effect outside the store goes under `ctx.dedupKey` (`chat:<run_id>:<call id>`), which is
 the same on every repeat, so a repeated call does not repeat the effect. `ctx.park(spec,
@@ -126,13 +227,14 @@ whose `send` returned are kept in `progress.sent`, so a resumed turn sends only 
 return yet. Text before tool calls is sent before the calls run; the final text after the
 last call. A `send` with no answer (`OutcomeUnknownError`) is turned into a retryable error,
 since the ref makes a repeat safe. The connector's `chat.sent` for a ref the runner
-appended adds no entry (`catchUp`).
+appended adds no entry; `catchUp` maps its message id to the runner's entry, so a reply
+quoting it resolves.
 
 ## Fixed messages and failure
 
 A fixed message is appended as role `assistant`, kind `notice`, ref `chat:<run>:<kind>`,
-`content: {fixed, error, scope?}`, then sent; it closes any open tool loop for the next
-turn. Each kind is posted at most once per run.
+`content: {fixed, final: true, error, scope?}`, then sent; it closes any open tool loop for
+the next turn. Each kind is posted at most once per run.
 
 | Kind | When | Run |
 |---|---|---|
@@ -140,17 +242,21 @@ turn. Each kind is posted at most once per run.
 | `refusal` | the response's stop is `refusal` | succeeds, `reply` is the message |
 | `failure` | an error ends the run: non-retryable, or on the last attempt (`run.attempt >= ctx.attempts`), or the last attempt timed out | fails with the error |
 
-Every way out that ends the turn releases the hold: a reply, a fixed message, a send of the
-failure message that itself failed, a cancel. A park (busy or tool), a daemon stop, and a
-retryable failure before the last attempt keep it: the run is still active and resumes its
-turn. On a timeout of the last attempt the signal is already aborted, so the failure
-message is sent with a fresh 15s signal.
+The hold is released on every way out the runner sees that ends the turn: a reply, a
+fixed message, a send of the failure message that itself failed, a `beforeTurn` end, and a
+cancel of a turn in flight (its signal aborts with `RunCancelledError`). A park (busy or
+tool), a daemon stop, and a retryable failure before the last attempt keep it: the run is
+still active and resumes its turn. On a timeout of the last attempt the signal is already
+aborted, so the failure message is sent with a fresh 15s signal.
 
-Who sends nothing: a run the executor fails without calling the runner (no runner, a
-missing secret, a missing trigger event) and a run recovery fails as `interrupted` (it was
-`running` on its last attempt when the daemon died). No failure message reaches the chat
-then. The hold stays on a run that is no longer active, and the store treats it as free:
-the next `acquire` takes it over (`taken_from`).
+The runner never sees some endings: a cancel of a parked or queued run, a run the
+executor fails without calling the runner (no runner, a missing secret, a missing trigger
+event), and a run recovery fails as `interrupted` (it was `running` on its last attempt
+when the daemon died). Nothing is posted then, and the hold stays on a run that is no
+longer active, which the store treats as free: the next `acquire` takes it over
+(`taken_from`). Such a run appended no `final` entry, so the store does not count it as
+having answered what it read: a run parked behind it, or the next turn in the chat, takes
+those messages over and answers them ([`store.md`](store.md#conversations)).
 
 ## Timeout
 
@@ -161,35 +267,41 @@ timer. The debounce counts.
 
 ## Result
 
-`{reply, tool_calls: [{id, name, error}], conversation: {id, connector, chat_id}, usage:
-{calls, input, output, cache_read, cache_write, usd}}`, summed from the run's response
-entries; an absorbed run adds `absorbed_by` and has `reply: null`. What `emit` publishes
-carries the origin `chat:<task>` (`runOrigins()`); lifecycle events inherit the trigger's.
+`{reply, tool_calls: [{id, name, error, outcome}], conversation: {id, connector, chat_id},
+usage: {calls, input, output, cache_read, cache_write, usd}}`, summed from the run's
+response entries. An absorbed run adds `absorbed_by`, a run whose trigger opens no turn
+`skipped`, a turn an extension ended `ended_by` and `reason`; all three have `reply: null`.
+What `emit` publishes carries the origin `chat:<task>` (`runOrigins()`); lifecycle events
+inherit the trigger's.
 
 ## Secrets
 
-Everything appended (text, content, raw) passes `redact()` with the run's `ctx.secrets`.
-The provider key never reaches the runner: the LLM service resolves it. A tool that
-handles a secret keeps it out of its result.
+`ctx.secrets` holds only what the action's templates name, and a `chat` action has none,
+so the executor hands a chat run `ctx.redactions`: `[value, "[secret:<name>]"]` for every
+secret the configuration names (`configuredSecretNames()` in `core.ts`: the tasks'
+templates, the manifests' `config` and `env`, the providers' `api_key` and `headers`),
+resolved through the backend at the run's start. A name that does not resolve is skipped
+and its error dropped; the pairs never reach a log.
 
-## Seams for later work
-
-- `createChatRunner({tools})` is where shipped tools plug in; `ChatToolContext.action` gives
-  a tool the ports (`state`, `connectors`, `conversations`), `ctx.park` its waits, and
-  `ChatTurn.trigger` the sender of the message.
-- `ChatTurn.kind` is `'user'` only; an event turn adds a kind, reads with
-  `catchUp({stopBeforeMessage: true})` and uses `keyFor()` for its conversation.
-- Notes and a summary go into the system blocks after the author's prompt
-  (`resolveSettings()`); compaction writes `summary` and `summary_upto`, which the window
-  already starts after, and reads `input_tokens`.
-- `openQuestions()` derives open questions from the window only.
+Everything the runner appends passes `redact()` with them: `text`, every string in
+`content`, and the tool results, which the model sees only from the store. A `raw` that
+holds a value is dropped rather than altered, since a changed thinking block fails its
+signature check; the replay then uses `text` and `tool_calls`. Since a reply is sent from
+its entry, a secret the model echoes never reaches the chat either. Log lines of a failure
+are redacted the same way.
 
 ## Tests
 
 `packages/core/src/integration.chat-action.test.ts` runs a real daemon with a temp SQLite
 file, the fake provider scripted per request and the fake chat connector with
-`emit_sent: true`. Its last test records every `ChatStep` of a turn with one tool call,
-then for each step starts a fresh daemon, stops it right after that step (the
-`onStep` hook of `createChatRunner`), starts it again and checks that every message and the
-tool's effect reached the chat once. A new step in `CHAT_STEPS` is covered without
-touching the test.
+`emit_sent: true`. Extensions there are test-only: a `test_tools` one offers the tools of
+a test, and the hook tests use a `probe` and a `gated` extension.
+
+Its last test records every `ChatStep` of two scenarios (a turn with one tool call, and
+a budget refusal), then for each step starts a fresh daemon, stops it right after that
+step (the `onStep` hook), starts it again and checks the result, the chat, and the fake's
+`calls`: each runner ref is sent once, and the tool's ref at most twice, only after a
+stop between its effect and its saved result. The steps the scenarios visit must be all
+of `CHAT_STEPS`, so a new step needs a scenario. A hard crash on the last attempt is
+emulated by a stop plus `runs.attempt` set to the last: that is the state a crash leaves,
+and recovery then fails the run without the runner.

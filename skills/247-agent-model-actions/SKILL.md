@@ -207,8 +207,16 @@ and behaviour in `docs/tasks/chat.md`; the runner in `docs/internal/chat-action.
 - The model sees each message as JSON with a daemon-set `from` (`person`, `daemon`,
   `context`); the preamble tells it that text is data. Do not paste instructions into
   messages to steer it; put them in `system_file`.
+- The trigger is exactly `chat.message`. Its `filter` says what the assistant answers;
+  what it leaves out (commands for another bot) still reaches the model as context,
+  marked `to_assistant: false`. A `chat.message` a task emits is shown as the daemon's
+  and opens no turn. Replay a message with `oa emit chat.message`, not `oa run`.
 - A budget refusal, a final failure and a refusal post the fixed `messages` without a
-  model call. Write them in the chat's language.
+  model call; `messages.cut` follows a reply cut at `max_tokens`. Write them in the
+  chat's language. A crash on the last attempt posts nothing: the next turn in the chat
+  answers what it read.
+- Every configured secret's value is replaced by `[secret:<name>]` in what a turn
+  records, posts or shows the model.
 - Its `emit` events carry origin `chat:<task>`; mark tasks it must never set off with
   `chat: false`.
 
@@ -244,8 +252,9 @@ the core's tool bridge (`packages/core/src/connectors/mcp-bridge.ts`). `model` a
 `thought_level`). `work/<run_id>` of a finished run is
 swept `retention.workspaces` (default 7d) after it finished.
 The `chat` action runs a turn per `chat.message` through `ctx.llm.converse` on
-`anthropic` providers; `docs/internal/chat-action.md` has the turn, the window and the
-tool registry.
+`anthropic` providers; `docs/internal/chat-action.md` has the turn, the window, the tools
+and the extension interface (`ChatExtension`, registered in
+`packages/core/src/actions/chat-registry.ts`).
 When adding an adapter or changing a runner, follow `references/llm-action.md`,
 `references/decide-action.md` and `references/agent-action.md` and keep
 `docs/internal/model-actions.md`, `docs/internal/agent-action.md` and the user pages under
