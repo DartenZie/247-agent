@@ -13,6 +13,10 @@ import type {
   BatchStatus,
   BatchSubmitRequest,
   BatchSubmitResult,
+  ConverseCall,
+  ConverseCallResult,
+  ConverseRequest,
+  ConverseResponse,
   DecideCall,
   DecideCallResult,
   DecideRequest,
@@ -26,7 +30,56 @@ import type {
   LlmResponse,
   ProviderFactory,
   ResolvedProvider,
+  ToolCall,
 } from './types.js';
+
+/** A scripted answer to a conversation call: a function of the request, or answers in order. */
+export type ConverseScript =
+  ((req: ConverseRequest) => ConverseResponse | Promise<ConverseResponse>) | ConverseResponse[];
+
+/**
+ * A response for a fake conversation: `stopReason` is `tool_use` when it has tool calls,
+ * `end` otherwise; `raw` is in the `fake` format, which no real adapter replays.
+ */
+export function fakeConverseResponse(
+  over: Partial<Omit<ConverseResponse, 'toolCalls'>> & { toolCalls?: ToolCall[] } = {},
+): ConverseResponse {
+  const text = over.text ?? (over.toolCalls === undefined ? 'ok' : '');
+  const toolCalls = over.toolCalls ?? [];
+  return {
+    text,
+    toolCalls,
+    raw: over.raw ?? { format: 'fake', content: { text, toolCalls } as unknown as JsonValue },
+    usage: over.usage ?? { input: 100, output: 10, cacheRead: 0, cacheWrite: 0 },
+    stopReason: over.stopReason ?? (toolCalls.length === 0 ? 'end' : 'tool_use'),
+  };
+}
+
+/** A copy of a conversation request as it was at the call, since the caller keeps appending to it. */
+function snapshot<T extends { system: unknown; messages: unknown; tools: unknown }>(req: T): T {
+  return {
+    ...req,
+    system: structuredClone(req.system),
+    messages: structuredClone(req.messages),
+    tools: structuredClone(req.tools),
+  };
+}
+
+/** The next scripted answer; a list that ran out fails the call like a broken provider. */
+function scripted<Q>(
+  script: ((req: Q) => ConverseResponse | Promise<ConverseResponse>) | ConverseResponse[],
+  req: Q,
+  n: number,
+): ConverseResponse | Promise<ConverseResponse> {
+  if (typeof script === 'function') {
+    return script(req);
+  }
+  const res = script[n];
+  if (res === undefined) {
+    throw new Error(`fake converse: no scripted response for call ${String(n + 1)}`);
+  }
+  return res;
+}
 
 export interface FakeProvider {
   factory: ProviderFactory;
@@ -38,12 +91,15 @@ export interface FakeProvider {
   batches: { provider: ResolvedProvider; req: BatchSubmitRequest }[];
   /** What each `pollBatch` received. */
   polls: BatchPollRequest[];
+  /** What each `converse` received, copied at the call. */
+  converses: { provider: ResolvedProvider; req: ConverseRequest }[];
 }
 
 /**
  * A provider adapter that records requests and answers with `respond` (or a canned response).
  * It has a `decide` method only when `decide` is given, so a provider type that cannot reach
- * the Decisions API is the default; likewise `submitBatch`/`pollBatch` only with `poll`.
+ * the Decisions API is the default; likewise `submitBatch`/`pollBatch` only with `poll`, and
+ * `converse` only with `converse`.
  */
 export function fakeProviderFactory(
   respond: ((req: LlmRequest) => LlmResponse | Promise<LlmResponse>) | LlmResponse = {
@@ -54,11 +110,13 @@ export function fakeProviderFactory(
   },
   decide?: ((req: DecideRequest) => DecideResponse | Promise<DecideResponse>) | DecideResponse,
   poll?: (req: BatchPollRequest) => BatchStatus | Promise<BatchStatus>,
+  converse?: ConverseScript,
 ): FakeProvider {
   const requests: FakeProvider['requests'] = [];
   const decides: FakeProvider['decides'] = [];
   const batches: FakeProvider['batches'] = [];
   const polls: FakeProvider['polls'] = [];
+  const converses: FakeProvider['converses'] = [];
   const factory: ProviderFactory = (provider) => {
     const adapter: LlmProvider = {
       name: provider.name,
@@ -84,14 +142,22 @@ export function fakeProviderFactory(
         return poll(req);
       };
     }
+    if (converse !== undefined) {
+      adapter.converse = async (req) => {
+        converses.push({ provider, req: snapshot(req) });
+        return scripted(converse, req, converses.length - 1);
+      };
+    }
     return adapter;
   };
-  return { factory, requests, decides, batches, polls };
+  return { factory, requests, decides, batches, polls, converses };
 }
 
 export interface FakePort extends LlmPort {
   calls: { req: LlmCall; ctx: LlmCallContext }[];
   decides: { req: DecideCall; ctx: LlmCallContext }[];
+  /** What `converse` received, copied at the call. */
+  converses: { req: ConverseCall; ctx: LlmCallContext }[];
   /** What `record` received (agent turns). */
   turns: { turn: AgentTurn; ctx: LlmCallContext }[];
   /** What `submitBatch` received. */
@@ -109,6 +175,12 @@ export function fakeLlmPort(
     systemFiles?: Record<string, string>;
     respond?: (req: LlmCall) => LlmCallResult | Promise<LlmCallResult>;
     respondDecide?: (req: DecideCall) => DecideCallResult | Promise<DecideCallResult>;
+    /**
+     * Answers `converse` (as a provider would; each answer is ledgered at $0.001); defaults
+     * to a plain `ok`. A function may throw to simulate a refusal.
+     */
+    respondConverse?:
+      ((req: ConverseCall) => ConverseResponse | Promise<ConverseResponse>) | ConverseResponse[];
     /** Throws to simulate a budget refusal before a turn. */
     checkBudget?: (req: { maxUsd?: number | undefined }) => void;
     /** Answers `overBudget`; defaults to the run cap over the turns recorded so far. */
@@ -126,6 +198,7 @@ export function fakeLlmPort(
 ): FakePort {
   const calls: FakePort['calls'] = [];
   const decides: FakePort['decides'] = [];
+  const converses: FakePort['converses'] = [];
   const turns: FakePort['turns'] = [];
   const batches: FakePort['batches'] = [];
   const batchResults: FakePort['batchResults'] = [];
@@ -156,6 +229,7 @@ export function fakeLlmPort(
     decideDefaults: { model: DEFAULT_DECIDE_MODEL, ...over.decideDefaults },
     calls,
     decides,
+    converses,
     turns,
     batches,
     batchResults,
@@ -175,6 +249,15 @@ export function fakeLlmPort(
     decide: async (req, ctx) => {
       decides.push({ req, ctx });
       return respondDecide(req);
+    },
+    converse: async (req, ctx): Promise<ConverseCallResult> => {
+      converses.push({ req: snapshot(req), ctx });
+      const n = converses.length;
+      const res =
+        over.respondConverse === undefined
+          ? fakeConverseResponse()
+          : await scripted(over.respondConverse, req, n - 1);
+      return { ...res, usd: 0.001, priced_by: 'table', ledgerId: n };
     },
     submitBatch: async (req, ctx) => {
       batches.push({ req, ctx });
