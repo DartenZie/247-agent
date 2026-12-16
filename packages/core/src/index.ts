@@ -246,6 +246,7 @@ export {
   estimateConverseUsage,
   estimateInputTokens,
   resolvePricing,
+  TOOL_USE_SYSTEM_TOKENS,
   startOfUtcDay,
   utcDay,
   type ModelPrice as ResolvedModelPrice,
@@ -265,9 +266,11 @@ export {
   type LlmServiceOptions,
   type LlmServiceSettings,
 } from './llm/service.js';
+export { toolLoopStart } from './llm/conversation.js';
 export {
   anthropicProvider,
   createAnthropicProvider,
+  NOT_RUN,
   type AnthropicAdapterOptions,
 } from './llm/anthropic.js';
 export { createOpenAiProvider, openaiProvider } from './llm/openai.js';
@@ -313,6 +316,7 @@ export type {
   StopReason,
   SystemBlock,
   ToolCall,
+  ToolChoice,
   ToolDefinition,
   UserPart,
 } from './llm/types.js';

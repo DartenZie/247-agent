@@ -1,11 +1,13 @@
 import { describe, expect, it } from 'vitest';
 
+import type { ConverseMessage } from './types.js';
 import {
   BUILTIN_PRICES,
   costUsd,
   estimateConverseUsage,
   estimateInputTokens,
   PricingError,
+  TOOL_USE_SYSTEM_TOKENS,
   resolvePricing,
   startOfUtcDay,
   utcDay,
@@ -78,7 +80,7 @@ describe('costUsd and helpers', () => {
 
 describe('estimateConverseUsage', () => {
   const tools = [{ name: 't', description: 'd', inputSchema: { type: 'object' } }];
-  const toolsTok = estimateInputTokens(JSON.stringify(tools));
+  const toolsTok = TOOL_USE_SYSTEM_TOKENS + estimateInputTokens(JSON.stringify(tools));
 
   it('bills everything up to the last cache mark as a cache write and the rest as input', () => {
     const u = estimateConverseUsage({
@@ -115,26 +117,31 @@ describe('estimateConverseUsage', () => {
     expect(u).toEqual({ input: 20, output: 1, cacheRead: 0, cacheWrite: 0 });
   });
 
-  it('counts the raw content of a turn of the loop in progress and the text of an earlier one', () => {
+  it('counts the raw content of the turns of the loop in progress, the text of earlier ones', () => {
+    const call = { id: 't1', name: 'list_runs', input: {} };
     const raw = {
       format: 'anthropic',
       content: [{ type: 'thinking', signature: 's'.repeat(3000) }],
     };
-    const turn = { role: 'assistant' as const, text: 'ok', toolCalls: [], raw };
     const user = { role: 'user' as const, content: [{ type: 'text' as const, text: 'go' }] };
-    const earlier = estimateConverseUsage({
-      tools: [],
-      system: [],
-      messages: [user, turn, user],
-      maxTokens: 0,
-    });
-    const inLoop = estimateConverseUsage({
-      tools: [],
-      system: [],
-      messages: [user, { ...turn, inLoop: true }, user],
-      maxTokens: 0,
-    });
-    expect(earlier.input).toBe(3);
-    expect(inLoop.input).toBe(2 + estimateInputTokens(JSON.stringify(raw.content)));
+    const answer = {
+      role: 'user' as const,
+      content: [
+        { type: 'tool_result' as const, toolCallId: 't1', content: 'ok' },
+        { type: 'text' as const, text: 'go' },
+      ],
+    };
+    const calling = { role: 'assistant' as const, text: 'ok', toolCalls: [call], raw };
+    const done = { role: 'assistant' as const, text: 'ok', toolCalls: [], raw };
+    const rawTok = estimateInputTokens(JSON.stringify(raw.content));
+    const callTok = estimateInputTokens('ok' + JSON.stringify([call]));
+    const usage = (messages: ConverseMessage[]): number =>
+      estimateConverseUsage({ tools: [], system: [], messages, maxTokens: 0 }).input;
+    // A reply after a fresh user turn ended the loop: text only.
+    expect(usage([user, done, user])).toBe(3);
+    // A user message with the results continues the loop: the calling turn counts raw.
+    expect(usage([user, calling, answer])).toBe(1 + rawTok + 2);
+    // A loop that ended before the last fresh user turn counts as text.
+    expect(usage([user, calling, answer, done, user])).toBe(1 + callTok + 2 + 1 + 1);
   });
 });

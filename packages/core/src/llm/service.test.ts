@@ -1186,7 +1186,6 @@ describe('LlmService.converse', () => {
         text: first.text,
         toolCalls: first.toolCalls,
         raw: first.raw,
-        inLoop: true,
       },
       { role: 'user', content: [{ type: 'tool_result', toolCallId: 'toolu_1', content: 'ok' }] },
     ];
@@ -1225,17 +1224,34 @@ describe('LlmService.converse', () => {
 
   it('refuses before the call when the worst case over system, messages and tools exceeds the run cap', async () => {
     fake = fakeProviderFactory(undefined, undefined, undefined, () => fakeConverseResponse());
-    // Haiku: 100 output tokens alone are $0.0005; the cached system prompt adds ~$0.00001.
+    // Haiku: 100 output tokens alone are $0.0005; the cached prefix (the tool-use system
+    // prompt, the tools and the system block) adds ~$0.00094 at the cache-write price.
     await expect(converse(service(), { maxUsd: 0.000505 })).rejects.toThrow(/worst case/);
     // A long history tips it too: 3000 ASCII characters are 1000 input tokens ($0.001).
     const long = [
       { role: 'user' as const, content: [{ type: 'text' as const, text: 'x'.repeat(3000) }] },
     ];
-    await expect(converse(service(), { maxUsd: 0.0012, messages: long })).rejects.toThrow(
+    await expect(converse(service(), { maxUsd: 0.002, messages: long })).rejects.toThrow(
       /worst case/,
     );
     expect(fake.converses).toHaveLength(0);
-    await expect(converse(service(), { maxUsd: 0.0012 })).resolves.toBeDefined();
+    await expect(converse(service(), { maxUsd: 0.002 })).resolves.toBeDefined();
+  });
+
+  it('respects the global daily cap and its breaker, and passes toolChoice on', async () => {
+    fake = fakeProviderFactory(undefined, undefined, undefined, () =>
+      fakeConverseResponse({ usage: { input: 1000, output: 100, cacheRead: 0, cacheWrite: 0 } }),
+    );
+    // Each call costs $0.0015; the worst case is under $0.0015 too.
+    const s = service({ budgets: { daily_usd: 0.002 } });
+    await expect(converse(s, { toolChoice: 'none' })).resolves.toBeDefined();
+    expect(fake.converses[0]?.req.toolChoice).toBe('none');
+    await expect(converse(s)).resolves.toBeDefined(); // crosses the cap: result kept, breaker trips
+    expect(events(BUDGET_EXCEEDED)).toHaveLength(1);
+    const p = converse(s);
+    await expect(p).rejects.toMatchObject({ scope: 'daily' });
+    await expect(p).rejects.toThrow(/daily budget/);
+    expect(fake.converses).toHaveLength(2);
   });
 
   it('ledgers the worst case of a call aborted in flight', async () => {

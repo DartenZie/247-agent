@@ -150,50 +150,85 @@ anything is ledgered. Only the Anthropic adapter has it.
 The request (`llm/types.ts`):
 
 - `system`: ordered `SystemBlock`s `{text, cache?}`, static for the conversation.
-- `messages`: oldest first, ending with a user turn (no prefill; the adapter refuses
-  anything else with `NonRetryableError`). A user turn holds `text` and `tool_result`
-  parts (`toolCallId`, `content`, `isError?`). An assistant turn holds `text`,
-  `toolCalls`, the `raw` content the provider returned, and `inLoop` when it belongs to
-  the tool loop in progress.
-- `tools`: `{name, description, inputSchema}`. Tool choice is left to the model.
+- `messages`: oldest first. A user turn holds `text` and `tool_result` parts
+  (`toolCallId`, `content`, `isError?`). An assistant turn holds `text`, `toolCalls` and
+  the `raw` content the provider returned. The caller appends each response as
+  `{role: 'assistant', text, toolCalls, raw}` and its results and new user text as user
+  turns, in any grouping; it never edits or removes a turn.
+- `tools`: `{name, description, inputSchema}`, sent unchanged on every call of a
+  conversation.
+- `toolChoice`: `auto` (the default; the model decides) or `none` (text only, for the
+  closing message after `max_tool_calls`). `none` keeps `tools` as they are, so the
+  system and tools cache and the history's thinking stay valid; the API re-reads the
+  messages for that one call.
 - `cache: true` on a system block or a message ends a cacheable prefix there.
 
+The tool loop in progress (`toolLoopStart()` in `llm/conversation.ts`) is computed, not
+marked by the caller: it starts after the last user message that, as sent, carries no tool
+result, that is the last one that does not follow an assistant turn with tool calls. A user
+message that arrives with or after the results of the previous turn's calls continues the
+loop. Its assistant turns are replayed with their thinking; the worst-case estimate uses
+the same rule.
+
 The response has `text`, `toolCalls` (`{id, name, input}`), `raw`, `usage` and a
-`stopReason` that adds `tool_use` to the usual ones. `raw` is `{format, content}` in plain
-JSON (the Anthropic adapter round-trips it through `JSON.stringify`), so a turn stored in
-the database and read back produces the same request as the one kept in memory. The
-caller appends the turn as `{role: 'assistant', text, toolCalls, raw, inLoop: true}`, and
-clears `inLoop` on every assistant turn once a user turn with text starts a new loop.
+`stopReason` that adds `tool_use` to the usual ones. Run the tool calls only on
+`tool_use`: after `max_tokens` a call may be cut off. The turn can be stored either way,
+because a call that never got a result is answered as not run (below). `raw` is
+`{format, content}` in plain JSON (the Anthropic adapter round-trips it through
+`JSON.stringify`), so a turn stored in the database and read back produces the same request
+as the one kept in memory.
 
 The worst case (`estimateConverseUsage()` in `pricing.ts`) is a cache miss. Everything
-sent is counted in render order (tools, system blocks, messages): what lies up to the last
-cache mark at the cache-write price, the rest at the input price, plus `maxTokens` of
-output. A turn of the loop in progress counts with its raw content, because its thinking
-goes back to the provider; an earlier turn counts with its text and tool calls. While its
-cache is warm, a long conversation costs about a tenth of this worst case, and the
-precheck still holds when the provider evicts the cache.
+sent is counted in render order (the tool-use system prompt, `TOOL_USE_SYSTEM_TOKENS` =
+700 whenever there are tools, then the tools, the system blocks and the messages): what
+lies up to the last cache mark at the cache-write price, the rest at the input price, plus
+`maxTokens` of output. A turn of the loop in progress counts with its raw content, because
+its thinking goes back to the provider; an earlier turn counts with its text and tool
+calls. The 700 tokens cover Anthropic's tool-use system prompt (286 to 675 tokens on the
+current models) with room for the short results the adapter adds for unanswered calls.
+Within one tool loop, calls seconds apart read the cached prefix at a tenth of the input
+price, so they cost well under the worst case. The first call of a turn usually does not:
+the caller rebuilds the tail of the context per turn, the previous loop's turns lose their
+thinking (below), and messages arrive minutes to hours apart, past the cache's lifetime.
+Budget a turn's first call at close to its worst case.
 
 Anthropic (`converseParams()` in `anthropic.ts`), checked against the platform docs on
-preserved thinking and prompt caching on 2026-12-16:
+preserved thinking, prompt caching and tool-use pricing on 2026-12-16. Whatever the
+history holds, the adapter sends a valid request:
 
 - Thinking and effort as for `call`: adaptive thinking and `output_config.effort` on
-  Sonnet/Opus 5, neither on Haiku 4.5.
-- Replay: an assistant turn with `raw.format === 'anthropic'` goes back exactly as the API
-  returned it, thinking blocks included (empty ones too), when it is `inLoop`; within a
+  Sonnet/Opus 5, neither on Haiku 4.5. `toolChoice: 'none'` becomes `tool_choice: {type:
+  'none'}`, which the API accepts with thinking; `auto` sends no `tool_choice`.
+- Consecutive user messages are sent as one user turn: its `tool_result` blocks first, in
+  the order of the previous assistant turn's calls, then its text, as the API requires.
+  Blank text parts are dropped, and a blank tool result is sent without content.
+- Every tool call gets a result in the next user turn. A call without one (a stop at
+  `max_tokens` mid call, a crash between storing the turn and its results, a partial set
+  of parallel results, a history that ends with the calling turn) gets
+  `{is_error: true, content: NOT_RUN}`. A result whose id the previous assistant turn did
+  not call is dropped, and so is a second result for the same id. Otherwise each would be
+  a 400 on every later call of the conversation.
+- The last turn sent must be a user turn: no prefill. A history that ends with an
+  assistant turn without tool calls, or with a user message that has only blank text, is
+  refused with `NonRetryableError` before anything is sent.
+- Replay: an assistant turn with `raw.format === 'anthropic'` in the loop in progress goes
+  back exactly as the API returned it, thinking blocks included (empty ones too); within a
   tool loop the API needs them unchanged. Earlier turns go back without their `thinking`
   and `redacted_thinking` blocks. The API allows leaving out the oldest thinking blocks of
   a conversation but not one between others, and the models with preserved thinking (Opus
-  5.5, Sonnet 5.5 and later) reject or misuse a block whose prefix changed, so only a
-  trailing run of turns keeps them. A turn in another format goes back as its text and
-  tool calls. A turn left with no blocks is skipped; the API merges the user turns around
-  it.
-- A user turn sends its `tool_result` blocks before its text, as the API requires.
+  5.5, Sonnet 5.5 and later) reject or misuse a block whose prefix changed; the loop is
+  always a trailing run of turns, so both hold. The cost: the first call of a new turn
+  changes the previous loop's turns and rewrites the cache from there, also on Sonnet 5
+  and Opus 5, which would keep the thinking. A turn in another format goes back as its text
+  and tool calls. A turn left with no blocks is skipped, and the user turns around it are
+  sent as one.
 - Cache marks become `cache_control: {type: 'ephemeral'}` on the last block of each marked
-  system block or turn that can carry one (a thinking block cannot). The API takes at most
-  four per request: the adapter keeps the first mark, which covers the static prefix every
-  call shares, and the last three. Tools render before `system`, so a mark on a system
-  block caches them too. A prefix under the model's minimum (512 tokens on Opus 5, 1 024 on
-  Sonnet 5, 4 096 on Haiku 4.5) is not cached and costs no write.
+  system block or sent turn that can carry one: not a thinking block, and not a blank text
+  block. A mark on a user message merged with the next moves to the end of the merged turn.
+  The API takes at most four per request: the adapter keeps the first mark, which covers
+  the static prefix every call shares, and the last three. Tools render before `system`, so
+  a mark on a system block caches them too. A prefix under the model's minimum (512 tokens
+  on Opus 5, 1 024 on Sonnet 5, 4 096 on Haiku 4.5) is not cached and costs no write.
 - `stop_reason` `tool_use` maps to `tool_use`, `pause_turn` (server tools only, which are
   never sent) to `other`, the rest as for `call`.
 

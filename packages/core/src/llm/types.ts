@@ -184,17 +184,18 @@ export interface ConverseAssistantMessage {
   text: string;
   toolCalls: ToolCall[];
   raw?: RawAssistantContent | undefined;
-  /**
-   * The turn belongs to the tool loop in progress (the trailing assistant turns since the
-   * last user turn with text). Only such turns are replayed with their thinking; the
-   * adapter leaves it out of every earlier turn.
-   */
-  inLoop?: boolean | undefined;
   /** Ends a cacheable prefix after this turn. */
   cache?: boolean | undefined;
 }
 
 export type ConverseMessage = ConverseUserMessage | ConverseAssistantMessage;
+
+/**
+ * `auto` (the default): the model decides whether to call a tool. `none`: it answers in
+ * text only, with `tools` still sent unchanged so the cached prefix and the history's
+ * thinking stay valid (the closing message after `max_tool_calls`).
+ */
+export type ToolChoice = 'auto' | 'none';
 
 /** `tool_use`: the model stopped to have its tool calls run. */
 export type ConverseStopReason = StopReason | 'tool_use';
@@ -204,9 +205,13 @@ export interface ConverseRequest {
   model: string;
   /** Static for the conversation, so its prefix stays cacheable. */
   system: SystemBlock[];
-  /** Oldest first; must end with a user turn (no assistant prefill). */
+  /**
+   * Oldest first; the last turn sent must be a user turn (no assistant prefill), or an
+   * assistant turn with tool calls, which the adapter answers as not run.
+   */
   messages: ConverseMessage[];
   tools: ToolDefinition[];
+  toolChoice?: ToolChoice | undefined;
   maxTokens: number;
   /** Adapters omit it on models that have no effort parameter. */
   effort?: Effort | undefined;
@@ -216,6 +221,11 @@ export interface ConverseRequest {
 export interface ConverseResponse {
   /** The text blocks of the response, joined. */
   text: string;
+  /**
+   * The tool calls the response holds. Run them only on stop reason `tool_use`: after
+   * another stop (`max_tokens` mid call) they may be incomplete. Calls never answered are
+   * sent back as not run, so the turn can be kept either way.
+   */
   toolCalls: ToolCall[];
   /** The response as the provider sent it, for replaying the turn (plain JSON). */
   raw: RawAssistantContent;
@@ -277,6 +287,7 @@ export interface ConverseCall {
   system: SystemBlock[];
   messages: ConverseMessage[];
   tools: ToolDefinition[];
+  toolChoice?: ToolChoice | undefined;
   maxTokens: number;
   effort?: Effort | undefined;
   /** The run's cap, if any. */

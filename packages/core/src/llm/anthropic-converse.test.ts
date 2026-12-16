@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import { NonRetryableError } from '../actions/types.js';
 import type { JsonValue } from '../store/types.js';
-import { createAnthropicProvider } from './anthropic.js';
+import { createAnthropicProvider, NOT_RUN } from './anthropic.js';
 import { recordingFetch, type CapturedRequest } from './testing.js';
 import type {
   ConverseMessage,
@@ -10,6 +10,7 @@ import type {
   ConverseResponse,
   ResolvedProvider,
   ToolDefinition,
+  UserPart,
 } from './types.js';
 
 const provider: ResolvedProvider = {
@@ -105,15 +106,26 @@ function history(): ConverseMessage[] {
       text: 'Let me look.',
       toolCalls: [{ id: 'toolu_01', name: 'list_runs', input: { task: 'backup' } }],
       raw: { format: 'anthropic', content: TOOL_TURN },
-      inLoop: true,
-    },
-    {
-      role: 'user',
-      content: [{ type: 'tool_result', toolCallId: 'toolu_01', content: '[{"status":"ok"}]' }],
-      cache: true,
     },
   ];
 }
+
+/** The first three turns of `history()` as sent: the earlier turn without its thinking. */
+const SENT_BEFORE_LOOP = [
+  { role: 'user', content: [{ type: 'text', text: '[09:00 Mira] Hi' }] },
+  {
+    role: 'assistant',
+    content: [
+      { type: 'text', text: 'Hello.', citations: null, cache_control: { type: 'ephemeral' } },
+    ],
+  },
+  { role: 'user', content: [{ type: 'text', text: '[09:05 Mira] Did the backup run?' }] },
+];
+
+const result = (id: string, content: string): UserPart =>
+  ({ type: 'tool_result', toolCallId: id, content }) as const;
+
+const sentMessages = (calls: CapturedRequest[]): unknown => calls[0]?.body.messages;
 
 describe('anthropic adapter: converse request', () => {
   it('sends the tools, the system blocks, the messages, thinking and effort, and no tool_choice', async () => {
@@ -123,6 +135,7 @@ describe('anthropic adapter: converse request', () => {
         { text: 'Tasks: backup, digest.', cache: true },
       ],
       effort: 'low',
+      toolChoice: 'auto',
     });
     expect(calls).toHaveLength(1);
     expect(calls[0]?.url).toBe('https://api.anthropic.com/v1/messages');
@@ -150,66 +163,144 @@ describe('anthropic adapter: converse request', () => {
     });
   });
 
-  it('replays the loop turn unchanged, drops thinking from earlier turns, sends tool results first', async () => {
+  it('asks for text only with toolChoice none, keeping the tools unchanged', async () => {
+    const { calls } = await converse(message(), { toolChoice: 'none' });
+    expect(calls[0]?.body.tool_choice).toEqual({ type: 'none' });
+    expect(calls[0]?.body.tools).toEqual([
+      {
+        name: 'list_runs',
+        description: 'Lists recent runs of a task.',
+        input_schema: LIST_RUNS.inputSchema,
+      },
+    ]);
+  });
+
+  it('keeps the loop going when a user message arrives with the results: thinking replayed, results first', async () => {
     const messages = history();
     messages.push({
       role: 'user',
       content: [
         { type: 'text', text: '[09:06 Mira] and the digest?' },
-        { type: 'tool_result', toolCallId: 'toolu_02', content: 'no such task', isError: true },
+        result('toolu_01', '[{"status":"ok"}]'),
       ],
+      cache: true,
     });
     const { calls } = await converse(message(), { messages });
-    expect(calls[0]?.body.messages).toEqual([
-      { role: 'user', content: [{ type: 'text', text: '[09:00 Mira] Hi' }] },
-      {
-        role: 'assistant',
-        content: [
-          {
-            type: 'text',
-            text: 'Hello.',
-            citations: null,
-            cache_control: { type: 'ephemeral' },
-          },
-        ],
-      },
-      { role: 'user', content: [{ type: 'text', text: '[09:05 Mira] Did the backup run?' }] },
+    expect(sentMessages(calls)).toEqual([
+      ...SENT_BEFORE_LOOP,
       { role: 'assistant', content: TOOL_TURN },
       {
         role: 'user',
         content: [
+          { type: 'tool_result', tool_use_id: 'toolu_01', content: '[{"status":"ok"}]' },
           {
-            type: 'tool_result',
-            tool_use_id: 'toolu_01',
-            content: '[{"status":"ok"}]',
+            type: 'text',
+            text: '[09:06 Mira] and the digest?',
             cache_control: { type: 'ephemeral' },
           },
-        ],
-      },
-      {
-        role: 'user',
-        content: [
-          { type: 'tool_result', tool_use_id: 'toolu_02', content: 'no such task', is_error: true },
-          { type: 'text', text: '[09:06 Mira] and the digest?' },
         ],
       },
     ]);
   });
 
-  it('rebuilds a turn without raw content from its text and tool calls, and skips an empty one', async () => {
+  it('sends consecutive user messages as one turn, so a message after the results stays in the loop', async () => {
+    const messages = history();
+    messages.push({ role: 'user', content: [result('toolu_01', 'ok')] });
+    messages.push({ role: 'user', content: [{ type: 'text', text: '[09:06 Mira] thanks' }] });
+    const { calls } = await converse(message(), { messages });
+    expect(sentMessages(calls)).toEqual([
+      ...SENT_BEFORE_LOOP,
+      { role: 'assistant', content: TOOL_TURN },
+      {
+        role: 'user',
+        content: [
+          { type: 'tool_result', tool_use_id: 'toolu_01', content: 'ok' },
+          { type: 'text', text: '[09:06 Mira] thanks' },
+        ],
+      },
+    ]);
+  });
+
+  it('answers a history that ends with an unanswered tool call (a stop mid call, a crash) as not run', async () => {
+    const { calls } = await converse(message(), { messages: history() });
+    expect(sentMessages(calls)).toEqual([
+      ...SENT_BEFORE_LOOP,
+      { role: 'assistant', content: TOOL_TURN },
+      {
+        role: 'user',
+        content: [
+          { type: 'tool_result', tool_use_id: 'toolu_01', content: NOT_RUN, is_error: true },
+        ],
+      },
+    ]);
+  });
+
+  it('completes a partial set of parallel results and drops results no call asked for', async () => {
+    const parallel = [
+      { type: 'tool_use', id: 'toolu_a', name: 'list_runs', input: { task: 'a' } },
+      { type: 'tool_use', id: 'toolu_b', name: 'list_runs', input: { task: 'b' } },
+    ];
     const { calls } = await converse(message(), {
       messages: [
-        { role: 'user', content: [{ type: 'text', text: 'hi' }] },
+        {
+          role: 'user',
+          content: [result('toolu_zz', 'answers nothing'), { type: 'text', text: 'go' }],
+        },
         {
           role: 'assistant',
-          text: 'Checking.',
-          toolCalls: [{ id: 'call_9', name: 'list_runs', input: { task: 'backup' } }],
-          raw: { format: 'openai', content: [{ type: 'function_call' }] },
+          text: '',
+          toolCalls: [
+            { id: 'toolu_a', name: 'list_runs', input: { task: 'a' } },
+            { id: 'toolu_b', name: 'list_runs', input: { task: 'b' } },
+          ],
+          raw: { format: 'anthropic', content: parallel },
         },
         {
           role: 'user',
-          content: [{ type: 'tool_result', toolCallId: 'call_9', content: 'none' }],
+          content: [
+            result('toolu_b', 'b ok'),
+            result('toolu_b', 'twice'),
+            result('toolu_x', 'stray'),
+          ],
         },
+      ],
+    });
+    expect(sentMessages(calls)).toEqual([
+      { role: 'user', content: [{ type: 'text', text: 'go' }] },
+      { role: 'assistant', content: parallel },
+      {
+        role: 'user',
+        content: [
+          { type: 'tool_result', tool_use_id: 'toolu_a', content: NOT_RUN, is_error: true },
+          { type: 'tool_result', tool_use_id: 'toolu_b', content: 'b ok' },
+        ],
+      },
+    ]);
+  });
+
+  it('rebuilds a turn without raw content, drops blank text and skips a turn left empty', async () => {
+    const { calls } = await converse(message(), {
+      messages: [
+        {
+          role: 'user',
+          content: [
+            { type: 'text', text: 'hi' },
+            { type: 'text', text: ' \n' },
+          ],
+        },
+        {
+          role: 'assistant',
+          text: '  ',
+          toolCalls: [{ id: 'call_9', name: 'list_runs', input: { task: 'backup' } }],
+          raw: { format: 'openai', content: [{ type: 'function_call' }] },
+        },
+        { role: 'user', content: [result('call_9', 'none'), { type: 'text', text: '' }] },
+        {
+          role: 'assistant',
+          text: 'Nothing ran.',
+          toolCalls: [{ id: 'call_10', name: 'list_runs', input: {} }],
+        },
+        { role: 'user', content: [result('call_10', ' ')] },
         {
           role: 'assistant',
           text: '',
@@ -222,17 +313,27 @@ describe('anthropic adapter: converse request', () => {
         { role: 'user', content: [{ type: 'text', text: 'thanks' }] },
       ],
     });
-    expect(calls[0]?.body.messages).toEqual([
+    expect(sentMessages(calls)).toEqual([
       { role: 'user', content: [{ type: 'text', text: 'hi' }] },
       {
         role: 'assistant',
-        content: [
-          { type: 'text', text: 'Checking.' },
-          { type: 'tool_use', id: 'call_9', name: 'list_runs', input: { task: 'backup' } },
-        ],
+        content: [{ type: 'tool_use', id: 'call_9', name: 'list_runs', input: { task: 'backup' } }],
       },
       { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'call_9', content: 'none' }] },
-      { role: 'user', content: [{ type: 'text', text: 'thanks' }] },
+      {
+        role: 'assistant',
+        content: [
+          { type: 'text', text: 'Nothing ran.' },
+          { type: 'tool_use', id: 'call_10', name: 'list_runs', input: {} },
+        ],
+      },
+      {
+        role: 'user',
+        content: [
+          { type: 'tool_result', tool_use_id: 'call_10' },
+          { type: 'text', text: 'thanks' },
+        ],
+      },
     ]);
   });
 
@@ -265,26 +366,34 @@ describe('anthropic adapter: converse request', () => {
     ]);
   });
 
-  it('puts a mark on the last block that can carry one and never edits the caller raw content', async () => {
-    const raw = {
-      format: 'anthropic',
-      content: [
-        { type: 'text', text: 'Done.', citations: null },
-        { type: 'thinking', thinking: '', signature: 'late' },
-      ] as JsonValue,
-    };
+  it('marks the last block that can carry one, never thinking or blank text, and never edits raw', async () => {
+    const content = [
+      { type: 'text', text: 'Checking.', citations: null },
+      { type: 'tool_use', id: 'toolu_9', name: 'list_runs', input: {} },
+      { type: 'thinking', thinking: '', signature: 'late' },
+      { type: 'text', text: '\n\n', citations: null },
+    ];
+    const raw = { format: 'anthropic', content: content as JsonValue };
     const before = JSON.stringify(raw);
     const { calls } = await converse(message(), {
       messages: [
         { role: 'user', content: [{ type: 'text', text: 'go' }] },
-        { role: 'assistant', text: 'Done.', toolCalls: [], raw, inLoop: true, cache: true },
-        { role: 'user', content: [{ type: 'text', text: 'ok' }] },
+        {
+          role: 'assistant',
+          text: 'Checking.',
+          toolCalls: [{ id: 'toolu_9', name: 'list_runs', input: {} }],
+          raw,
+          cache: true,
+        },
+        { role: 'user', content: [result('toolu_9', 'ok')] },
       ],
     });
     const msgs = calls[0]?.body.messages as { content: unknown[] }[];
     expect(msgs[1]?.content).toEqual([
-      { type: 'text', text: 'Done.', citations: null, cache_control: { type: 'ephemeral' } },
-      { type: 'thinking', thinking: '', signature: 'late' },
+      content[0],
+      { ...content[1], cache_control: { type: 'ephemeral' } },
+      content[2],
+      content[3],
     ]);
     expect(JSON.stringify(raw)).toBe(before);
   });
@@ -298,15 +407,14 @@ describe('anthropic adapter: converse request', () => {
   it('refuses a conversation that does not end with a user turn without contacting the API', async () => {
     const t = recordingFetch(message());
     const adapter = createAnthropicProvider({ fetch: t.fetch })(provider);
-    const msgs = history().slice(0, 4);
-    await expect(adapter.converse?.(request({ messages: msgs }))).rejects.toBeInstanceOf(
-      NonRetryableError,
-    );
+    const msgs = history().slice(0, 2);
+    const p = adapter.converse?.(request({ messages: msgs }));
+    await expect(p).rejects.toBeInstanceOf(NonRetryableError);
+    await expect(p).rejects.toThrow(/must end with a user turn/);
     await expect(adapter.converse?.(request({ messages: [] }))).rejects.toThrow(/user turn/);
-    // A trailing user turn with nothing in it leaves the assistant turn last.
-    const empty: ConverseMessage = { role: 'user', content: [] };
-    await expect(adapter.converse?.(request({ messages: [...msgs, empty] }))).rejects.toThrow(
-      /user turn/,
+    const blank: ConverseMessage = { role: 'user', content: [{ type: 'text', text: '  ' }] };
+    await expect(adapter.converse?.(request({ messages: [...msgs, blank] }))).rejects.toThrow(
+      /last user turn has nothing to send/,
     );
     expect(t.calls).toHaveLength(0);
   });
@@ -344,7 +452,6 @@ describe('anthropic adapter: converse response', () => {
         text: first.res.text,
         toolCalls: first.res.toolCalls,
         raw: first.res.raw,
-        inLoop: true,
       },
       {
         role: 'user',

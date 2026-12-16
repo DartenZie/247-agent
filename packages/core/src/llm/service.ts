@@ -251,6 +251,7 @@ export class LlmService implements LlmPort, BatchSource {
           system: req.system,
           messages: req.messages,
           tools: req.tools,
+          toolChoice: req.toolChoice,
           maxTokens: req.maxTokens,
           effort: req.effort,
           signal: cctx.signal,

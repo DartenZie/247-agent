@@ -23,7 +23,7 @@ describe('fakeLlmPort.converse', () => {
     const first = await port.converse(r, ctx);
     expect(first).toMatchObject({ toolCalls: [call], stopReason: 'tool_use', usd: 0.001 });
     const { text, toolCalls, raw } = first;
-    r.messages.push({ role: 'assistant', text, toolCalls, raw, inLoop: true });
+    r.messages.push({ role: 'assistant', text, toolCalls, raw });
     r.messages.push({
       role: 'user',
       content: [{ type: 'tool_result', toolCallId: 't1', content: '[]' }],
