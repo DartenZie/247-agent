@@ -1,5 +1,5 @@
 import { isTransient } from '@247-agent/connector-sdk';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { parseConfig, type MatrixConfig } from './config.js';
 import { createMatrixApi, MatrixError } from './matrix.js';
@@ -41,6 +41,8 @@ class FakeMatrix {
   readonly txns = new Map<string, string>();
   /** One entry per coming room message: `undefined` succeeds, else that status, posted or not. */
   failSends: ({ status: number; posted: boolean } | undefined)[] = [];
+  /** Reactions to refuse with a 500 before they are posted, as if the bot died first. */
+  failReactions = 0;
   private eventSeq = 0;
   private batch = 0;
 
@@ -101,6 +103,10 @@ class FakeMatrix {
       const known = this.txns.get(path);
       if (known !== undefined) {
         return Response.json({ event_id: known });
+      }
+      if (path.includes('/send/m.reaction/') && this.failReactions > 0) {
+        this.failReactions -= 1;
+        return Response.json({ errcode: 'M_UNKNOWN' }, { status: 500 });
       }
       const failure = path.includes('/send/m.room.message/') ? this.failSends.shift() : undefined;
       if (failure === undefined || failure.posted) {
@@ -930,5 +936,88 @@ describe('chat.sent, ref, splitting and typing', () => {
       [`/rooms/${ROOM}/typing/${ME}`, { typing: false }],
     ]);
     await expect(bot.typing({ chat_id: '!evil:x' })).rejects.toThrow(/not the configured/);
+  });
+});
+
+describe('review fixes', () => {
+  const reactionsTo = (mx: FakeMatrix, eventId: string) =>
+    [...mx.txns.entries()].filter(
+      ([path, id]) => path.includes('/send/m.reaction/') && id !== eventId,
+    ).length;
+
+  it('measures the text as JSON against the event limit, escapes included', async () => {
+    expect(MATRIX_TEXT_LIMIT).toBe(65_536 - 4096 - 256);
+    const { bot, mx } = await setup();
+    // The JSON string adds its two quotes.
+    expect((await bot.send({ text: 'x'.repeat(MATRIX_TEXT_LIMIT - 2) })).message_ids).toHaveLength(
+      1,
+    );
+    expect((await bot.send({ text: 'x'.repeat(MATRIX_TEXT_LIMIT - 1) })).message_ids).toHaveLength(
+      2,
+    );
+    // A quote is two bytes as JSON.
+    const quotes = (MATRIX_TEXT_LIMIT - 2) / 2;
+    expect((await bot.send({ text: '"'.repeat(quotes) })).message_ids).toHaveLength(1);
+    expect((await bot.send({ text: '"'.repeat(quotes + 1) })).message_ids).toHaveLength(2);
+    // What went out as 32,001 to 61,182 bytes before is one message now.
+    expect((await bot.send({ text: 'é'.repeat(25_000) })).message_ids).toHaveLength(1);
+    for (const call of mx.sentMessages()) {
+      expect(Buffer.byteLength(JSON.stringify(call.body))).toBeLessThan(65_536 - 4096);
+    }
+  });
+
+  it('posts a rate-limited part again after the wait, without a ref too', async () => {
+    const { bot, mx, sleeps } = await setup();
+    const para = 'é'.repeat(MATRIX_TEXT_LIMIT / 2 - 10);
+    mx.failSends.push(undefined, { status: 429, posted: false });
+    const sent = await bot.send({ text: `${para}\n\n${para}\n\n${para}` });
+    expect(sent.message_ids).toEqual(['$sent1', '$sent2', '$sent3']);
+    expect(sleeps).toEqual([5000]);
+  });
+
+  it('holds an answer to a question until the chat.sent of the question is out', async () => {
+    const { bot, core } = await setup({ emit_sent: true });
+    let release = (): void => undefined;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const emit = core.emitEvent.bind(core);
+    core.emitEvent = async (input) => {
+      if (input.type === 'chat.sent') {
+        await gate;
+      }
+      return emit(input);
+    };
+    const asking = bot.ask({ text: 'Deploy?', correlation_id: 'cor_1' });
+    await vi.waitFor(() => {
+      expect(core.state.get(STATE_PENDING)).toHaveProperty(['$sent1']);
+    });
+    const tapping = bot.handleEvent(ROOM, reaction('$sent1', '1️⃣'));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    release();
+    await Promise.all([asking, tapping]);
+    expect(core.events.map((e) => e.type)).toEqual(['chat.sent', 'chat.reply']);
+  });
+
+  it('adds the keycaps a crash left out when the question is asked again', async () => {
+    const { bot, mx } = await setup();
+    mx.failReactions = 2;
+    const asked = await bot.ask({ text: 'Deploy?', ref: 'q1' });
+    expect(reactionsTo(mx, asked.message_id as string)).toBe(0);
+    expect(await bot.ask({ text: 'Deploy?', ref: 'q1' })).toEqual(asked);
+    expect(reactionsTo(mx, asked.message_id as string)).toBe(2);
+    // Once they are there, a repeat reuses their transaction ids: nothing new.
+    await bot.ask({ text: 'Deploy?', ref: 'q1' });
+    expect(reactionsTo(mx, asked.message_id as string)).toBe(2);
+    expect(mx.sentMessages()).toHaveLength(1);
+  });
+
+  it('returns the first question for another one under its ref, posting nothing', async () => {
+    const { bot, mx, core } = await setup({ emit_sent: true });
+    const asked = await bot.ask({ text: 'Deploy?', ref: 'q1' });
+    const events = core.events.length;
+    expect(await bot.ask({ text: 'Publish?', ref: 'q1', options: ['Yes', 'No'] })).toEqual(asked);
+    expect(mx.sentMessages()).toHaveLength(1);
+    expect(core.events).toHaveLength(events);
   });
 });

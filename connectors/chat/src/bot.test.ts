@@ -1,8 +1,8 @@
 import { isTransient } from '@247-agent/connector-sdk';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { ChatBot, STATE_OFFSET, STATE_PENDING, TELEGRAM_TEXT_LIMIT, whoAmI } from './bot.js';
-import { REF_LIMIT, STATE_REFS } from './outbox.js';
+import { RATE_LIMIT_ATTEMPTS, RATE_LIMIT_BUDGET_MS, REF_LIMIT, STATE_REFS } from './outbox.js';
 import { createTelegramApi, TelegramError } from './telegram.js';
 import {
   buttonData,
@@ -478,6 +478,18 @@ describe('whoAmI', () => {
   });
 });
 
+/** Fails the `n`th sendMessage (1-based) as a refused connection, a transient error. */
+function failSend(tg: FakeTelegram, n: number): void {
+  let calls = 0;
+  tg.respond('sendMessage', () => {
+    calls += 1;
+    if (calls === n) {
+      throw Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED' });
+    }
+    return { message_id: 100 + calls };
+  });
+}
+
 describe('chat.sent', () => {
   it('is off by default: send and ask emit nothing', async () => {
     const { core, bot } = setup();
@@ -544,6 +556,30 @@ describe('chat.sent', () => {
         parts: 1,
       },
     });
+  });
+
+  it('holds an answer to a question until the chat.sent of the question is out', async () => {
+    const { tg, core, bot } = setup({ emit_sent: true });
+    let release = (): void => undefined;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const emit = core.emitEvent.bind(core);
+    core.emitEvent = async (input) => {
+      if (input.type === 'chat.sent') {
+        await gate;
+      }
+      return emit(input);
+    };
+    const asking = bot.ask({ text: 'Deploy?' });
+    await vi.waitFor(() => {
+      expect(core.state.get(STATE_PENDING)).toHaveProperty(['42:100']);
+    });
+    const tapping = bot.handleUpdate(callbackUpdate(buttonData(tg), { message_id: 100 }));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    release();
+    await Promise.all([asking, tapping]);
+    expect(core.events.map((e) => e.type)).toEqual(['chat.sent', 'chat.reply']);
   });
 
   it('never fails a message that was posted when the event cannot be emitted', async () => {
@@ -632,22 +668,63 @@ describe('ref', () => {
     ]);
   });
 
-  it('re-emits nothing for a ref whose text now splits differently', async () => {
-    const { core, bot } = setup({ emit_sent: true });
-    await core.putState(STATE_REFS, {
-      old: {
-        op: 'send',
-        chat_id: '42',
-        message_ids: [7, 8],
-        parts: 2,
-        options: null,
-        at: '2026-01-01T00:00:00.000Z',
-      },
+  describe('repeated with another message', () => {
+    const long = ['a', 'b', 'c'].map((c) => c.repeat(3000)).join('\n\n');
+
+    for (const [name, first, second] of [
+      ['growing', 'short', long],
+      ['shrinking', long, 'short'],
+      ['of equal length', 'hello', 'world'],
+    ] as const) {
+      it(`returns the first result and does nothing else (${name})`, async () => {
+        const { tg, core, lines, bot } = setup({ emit_sent: true });
+        const sent = await bot.send({ text: first, ref: 'r1' });
+        const posts = tg.of('sendMessage').length;
+        const events = core.events.length;
+        expect(await bot.send({ text: second, ref: 'r1' })).toEqual(sent);
+        expect(tg.of('sendMessage')).toHaveLength(posts);
+        expect(core.events).toHaveLength(events);
+        const line = lines.find((l) => l.includes('repeated with another message'));
+        expect(line).toBeDefined();
+        expect(line).not.toContain(second.slice(0, 5));
+      });
+    }
+
+    it('does not re-emit under another correlation id or tap_only', async () => {
+      const { core, bot } = setup({ emit_sent: true });
+      const emit = core.emitEvent.bind(core);
+      core.emitEvent = () => Promise.reject(new Error('lost'));
+      await bot.send({ text: 'hi', ref: 'r1', correlation_id: 'cor_a' });
+      await bot.ask({ text: 'Q?', ref: 'q1' });
+      core.emitEvent = emit;
+      await bot.send({ text: 'hi', ref: 'r1', correlation_id: 'cor_b' });
+      await bot.ask({ text: 'Q?', ref: 'q1', tap_only: true });
+      await bot.ask({ text: 'Q?', ref: 'q1', options: ['Yes', 'No'] });
+      expect(core.events).toEqual([]);
+      await bot.send({ text: 'hi', ref: 'r1', correlation_id: 'cor_a' });
+      expect(core.events.map((e) => e.correlation_id)).toEqual(['cor_a']);
     });
-    expect(await bot.send({ text: 'short now', ref: 'old' })).toMatchObject({
-      message_ids: [7, 8],
+
+    it('refuses another message under a ref whose first one is incomplete', async () => {
+      const { tg, bot } = setup();
+      failSend(tg, 2);
+      await expect(bot.send({ text: long, ref: 'r1' })).rejects.toThrow(/ECONNREFUSED/);
+      const err = await bot.send({ text: 'other', ref: 'r1' }).catch((e: unknown) => e);
+      expect((err as Error).message).toMatch(/1 of 3 parts were posted.*another one/);
+      expect(isTransient(err)).toBe(false);
+      expect(tg.of('sendMessage')).toHaveLength(2);
     });
-    expect(core.events).toEqual([]);
+  });
+
+  it('drops a malformed entry in state refs instead of failing every ref', async () => {
+    const { core, lines, bot } = setup();
+    const first = await bot.send({ text: 'hi', ref: 'good' });
+    const refs = core.state.get(STATE_REFS) as Record<string, unknown>;
+    await core.putState(STATE_REFS, { ...refs, bad: 'x', worse: { op: 'send' } });
+    const restarted = new ChatBot(config(), new FakeTelegram().api, core, (l) => lines.push(l));
+    expect(await restarted.send({ text: 'hi', ref: 'good' })).toEqual(first);
+    await expect(restarted.send({ text: 'new', ref: 'fresh' })).resolves.toBeDefined();
+    expect(lines.filter((l) => l.includes('malformed entry'))).toHaveLength(2);
   });
 
   it('keeps the newest refs only', async () => {
@@ -703,18 +780,6 @@ describe('splitting', () => {
     expect(tg.of('sendMessage').map((c) => c.params.text)).toEqual([text]);
   });
 
-  /** Fails the `n`th sendMessage (1-based) as a refused connection, a transient error. */
-  function failSend(tg: FakeTelegram, n: number): void {
-    let calls = 0;
-    tg.respond('sendMessage', () => {
-      calls += 1;
-      if (calls === n) {
-        throw Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED' });
-      }
-      return { message_id: 100 + calls };
-    });
-  }
-
   it('resumes a split message after the part that was posted last', async () => {
     const { tg, core, bot } = setup({ emit_sent: true });
     const text = [para('a'), para('b'), para('c')].join('\n\n');
@@ -727,6 +792,35 @@ describe('splitting', () => {
     expect(core.ofType('chat.sent').map((e) => (e.payload as { part: number }).part)).toEqual([
       1, 2, 3,
     ]);
+  });
+
+  it('posts a rate-limited part again after retry_after, without a ref too', async () => {
+    const { tg, sleeps, bot } = setup();
+    tg.passNext('sendMessage');
+    tg.failNext('sendMessage', 429, 'Too Many Requests: retry after 3', 3);
+    const sent = await bot.send({ text: [para('a'), para('b'), para('c')].join('\n\n') });
+    expect(sent.message_ids).toHaveLength(3);
+    expect(sleeps).toEqual([3000]);
+    expect(tg.of('sendMessage').map((c) => String(c.params.text)[0])).toEqual(['a', 'b', 'b', 'c']);
+  });
+
+  it('gives up on a rate limit after the attempts or past the wait budget', async () => {
+    const text = [para('a'), para('b')].join('\n\n');
+    const tries = setup();
+    tries.tg.passNext('sendMessage');
+    for (let i = 0; i < RATE_LIMIT_ATTEMPTS; i++) {
+      tries.tg.failNext('sendMessage', 429, 'Too Many Requests', 1);
+    }
+    const err = await tries.bot.send({ text }).catch((e: unknown) => e);
+    expect((err as Error).message).toMatch(/posted 1 of 2 parts, then: .*Too Many Requests/);
+    expect(isTransient(err)).toBe(false);
+    expect(tries.sleeps).toEqual(Array(RATE_LIMIT_ATTEMPTS - 1).fill(1000));
+
+    const long = setup();
+    long.tg.passNext('sendMessage');
+    long.tg.failNext('sendMessage', 429, 'Too Many Requests', RATE_LIMIT_BUDGET_MS / 1000 + 1);
+    await expect(long.bot.send({ text, ref: 'r' })).rejects.toThrow(/Too Many Requests/);
+    expect(long.sleeps).toEqual([]);
   });
 
   it('without a ref, fails a partly posted message for good', async () => {

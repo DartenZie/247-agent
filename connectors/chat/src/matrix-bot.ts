@@ -30,8 +30,8 @@ import {
 } from './bot.js';
 import { allowedChats, mayAnswer, type MatrixConfig } from './config.js';
 import { MatrixError, seg, type MatrixApi } from './matrix.js';
-import { firstId, Outbox, type Outgoing } from './outbox.js';
-import { splitText, utf8Bytes } from './split.js';
+import { firstId, Outbox, sentHash, type Outgoing } from './outbox.js';
+import { jsonBytes, splitText } from './split.js';
 import type { ChatMessagePayload, ChatReplyPayload, From } from './types.js';
 import { matchOption } from './updates.js';
 
@@ -52,11 +52,21 @@ const TIMELINE_LIMIT = 50;
 const GAP_PAGE_LIMIT = 100;
 /** Pages fetched for one gap at most; a longer gap keeps only its newest part. */
 const GAP_MAX_PAGES = 20;
+/** A whole event may be 65,536 bytes of JSON; Synapse refuses more with `M_TOO_LARGE`. */
+const MATRIX_EVENT_LIMIT = 65_536;
 /**
- * A message's text limit in UTF-8 bytes. A whole event may be 65,536 bytes; half of that
- * leaves room for JSON escaping and what the homeserver adds.
+ * Left for what the homeserver adds around the content: room, sender, ids, depth,
+ * hashes, signatures, prev and auth events. Synapse adds about 1 KiB in a small room;
+ * prev events grow it in a busy one.
  */
-export const MATRIX_TEXT_LIMIT = 32_000;
+const ENVELOPE_MARGIN = 4096;
+/** Left for the content around the body: `msgtype` and a reply relation with its event id. */
+const CONTENT_MARGIN = 256;
+/**
+ * A message's text limit, measured as its JSON string (`jsonBytes`): the event fits
+ * whenever the text does.
+ */
+export const MATRIX_TEXT_LIMIT = MATRIX_EVENT_LIMIT - ENVELOPE_MARGIN - CONTENT_MARGIN;
 /** How long one `typing` call shows the indicator, as on Telegram. */
 const TYPING_MS = 5000;
 /** The event types the bot reads, for the sync filter and for `/messages`. */
@@ -130,7 +140,7 @@ export class MatrixBot {
     private readonly log: (line: string) => void,
     private readonly sleepFn: (ms: number) => Promise<void> = (ms) => sleep(ms),
   ) {
-    this.outbox = new Outbox(core, log, config.emit_sent);
+    this.outbox = new Outbox(core, log, config.emit_sent, { sleep: sleepFn });
   }
 
   /**
@@ -162,7 +172,7 @@ export class MatrixBot {
     const replyTo = replyTarget(args.reply_to);
     const parts =
       args.parse_mode === undefined
-        ? splitText(args.text, MATRIX_TEXT_LIMIT, utf8Bytes)
+        ? splitText(args.text, MATRIX_TEXT_LIMIT, jsonBytes)
         : [args.text];
     const out = await this.outbox.once(args.ref, 'send', (stored) =>
       this.outbox.deliver(
@@ -175,10 +185,11 @@ export class MatrixBot {
           tap_only: false,
           correlation_id: args.correlation_id,
           reply_to: replyTo,
+          parse_mode: args.parse_mode,
         },
         stored,
         async (text, i) => {
-          const target = stored?.chat_id ?? room;
+          const target = room;
           const content = messageContent(text, args.parse_mode, 'm.text');
           if (replyTo !== undefined && i === 0) {
             content['m.relates_to'] = { 'm.in_reply_to': { event_id: replyTo } };
@@ -192,6 +203,7 @@ export class MatrixBot {
           await this.stopTyping(target);
           return eventId;
         },
+        (err) => (err instanceof MatrixError && err.status === 429 ? err.retryAfterMs : undefined),
       ),
     );
     return { message_id: firstId(out.message_ids), ...out };
@@ -227,22 +239,32 @@ export class MatrixBot {
     const replyTo = replyTarget(args.reply_to);
     const tap_only = args.tap_only === true;
     return this.outbox.once(args.ref, 'ask', async (stored) => {
-      const question = {
-        kind: 'question' as const,
+      const question: Outgoing = {
+        kind: 'question',
         ref: args.ref,
-        chat_id: stored?.chat_id ?? room,
+        chat_id: room,
         parts: [args.text],
-        options: stored?.options ?? options,
+        options,
         tap_only,
         correlation_id: args.correlation_id,
         reply_to: replyTo,
+        parse_mode: args.parse_mode,
       };
-      const first = stored?.message_ids[0];
-      if (stored !== undefined && first !== undefined) {
-        await this.outbox.emit(question, first, 0, stored.at);
-        return { message_id: first, chat_id: question.chat_id, options: question.options };
+      const repeat = this.outbox.repeat(stored, question);
+      if (stored === undefined || repeat === 'new') {
+        return this.postQuestion(room, args, options, tap_only, question);
       }
-      return this.postQuestion(room, args, options, tap_only, question);
+      const first = firstId(stored.message_ids) as string;
+      if (repeat === 'same') {
+        await this.outbox.emit(question, first, 0, stored.at);
+        // A crash may have come before the keycaps; their transaction ids make adding them
+        // again a no-op for those that are there.
+        const open = await this.withPending((pending) => Promise.resolve(pending[first]));
+        if (open !== undefined) {
+          await this.addKeycaps(room, first, options.length, args.ref);
+        }
+      }
+      return { message_id: first, chat_id: stored.chat_id, options: stored.options ?? [] };
     });
   }
 
@@ -291,24 +313,35 @@ export class MatrixBot {
           message_ids: [eventId],
           parts: 1,
           options,
+          hash: sentHash(question),
           at,
         });
       }
       await this.outbox.emit(question, eventId, 0, at);
     });
-    for (const [i, key] of OPTION_KEYS.slice(0, options.length).entries()) {
+    await this.addKeycaps(room, eventId, options.length, args.ref);
+    return { message_id: eventId, chat_id: room, options };
+  }
+
+  /** Reacts to the question with its keycaps; best effort, ref-derived ids with a ref. */
+  private async addKeycaps(
+    room: string,
+    eventId: string,
+    count: number,
+    ref: string | undefined,
+  ): Promise<void> {
+    for (const [i, key] of OPTION_KEYS.slice(0, count).entries()) {
       try {
         await this.sendEvent(
           room,
           'm.reaction',
           { 'm.relates_to': { rel_type: 'm.annotation', event_id: eventId, key } },
-          refTxn(args.ref, `r${String(i)}`),
+          refTxn(ref, `r${String(i)}`),
         );
       } catch (err) {
         this.log(`chat: could not add the ${key} reaction: ${errorText(err)}`);
       }
     }
-    return { message_id: eventId, chat_id: room, options };
   }
 
   /** Runs the sync loop until `stop()`; every failure is logged and backed off, never thrown. */

@@ -13,7 +13,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import type { EmitInput, EmitResult, JsonValue } from '@247-agent/connector-sdk';
 
 import { allowedChats, mayAnswer, type TelegramConfig } from './config.js';
-import { firstId, Outbox } from './outbox.js';
+import { firstId, Outbox, sentHash, type Outgoing } from './outbox.js';
 import { splitText, utf16Length } from './split.js';
 import { TelegramError, type TelegramApi } from './telegram.js';
 import type { ChatMessagePayload, ChatReplyPayload, From, TgUpdate, TgUser } from './types.js';
@@ -116,7 +116,7 @@ export class ChatBot {
     private readonly sleepFn: (ms: number) => Promise<void> = (ms) => sleep(ms),
   ) {
     this.allowed = allowedChats(config);
-    this.outbox = new Outbox(core, log, config.emit_sent);
+    this.outbox = new Outbox(core, log, config.emit_sent, { sleep: sleepFn });
   }
 
   /**
@@ -142,17 +142,19 @@ export class ChatBot {
           tap_only: false,
           correlation_id: args.correlation_id,
           reply_to: args.reply_to,
+          parse_mode: args.parse_mode,
         },
         stored,
         async (text, i) => {
           const result = await this.api.call<{ message_id: number }>('sendMessage', {
-            chat_id: stored?.chat_id ?? chat_id,
+            chat_id,
             text,
             ...(args.parse_mode === undefined ? {} : { parse_mode: args.parse_mode }),
             ...(i === 0 ? replyParameters(args.reply_to) : {}),
           });
           return result.message_id;
         },
+        telegramRateLimit,
       ),
     );
     // Telegram message ids are numbers, also those a ref remembered.
@@ -171,20 +173,24 @@ export class ChatBot {
     }
     const tap_only = args.tap_only === true;
     return this.outbox.once(args.ref, 'ask', async (stored) => {
-      const question = {
-        kind: 'question' as const,
+      const question: Outgoing = {
+        kind: 'question',
         ref: args.ref,
-        chat_id: stored?.chat_id ?? chat_id,
+        chat_id,
         parts: [args.text],
-        options: stored?.options ?? options,
+        options,
         tap_only,
         correlation_id: args.correlation_id,
         reply_to: args.reply_to,
+        parse_mode: args.parse_mode,
       };
-      const first = stored?.message_ids[0] as number | undefined;
-      if (stored !== undefined && first !== undefined) {
-        await this.outbox.emit(question, first, 0, stored.at);
-        return { message_id: first, chat_id: question.chat_id, options: question.options };
+      const repeat = this.outbox.repeat(stored, question);
+      if (stored !== undefined && repeat !== 'new') {
+        const first = firstId(stored.message_ids) as number;
+        if (repeat === 'same') {
+          await this.outbox.emit(question, first, 0, stored.at);
+        }
+        return { message_id: first, chat_id: stored.chat_id, options: stored.options ?? [] };
       }
       const nonce = randomBytes(4).toString('hex');
       const at = new Date().toISOString();
@@ -213,6 +219,7 @@ export class ChatBot {
             message_ids: [result.message_id],
             parts: 1,
             options,
+            hash: sentHash(question),
             at,
           });
         }
@@ -547,6 +554,13 @@ function chosenOption(
     return undefined;
   }
   return question.options[decoded.index];
+}
+
+/** The wait a 429 asks for (`retry_after`), in ms; undefined for any other error. */
+function telegramRateLimit(err: unknown): number | undefined {
+  return err instanceof TelegramError && err.code === 429 && err.retryAfter !== undefined
+    ? err.retryAfter * 1000
+    : undefined;
 }
 
 /** Telegram's `reply_parameters`; a Matrix-style event id is refused. */

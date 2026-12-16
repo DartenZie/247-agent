@@ -11,8 +11,14 @@ export type Measure = (text: string) => number;
 /** UTF-16 code units, JavaScript's `length`: Telegram's 4096 "characters". */
 export const utf16Length: Measure = (text) => text.length;
 
-/** UTF-8 bytes: what a Matrix event's size limit counts. */
+/** UTF-8 bytes. */
 export const utf8Bytes: Measure = (text) => Buffer.byteLength(text, 'utf8');
+
+/**
+ * UTF-8 bytes of the text as a JSON string, quotes and escapes (`\n`, `\"`, `\u0001`)
+ * included: what it adds to a Matrix event, whose size limit counts its JSON.
+ */
+export const jsonBytes: Measure = (text) => Buffer.byteLength(JSON.stringify(text), 'utf8');
 
 /** A blank line, possibly holding spaces or tabs. */
 const PARAGRAPH = /\n[ \t]*\n/g;
