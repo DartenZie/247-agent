@@ -14,6 +14,9 @@
  * - `auto_reply: false` never answers a question: it stays open.
  * - `fail_send_containing: [...]` makes `send` fail, posting nothing, for a text that
  *   contains any of these strings: the chat is down for those messages.
+ * - `exit_after_ask: <n>` makes the process exit after `ask` did its work (a first one
+ *   posted, a repeat found its ref) and before it answers, `n` times in all: the core
+ *   never learns the outcome.
  *
  * Always, as on the real connector: the op's `chat_id` (the configured one when unset) is
  * the chat of its result, its events and their dedup keys. A repeated `ref` with the same
@@ -87,6 +90,15 @@ await runConnector({
       ? config.fail_send_containing.map(String)
       : [];
     const from = { id: 7, name: 'Fake Human', username: 'fake' };
+    const exitAfterAsk = typeof config.exit_after_ask === 'number' ? config.exit_after_ask : 0;
+    /** `exit_after_ask`: dies before answering while the count in state allows. */
+    const maybeExit = async (): Promise<void> => {
+      const exits = ((await rt.core.getState('exits_after_ask')) ?? 0) as number;
+      if (exits < exitAfterAsk) {
+        await rt.core.putState('exits_after_ask', exits + 1);
+        process.exit(1);
+      }
+    };
 
     const target = (arg: string | number | undefined): string => {
       if (arg === undefined) {
@@ -216,6 +228,7 @@ await runConnector({
                 options: stored.options ?? [],
               };
               await append('calls', { op: 'ask', args, result } as JsonValue);
+              await maybeExit();
               return result;
             }
             const message_id = await newMessageId();
@@ -256,6 +269,7 @@ await runConnector({
             }
             const result = { message_id, chat_id: question.chat_id, options };
             await append('calls', { op: 'ask', args, result } as JsonValue);
+            await maybeExit();
             return result;
           }),
       }),

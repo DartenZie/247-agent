@@ -870,6 +870,25 @@ describe('checkChatTasks and chatTaskWarnings', () => {
     ).toEqual([]);
   });
 
+  it('refuses confirm on a connector that does not allow ask (#320)', () => {
+    const issues = checkChatTasks(
+      [
+        chat({ connector: 'quiet', tasks: ['deploy'], confirm: ['deploy'] }),
+        chat({ connector: 'quiet', tasks: ['deploy'] }),
+        chat({ tasks: ['deploy'], confirm: ['deploy'] }),
+      ],
+      chatCtx(),
+    );
+    expect(issues).toEqual([
+      {
+        path: 'tasks[0].action.confirm',
+        message: expect.stringMatching(
+          /connector "quiet" \(.*\) does not allow ask, which confirm posts its question with/,
+        ) as string,
+      },
+    ]);
+  });
+
   it('warns about a chat without typing or emit_sent', () => {
     expect(chatTaskWarnings([chat({ connector: 'quiet' })], chatManifests)).toEqual([
       expect.objectContaining({

@@ -170,6 +170,8 @@ skill.
     tasks: [backup]                              # run_task, cancel_run; none by default; exact names preferred
     events: [site.replay_requested]              # emit_event; never task.*, chat.*, manual.*, cron.* …
     wait: 10s                                    # run_task waits this long for the outcome, at most 2m
+    confirm: [backup]                            # these start only after a person taps Start; connector needs ask
+    confirm_timeout: 5m                          # the question's wait for the tap, 10s..30m; nothing starts after it
     skills: [skills/backups]                     # dirs with SKILL.md (name, description), loaded on demand
 ```
 
@@ -186,7 +188,11 @@ reports the event and cannot act; a chat task's own outcomes and what an event t
 causes, or what follows from a `chat.sent`, start no chat task. Only a person's message
 turn may use `run_task`, `emit_event`, `cancel_run`, checked in code against
 `tasks`/`events`, `chat: false`, pauses, and `params` (no payload for a task without
-them); an emitted event also ends matching waits. A `filter` must hold for every trigger
+them); a task in `confirm` starts only after a person taps Start on the tap-only
+question `run_task` posts, every check runs again after the tap, and `emit_event`
+publishes no event whose trigger and filter would start it (a task chat starts without
+a tap can still start it through its own events: `chat: false` closes every path); an
+emitted event also ends matching waits. A `filter` must hold for every trigger
 type (`type != 'chat.message' || …`). Its `emit` events and tool effects
 carry origin `chat:<task>`. Not a sequence step. `tools` lists the tools it may use (default all, `[]` none; an unknown
 name fails validation); `inspect` lists the task name patterns its read tools see

@@ -26,6 +26,7 @@ import type { ConnectorConfig } from './config/connector.js';
 import {
   agentToolWarnings,
   chatAllowlistWarnings,
+  chatConfirmWarnings,
   chatEventTurnWarnings,
   chatSkillWarnings,
   chatTaskWarnings,
@@ -440,7 +441,7 @@ export function createCore(opts: CoreOptions): Core {
     configuredSecrets: () => configuredSecretNames(compiled, manifests, llmOptions),
     nextFire: (task) => scheduler.nextRun(task),
     ...(llm === undefined ? {} : { llm }),
-    chatControl: (run, task) =>
+    chatControl: (run, task, hide) =>
       bindChatControl(
         {
           store,
@@ -450,6 +451,7 @@ export function createCore(opts: CoreOptions): Core {
         },
         run,
         task,
+        hide,
       ),
     ...(skills === undefined ? {} : { skills }),
     ...(connectors === undefined ? {} : { connectors }),
@@ -609,6 +611,7 @@ export function createCore(opts: CoreOptions): Core {
       const warnings = [
         ...lintIssues(f.config.tasks, result.config.tasks),
         ...chatAllowlistWarnings(f.config.tasks, result.config.tasks),
+        ...chatConfirmWarnings(f.config.tasks, result.config.tasks),
         ...chatEventTurnWarnings(f.config.tasks, result.config.tasks),
         ...agentToolWarnings(f.config.tasks, manifests),
         ...sentEventWarnings(f.config.tasks, manifests),

@@ -161,7 +161,8 @@ function runLine(r: RunRecord, ownRun: string, scale: number): Record<string, Js
  * One run as `get_run` shows it at `scale` of the full field sizes. No field names a hidden
  * task: what started the run and what it waits for are left out when they do, and so is
  * the payload of such an event in its result. `private` (a run of a chat task, not of
- * this chat) leaves out its result, its output and what started it.
+ * this chat) leaves out its result, its output, what started it and its wait's filter,
+ * which holds that chat's id and, on a confirmation question, its correlation id.
  */
 function runView(
   d: RunDetail,
@@ -206,7 +207,8 @@ function runView(
               ? {}
               : {
                   event: wait.type,
-                  ...(wait.filter === null
+                  // A private run's filter is its own data: a chat id, a question's correlation.
+                  ...(wait.filter === null || isPrivate
                     ? {}
                     : { filter: capText(scrubFilter(wait.filter, hiddenNames), FILTER_CHARS) }),
                 }),
@@ -228,7 +230,10 @@ function runView(
       ? {}
       : { result: head(JSON.stringify(scrubEvents(run.result, visible)), RESULT_CHARS, scale) }),
     ...(isPrivate
-      ? { left_out: 'result, output and what started it: a run of another conversation' }
+      ? {
+          left_out:
+            'result, output, what started it and the filter of what it waits for: a run of another conversation',
+        }
       : {}),
     attempts: d.attempts.slice(-ATTEMPTS).map((a) => ({
       attempt: a.attempt,
@@ -267,7 +272,10 @@ function taskView(
     ...(verdict === undefined
       ? {}
       : verdict.ok
-        ? { chat_may_start: true }
+        ? {
+            chat_may_start: true,
+            ...(verdict.confirm === true ? { needs_confirmation: true } : {}),
+          }
         : { chat_may_start: false, why_not: verdict.message }),
   };
 }
@@ -283,7 +291,7 @@ function readTools(action: ChatActionConfig): ChatTool[] {
     defineChatTool({
       name: 'list_tasks',
       description:
-        "Lists the daemon's tasks (its automations): name, what it does, how it starts (trigger: cron with its schedule and next run, event with the event types it reacts to, or manual), whether it is paused, and, when you may start tasks, whether run_task may start it and why not. Use it when someone asks which tasks exist, what one does or when it runs, and to find a task's exact name. Times are local.",
+        "Lists the daemon's tasks (its automations): name, what it does, how it starts (trigger: cron with its schedule and next run, event with the event types it reacts to, or manual), whether it is paused, and, when you may start tasks, whether run_task may start it, why not, and whether a person must tap a question first (needs_confirmation). Use it when someone asks which tasks exist, what one does or when it runs, and to find a task's exact name. Times are local.",
       input: z.strictObject({}),
       maxResultChars: LIST_TASKS_MAX,
       execute: (_input, t) => {
