@@ -4,7 +4,7 @@ import {
   CHANGE_LEVELS,
   compareConfigTrees,
   escapeText,
-  jsonText,
+  escapeJson,
   loadConfigTree,
   type ConfigComparison,
   type ConfigTree,
@@ -133,7 +133,7 @@ export function diff(args: string[], io: Io): number {
   }
   const report = compareConfigTrees(o, n);
   if (values.json === true) {
-    io.out(jsonText(report));
+    io.out(escapeJson(report, 2));
     return EXIT.ok;
   }
   const lines = diffLines(report);

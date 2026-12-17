@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 
 import { chatReach, chatSide, compareChatTask, CHAT_PERMISSIONS } from './compare-chat.js';
-import { escapeText, quote, quoteList } from './compare-format.js';
+import { escapeText } from '../text-escape.js';
+import { quote, quoteList } from './compare-format.js';
 import { TasksFile, type TaskConfig } from './schema.js';
 
 const shell = { kind: 'shell', cmd: ['true'] };

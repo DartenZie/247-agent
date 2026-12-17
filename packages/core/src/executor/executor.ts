@@ -98,8 +98,15 @@ export interface ExecutorOptions {
   configuredSecrets?: () => readonly string[];
   /** Model calls for `llm` actions. */
   llm?: LlmPort;
-  /** Binds the acting port of a `chat` run (`ctx.chatControl`). */
-  chatControl?: (run: RunRecord, task: TaskConfig) => ChatControlPort;
+  /**
+   * Binds the acting port of a `chat` run (`ctx.chatControl`), with the redaction pairs of
+   * every configured secret (`ctx.redactions`).
+   */
+  chatControl?: (
+    run: RunRecord,
+    task: TaskConfig,
+    hide: readonly (readonly [string, string])[],
+  ) => ChatControlPort;
   /** The skills port of `chat` actions. */
   skills?: SkillsPort;
   /** ACP sessions for `agent` actions; its `workDir` names `${run.workspace}`. */
@@ -982,7 +989,7 @@ export class Executor {
             notes: bindNotes(this.store.state, () => this.clock.now().toISOString()),
             ...(this.chatControl === undefined
               ? {}
-              : { chatControl: this.chatControl(run, task.config) }),
+              : { chatControl: this.chatControl(run, task.config, chatHide ?? []) }),
           }
         : {}),
       output,

@@ -23,6 +23,8 @@ in [`store.md`](store.md#conversations); `converse` and the Anthropic replay rul
 | `executor/inspect-port.ts` | `ctx.inspect` (`InspectPort`): tasks with their schedule, next fire and event types; the newest runs (`RunStore.recent`); one run's attempts, wait, trigger and whether it is a chat task's |
 | `actions/chat-acting.ts` | the `acting` extension: `run_task`, `emit_event`, `cancel_run`, the system text of what chat may start, `runs_in_flight` in the tail, the end of an event turn already reported |
 | `actions/chat-allow.ts` | pure: `chatStartVerdict` (may chat start a task, and why not), `chatEmitVerdict`, the core namespaces, task patterns |
+| `actions/chat-confirm.ts` | pure: the confirmation tap ([Confirmation](#confirmation)): `confirm_timeout`, the question's text, `confirmCorrelation`, `confirmAnswer`, `confirmWait` |
+| `bus/chat-confirm-guard.ts` | `chatConfirmReason`: the dispatcher starts no task under a chat task's `confirm` from an event that chat task published |
 | `bus/chat-control.ts` | the acting port, `ctx.chatControl`, bound to one run: every effect and every check before it |
 | `bus/chat-loop.ts` | `chatLoopReason`: the events that open no turn, asked by the dispatcher and by `resolveTurn` |
 | `actions/chat-skills.ts` | the `skills` extension: the index block, `load_skill`, `read_skill_file` ([Skills](#skills)) |
@@ -270,8 +272,11 @@ interface ChatControlPort {
   mayStart(task: string): ChatStartVerdict;          // chatStartVerdict over the action's lists
   startable(): { name: string; params?: JsonValue }[]; // listed, startable by configuration, by name
   actRefusal(): string | undefined;                  // undefined in a user turn only
-  startTask(task: string, payload: JsonValue | undefined, dedupKey: string): { event_id: string; run: RunRecord };
-  publish(type: string, payload: JsonValue | undefined, dedupKey: string): ChatEmitOutcome;
+  confirmation(task: string, payload: JsonValue | undefined, dedupKey: string,
+    askedBy: readonly ConfirmAsker[]): ConfirmQuestion | undefined; // the question to post first
+  startTask(task: string, payload: JsonValue | undefined, dedupKey: string,
+    confirmedBy?: ConfirmProof): { event_id: string; run: RunRecord }; // the approving chat.reply
+  publish(type: string, payload: JsonValue | undefined, dedupKey: string): ChatEmitOutcome; // not_confirmed
   cancelRun(runId: string): Promise<RunRecord>;
   trigger(): EventRecord | undefined;                // the logged trigger
   run(runId: string): RunRecord | undefined;
@@ -296,7 +301,8 @@ Every effect throws `ChatActError(reason, message)`, which the tools turn into a
   `chat_id`, from a person's source for the action's connector, that the pinned trigger
   matches. Every effect checks it first, so an event turn cannot act whatever tools it
   was shown.
-- **`run_task {task, payload?}`.** A known dedup key goes straight to
+- **`run_task {task, payload?}`.** A task under `confirm` first goes through the
+  question ([Confirmation](#confirmation)). A known dedup key goes straight to
   `runTaskManually`, which returns the first call's run; otherwise `mayStart` first, then
   `runTaskManually(…, {parent_id: trigger, origin: chat:<task>, dedup_key})`. A task
   whose trigger declares no `params` (`declaresParams`) gets no payload: a non-empty one
@@ -348,6 +354,110 @@ Every effect throws `ChatActError(reason, message)`, which the tools turn into a
 
 Extensions' `system` strings and `tail` fields pass `redact()` with the turn's pairs
 before the frame keeps them.
+
+## Confirmation
+
+A task the action's `confirm` names (pinned or current, `confirmsTask`) starts from chat
+only after a person taps the first option of a tap-only question the daemon posts. The
+port enforces it; `run_task` only walks the steps.
+
+- **The port.** `mayStart` gives `{ok: true, confirm: true}` and `startable()` marks the
+  task (`needs_confirmation` in the system text and in `list_tasks`). `confirmation(task,
+  payload, dedupKey, askedBy)` runs the checks `startTask` runs before it starts (the
+  turn, the lists, the veto, the pause, `declaresParams`, `applyParams`), refuses a
+  payload whose JSON holds a configured secret's value (the pairs `ctx.redactions` holds,
+  passed to `bindChatControl`), refuses a payload whose shown text
+  (`confirmPayloadText`: indented JSON through `escapeJson`) is over
+  `CONFIRM_PAYLOAD_CHARS` (3000) and a question over `CONFIRM_TEXT_CHARS` (4000, one
+  Telegram message), both `invalid_params`: it never cuts. It returns the question:
+  `text` (`confirmText`: the task, that payload, the people of the turn as `ConfirmAsker`
+  each escaped with `escapeText`, quoted and capped at 64 characters, the handle at 32,
+  at most 5 named, `confirm_timeout`), `options` `[Start, Cancel]`, `tap_only`, `ref` =
+  the dedup key, the pinned `connector`, the trigger's `chat_id`, and `correlation_id` =
+  `confirmCorrelation(dedupKey, task, payload)`, a hash of the canonical JSON of the
+  three. It returns undefined when the task needs no tap, or when the dedup key already
+  has its `manual.run`. `startTask(…, confirmedBy)`, with `ConfirmProof {reply_id,
+  message_id?}`, for such a task runs the same checks
+  again (so a pause, a veto or a narrowed list after the tap still refuses), recomputes
+  the correlation id from what it is about to start, and needs `confirmAnswer(event,
+  binding) === 'approved'` for the event `reply_id` names, the binding holding
+  `message_id` when given, else `not_confirmed`. A
+  path that forgets the question, a forged reply and a changed payload (also one that a
+  reload's new `params` default changes) all end there.
+- **The answer.** `confirmAnswer` takes only a `chat.reply` whose source is the action's
+  connector, whose `origin` is null, whose payload's `chat_id` is the question's chat
+  and, when the binding has the `message_id` `ask` reported, whose payload's
+  `message_id` is it (compared as text: a number on Telegram, an event id on Matrix; a
+  question is one message on both, so the id is the one the reply names), and whose
+  event and payload carry the correlation id; `approved` decides. The message id keeps a
+  question posted again under the same ref with other text (a ref repeat with another
+  hash) from being answered for this one. A connector's
+  events carry its name as source, `oa emit` `manual` and the API `api` by default, a
+  task's `task:<name>`, so none of those pass; a chain chat began carries a chat origin;
+  another question, call, task or payload has another correlation id. The socket has no
+  authentication (`security.md`): a local process can publish with any source, as it can
+  start the task itself. The connector's `approvers` decide who can produce the event at all.
+  Since the correlation id is a hash and the chat id is rendered as data
+  (`renderFilter`), `confirmWait` puts the same conditions in the wait's filter, so a
+  forged reply does not even end the wait.
+- **`publish`.** Before it writes the event, the port builds it as `publishEvent` would
+  (its parent, correlation, depth, origin) and asks `Dispatcher.wouldStart`: the tasks
+  whose trigger type and filter take it, not vetoed, not loop-guarded. One under
+  `confirm` (pinned or current) refuses with `not_confirmed`, the message pointing to
+  `run_task` when `mayStart` allows the task; the task need not be in `tasks`. A pause
+  and the limits are not asked. The check, the publish and the drain run in one
+  synchronous step, so the dispatch sees the configuration the check saw; besides, the
+  dispatcher skips a task the current `confirm` of the chat task names for an event
+  that chat task published from a turn (source `task:<c>`, origin `chat:<c>`, not its
+  outcome) as `chat_confirm` (`bus/chat-confirm-guard.ts`, `task.skipped_chat_confirm`),
+  which also holds if the drain failed and a reload came before the next one. Waits are
+  not starts: the event still ends a wait in a run of a confirmed task. One step
+  removed (a task chat may start without a tap whose `emit` or outcome starts a task
+  under `confirm`) is not refused: that routing is the operator's.
+  `chatConfirmWarnings` warns about it by types, and about an `events` pattern that
+  overlaps a confirmed task's trigger.
+- **`run_task`.** Fresh: `confirmation`; once a question of the turn timed out (the mark
+  `chat-confirm:timed_out` in `turn.marks`), a further question is refused with a
+  `ChatToolError`, since nobody is there to tap. Otherwise `ask` it (`callConnector`, an
+  `OutcomeUnknownError` turned retryable while an attempt is left, since the ref makes a
+  repeat post nothing; on the last attempt the tool sends a note that a tap on the
+  question, if it appeared, starts nothing, under ref `<dedup key>:expired`, and returns
+  a `ChatToolError` saying so),
+  then `park(confirmWait(…, timeout), {confirm: {task, connector, chat_id,
+  correlation_id, message_id, timeout, until}})`. The run's own park keeps `{run_id,
+  until}`: the two kinds of resume data never mix. Resumed from the question:
+  `approved` calls `startTask` with the event's id and goes on to the usual short wait;
+  `rejected` returns `{task, started: false, confirmation: 'rejected', choice}`; a
+  timeout sets the mark, sends a reply to the question (`send`, ref `<dedup
+  key>:expired`, failure only logged) and returns `confirmation: 'timed_out'`. An event `confirmAnswer` refuses
+  (none can pass the filter) parks again for what is left of `until`. Rejections and
+  timeouts are `ok` results: the daemon refused nothing.
+- **Restarts.** Before the ask: the call runs again and asks. After the ask, before the
+  park: the repeat asks under the same ref, which posts nothing, and parks. While
+  parked: the executor's wait survives; an answer given while the daemon was down, or
+  before the park was stored, is found by `matchWaitAgainstBacklog` (events since the
+  turn's trigger). After the tap: the wait record keeps the resume until the next park,
+  so a retry or a restart before or after `startTask` resumes with the same event, and a
+  known dedup key returns the first run. `integration.chat-confirm.test.ts` stops the
+  daemon at each of these points.
+- **Secrets.** The model's tool call is stored redacted before any tool runs, and the
+  call's input is read back from it, so a secret value in a payload reaches the port as
+  `[secret:<name>]`: the question shows that and the task gets that. The port's own
+  check covers a caller that would pass the value itself.
+- **The wait.** The turn holds the conversation while parked: a message's run finds it
+  busy and waits (`BUSY_WAIT_MS`); the turn reads the message after the resume and
+  answers it, and that run is absorbed. `confirm_timeout` (`5m`, `10s` to `30m`) bounds
+  one question; each answered question may take up to it, `max_tool_calls` caps the
+  calls of a turn, and after a timeout the turn asks no more. The turn's attempt timeout
+  does not count parked time.
+- **After a timeout** the question stays open in the connector, which has no op to close
+  it: a later tap is recorded there ("Recorded: Start") and emits a `chat.reply` that no
+  wait takes and no turn opens on. The question's own text and the reply sent at the
+  timeout tell the person that such a tap starts nothing.
+- **Validation.** `checkChatTasks` refuses `confirm` on a connector whose `ops` lack
+  `ask`; `chatAllowlistWarnings` warns about a `confirm` entry that matches no task chat
+  may start (by `run_task` or an `events` pattern overlapping its trigger, no chat task,
+  no `chat: false`); `chatConfirmWarnings` as under `publish`.
 
 ## Compaction
 
@@ -543,9 +653,12 @@ When the action lists `tasks`, each `list_tasks` entry also carries `chat_may_st
   output, the rest of the result) is not rewritten: a name in it is no structure, and
   rewriting every occurrence would garble text that uses a task's name as a word.
 - A run of a `chat` task (the task's definition now, else the one pinned to the run; a
-  removed task with neither counts as one) is shown without its result, output and
-  trigger, with a `left_out` note, unless it is this run or it read or wrote an entry of
-  this turn's conversation: another person's conversation stays out.
+  removed task with neither counts as one) is shown without its result, output,
+  trigger and wait `filter`, with a `left_out` note, unless it is this run or it read or
+  wrote an entry of this turn's conversation: another person's conversation stays out.
+  The filter goes too because it is that run's data (a parked `run_task` holds its
+  chat's id and its question's correlation id); the wait's `event`, `until` and
+  `on_timeout` stay.
 - `list_runs` reads `RunStore.recent`: with every task visible (`inspect` has `*`) one
   query with no task filter, otherwise one query per visible configured task (and per
   status), each reading an index in order and stopping at `limit`, merged. Status

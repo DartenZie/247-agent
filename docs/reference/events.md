@@ -92,6 +92,10 @@ event:
 
 A `manual.run` from a chat assistant's `run_task` also has `origin: chat:<task>`, so a
 task with `chat: false` never starts from it ([`chat`](../tasks/chat.md#starting-things-from-chat)).
+For a task in the action's `confirm`, it is published only after a person tapped **Start**
+on the question `run_task` posted; that question's `chat.sent` and its `chat.reply`
+carry the correlation id `chat_confirm_<hash>`
+([Confirming with a tap](../tasks/chat.md#confirming-with-a-tap)).
 The action of the started run sees `payload.event` as its trigger event, under the
 `manual.run` event's id and correlation id. The type defaults to `manual.input` and the
 payload to `null`. For a manual task that declares
@@ -260,6 +264,7 @@ The names worth searching for:
 | `task.paused`, `task.resumed` | info | `oa tasks pause` or `oa tasks resume` changed the task (`task`) |
 | `task.skipped_paused` | info | an event matched a paused task and started no run (`task`, `event_id`) |
 | `task.skipped_chat_veto`, `wait.skipped_chat_veto` | warn | an event with an `origin` matched a task with `chat: false` and started no run, or did not end the wait of `run_id` (`task`, `event_id`, `event_type`, `origin`) |
+| `task.skipped_chat_confirm` | info | a chat task published an event whose trigger matched a task its `confirm` names: that task starts from chat only after a tap (`task`, `event_id`, `event_type`, `reason`) |
 | `task.skipped_chat_loop` | info | a `chat` task's trigger matched an event that must open no turn: what follows from a `chat.sent`, a chat task's outcome, or what follows from a chat turn no person's message opened (`task`, `event_id`, `event_type`, `reason`) |
 | `trigger.filter_error` | warn | a trigger filter threw on an event; no match |
 | `event.unconsumed` | info | no task trigger and no wait matched the event when it was dispatched (`event_id`, `event_type`, `source`); `oa events show <id>` says why for each task. Expected for a `task.<name>.succeeded` nobody listens to, and for a reply that arrives before its run arms the wait (the wait still picks it up) |

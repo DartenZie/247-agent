@@ -6,6 +6,8 @@
  * pass for the command's words.
  */
 
+import { escapeText } from '../text-escape.js';
+
 /** Ordered: what may do more comes first. */
 export const CHANGE_LEVELS = ['widened', 'changed', 'narrowed'] as const;
 export type ChangeLevel = (typeof CHANGE_LEVELS)[number];
@@ -56,62 +58,6 @@ export const QUOTE_CHARS = 120;
 export const LIST_ITEMS = 20;
 /** Characters of a command, an `exec` or a prompt a message shows before it is cut. */
 export const LONG_CHARS = 300;
-
-/** Whether a code point must be escaped: C0, DEL, C1, separators, bidi and other format marks. */
-function unsafe(cp: number): boolean {
-  return (
-    cp < 0x20 ||
-    (cp >= 0x7f && cp <= 0x9f) ||
-    cp === 0xad ||
-    cp === 0x061c ||
-    (cp >= 0x200b && cp <= 0x200f) ||
-    (cp >= 0x2028 && cp <= 0x202e) ||
-    (cp >= 0x2060 && cp <= 0x206f) ||
-    cp === 0xfeff ||
-    (cp >= 0xfff9 && cp <= 0xfffb) ||
-    (cp >= 0xd800 && cp <= 0xdfff) ||
-    (cp >= 0xe0000 && cp <= 0xe007f)
-  );
-}
-
-/**
- * `text` on one line: every unsafe character as `\u{…}`, a newline as `\n`, a tab as `\t`;
- * with `quotes`, also `"` and `\` escaped, so the result can stand inside double quotes.
- */
-export function escapeText(text: string, quotes = true): string {
-  let out = '';
-  for (const ch of text) {
-    const cp = ch.codePointAt(0) ?? 0;
-    if (quotes && (ch === '"' || ch === '\\')) {
-      out += `\\${ch}`;
-    } else if (ch === '\n') {
-      out += '\\n';
-    } else if (ch === '\t') {
-      out += '\\t';
-    } else if (unsafe(cp)) {
-      out += `\\u{${cp.toString(16)}}`;
-    } else {
-      out += ch;
-    }
-  }
-  return out;
-}
-
-/**
- * Characters JSON leaves as they are that a terminal or an editor may still act on: C1
- * controls, line and paragraph separators, bidi and other format marks, and every
- * surrogate, so no character outside ASCII-safe text reaches the output raw.
- */
-const JSON_UNSAFE =
-  /[\u007f-\u009f\u00ad\u061c\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff\ufff9-\ufffb\ud800-\udfff]/g;
-
-/** `JSON.stringify` with every `JSON_UNSAFE` character written as a `\uXXXX` escape. */
-export function jsonText(value: unknown, indent = 2): string {
-  return JSON.stringify(value, null, indent).replace(
-    JSON_UNSAFE,
-    (ch) => `\\u${ch.charCodeAt(0).toString(16).padStart(4, '0')}`,
-  );
-}
 
 /** An untrusted value for a message: escaped, cut at `QUOTE_CHARS`, in double quotes. */
 export function quote(value: unknown): string {
