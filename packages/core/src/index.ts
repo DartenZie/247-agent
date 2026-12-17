@@ -451,6 +451,19 @@ export {
   type EventTasksBody,
   type TranscriptBody,
 } from './api/routes.js';
+export type {
+  ConversationBody,
+  ConversationChangeBody,
+  ConversationEntriesBody,
+  ConversationListBody,
+  RunInputsBody,
+} from './api/conversations.js';
+export type {
+  ConversationEntry,
+  ConversationRecord,
+  ConversationRole,
+} from './store/conversations.js';
+export type { ModelInput, ModelInputRecord } from './store/model-inputs.js';
 export { createApiServer, type ApiServer, type ApiServerOptions } from './api/server.js';
 export {
   ApiClient,
