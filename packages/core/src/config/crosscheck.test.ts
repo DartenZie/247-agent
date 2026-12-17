@@ -5,10 +5,12 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import { MAX_SOCKET_PATH } from '../api/socket-path.js';
+import { EXPLICIT_GRANT_META_KEY } from '../connectors/mcp-bridge.js';
 import { resolvePricing } from '../llm/pricing.js';
 import { parseManifest } from './connector.js';
 import {
   agentToolWarnings,
+  EXPLICIT_GRANT_OPS,
   chatTaskWarnings,
   checkAgentTools,
   checkChatTasks,
@@ -287,6 +289,45 @@ describe('agentToolWarnings', () => {
         manifests,
       ),
     ).toEqual([]);
+  });
+});
+
+describe('explicit grants', () => {
+  const chat = manifest({
+    name: 'chat',
+    exec: ['247-agent-connector-chat'],
+    ops: ['send', 'ask', 'questions', 'answer'],
+  });
+
+  it("warns when an agent grant names an op that acts in any user's name", () => {
+    expect(
+      agentToolWarnings([agent([{ connector: 'chat', ops: ['send', 'answer'] }])], [chat]),
+    ).toEqual([
+      {
+        path: 'tasks[0].action.mcp_servers[0].ops',
+        task: 'edit',
+        message: expect.stringMatching(
+          /^the agent may call "answer" of connector "chat".*in the name of any user/,
+        ) as string,
+      },
+    ]);
+    // A grant of every op leaves it out (the bridge does), so it gets no warning.
+    expect(agentToolWarnings([agent(['chat'])], [chat])).toEqual([]);
+  });
+
+  it('names what the bundled connectors mark for an explicit grant', async () => {
+    // Loaded by path: the core does not depend on the connector's package.
+    const tools = (await import(
+      new URL('../../../../connectors/chat/src/tools.ts', import.meta.url).href
+    )) as { chatTools: (bot: unknown) => unknown[] };
+    const sdkTesting = '@247-agent/connector-sdk/testing';
+    const testing = (await import(sdkTesting)) as {
+      listTools: (t: unknown[]) => Promise<{ name: string; _meta?: Record<string, unknown> }[]>;
+    };
+    const listed = await testing.listTools(tools.chatTools({}));
+    expect(EXPLICIT_GRANT_OPS['247-agent-connector-chat']).toEqual(
+      listed.filter((t) => t._meta?.[EXPLICIT_GRANT_META_KEY] === true).map((t) => t.name),
+    );
   });
 });
 

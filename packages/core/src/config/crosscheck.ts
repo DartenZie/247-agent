@@ -409,6 +409,17 @@ export function agentToolWarnings(
   agentActions(tasks).forEach(({ action: a, at, task }) => {
     a.mcp_servers.forEach((grant, j) => {
       const m = manifests.find((x) => x.name === grant.connector);
+      const explicit = EXPLICIT_GRANT_OPS[m?.exec?.[0] ?? ''] ?? [];
+      for (const op of grant.ops.filter((o) => explicit.includes(o))) {
+        out.push({
+          path: `${at}.mcp_servers[${String(j)}].ops`,
+          task: task.name,
+          message:
+            `the agent may call "${op}" of connector "${grant.connector}", which acts in the ` +
+            'name of any user its caller names (answering a question in the name of any user, ' +
+            'approvers included); leave it out unless the agent must do that',
+        });
+      }
       if (
         m?.transport !== 'stdio' ||
         m.builtin !== undefined ||
@@ -429,6 +440,17 @@ export function agentToolWarnings(
   });
   return out;
 }
+
+/**
+ * The ops of the bundled connectors that list themselves for an explicit grant only
+ * (`EXPLICIT_GRANT_META_KEY`, `connectors/mcp-bridge.ts`), by launcher: an agent grant that
+ * names one is warned about, since the op acts in the name of whoever its caller names.
+ * The bridge enforces the marks at run time; this table only lets `oa validate` see them
+ * without starting the connector (`crosscheck.test.ts` keeps it equal to the marks).
+ */
+export const EXPLICIT_GRANT_OPS: Readonly<Record<string, readonly string[]>> = {
+  '247-agent-connector-chat': ['answer'],
+};
 
 /** The event the chat connector emits for each message it posts, with `emit_sent: true`. */
 const SENT_EVENT = 'chat.sent';
