@@ -16,6 +16,7 @@ import {
 import type { SandboxConfig, SandboxHost } from '../actions/sandbox.js';
 import { eventView } from '../actions/wait.js';
 import type { EventBus } from '../bus/bus.js';
+import type { ChatControlPort } from '../bus/chat-control.js';
 import { isChatTask, runOrigins } from '../bus/origin.js';
 import {
   compileTask,
@@ -92,6 +93,8 @@ export interface ExecutorOptions {
   configuredSecrets?: () => readonly string[];
   /** Model calls for `llm` actions. */
   llm?: LlmPort;
+  /** Binds the acting port of a `chat` run (`ctx.chatControl`). */
+  chatControl?: (run: RunRecord, task: TaskConfig) => ChatControlPort;
   /** ACP sessions for `agent` actions; its `workDir` names `${run.workspace}`. */
   agents?: AgentClients;
   metrics?: Metrics | undefined;
@@ -339,6 +342,7 @@ export class Executor {
   private readonly secrets: SecretsBackend;
   private readonly connectors: ConnectorClients | undefined;
   private readonly llm: LlmPort | undefined;
+  private readonly chatControl: ExecutorOptions['chatControl'];
   private readonly agents: AgentClients | undefined;
   private readonly env: Record<string, string>;
   private readonly childEnv: Record<string, string>;
@@ -376,6 +380,7 @@ export class Executor {
     this.secrets = opts.secrets ?? NO_SECRETS;
     this.connectors = opts.connectors;
     this.llm = opts.llm;
+    this.chatControl = opts.chatControl;
     this.agents = opts.agents;
     this.env = opts.env ?? {};
     this.childEnv = opts.childEnv ?? this.secrets.scrub(process.env);
@@ -947,6 +952,9 @@ export class Executor {
         connectorNames: () => this.connectors?.names() ?? [],
         now: () => this.clock.now().toISOString(),
       }),
+      ...(isChatTask(task.config) && this.chatControl !== undefined
+        ? { chatControl: this.chatControl(run, task.config) }
+        : {}),
       output,
       suspend: (spec, data) => this.suspend(run, trigger, spec, data, log),
       resume,

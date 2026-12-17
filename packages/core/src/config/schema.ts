@@ -278,7 +278,7 @@ function checkChatTask(task: z.infer<typeof TaskShape>, ctx: z.RefinementCtx): v
     ctx.addIssue({
       code: 'custom',
       path: ['trigger', 'kind'],
-      message: 'a chat task is started by chat.message events: use trigger kind event',
+      message: 'a chat task is started by chat.message and other events: use trigger kind event',
     });
     return;
   }
@@ -286,19 +286,28 @@ function checkChatTask(task: z.infer<typeof TaskShape>, ctx: z.RefinementCtx): v
     t.type !== undefined
       ? [{ p: t.type, path: ['trigger', 'type'] }]
       : (t.type_any ?? []).map((p, i) => ({ p, path: ['trigger', 'type_any', i] }));
-  // Until event turns (#319), every event a chat task takes is a person's message: a pattern
-  // that could match anything else would validate and then fail at run time.
+  // A person's `chat.message` opens a user turn, any other event an event turn. The chat
+  // events the conversation reads as context never open one: `chat.sent` would start a turn
+  // on every reply the task posts, `chat.reply` would start one on a person's answer to a
+  // task's question, which is not addressed to the assistant.
   for (const { p, path } of patterns) {
     if (validateTypePattern(p) !== null || p === 'chat.message') {
       continue;
     }
-    ctx.addIssue({
-      code: 'custom',
-      path,
-      message: compileTypePattern(p)('chat.sent')
-        ? `"${p}" matches chat.sent: every reply the chat task posts would start it again; name chat.message instead`
-        : `"${p}" can match events other than chat.message: a chat task is started by chat.message only; name it exactly`,
-    });
+    const matches = compileTypePattern(p);
+    if (matches('chat.sent')) {
+      ctx.addIssue({
+        code: 'custom',
+        path,
+        message: `"${p}" matches chat.sent: every reply the chat task posts would start it again; name chat.message instead`,
+      });
+    } else if (matches('chat.reply')) {
+      ctx.addIssue({
+        code: 'custom',
+        path,
+        message: `"${p}" matches chat.reply: an answer to a task's question is part of the conversation as context and opens no turn; name chat.message instead`,
+      });
+    }
   }
 }
 

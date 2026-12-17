@@ -1,0 +1,110 @@
+import { describe, expect, it } from 'vitest';
+
+import { chatEmitVerdict, chatStartVerdict, taskPatternMatches } from '../actions/chat-allow.js';
+import { chatAllowlistWarnings, checkChatAllowlists } from './crosscheck.js';
+import { TasksFile, type TaskConfig } from './schema.js';
+
+const shell = { kind: 'shell', cmd: ['true'] };
+const tasks = (chatTasks: string[]): TaskConfig[] =>
+  TasksFile.parse({
+    tasks: [
+      {
+        name: 'assistant',
+        trigger: { kind: 'event', type: 'chat.message' },
+        retry: { attempts: 2 },
+        action: { kind: 'chat', connector: 'tg', tasks: chatTasks },
+      },
+      {
+        name: 'helper',
+        trigger: { kind: 'event', type: 'chat.message' },
+        retry: { attempts: 2 },
+        action: { kind: 'chat', connector: 'tg' },
+      },
+      { name: 'deploy', trigger: { kind: 'manual' }, action: shell },
+      { name: 'report_daily', trigger: { kind: 'manual' }, action: shell },
+      { name: 'wipe', trigger: { kind: 'manual' }, action: shell, chat: false },
+    ],
+  }).tasks;
+
+describe('checkChatAllowlists', () => {
+  it('refuses an unknown name, a chat task and a vetoed task, and lets patterns be', () => {
+    const t = tasks(['deploy', 'ghost', 'assistant', 'helper', 'wipe', 'report_*', 'nothing_*']);
+    expect(checkChatAllowlists(t, t)).toEqual([
+      { path: 'tasks[0].action.tasks[1]', message: 'unknown task "ghost"' },
+      {
+        path: 'tasks[0].action.tasks[2]',
+        message: '"assistant" is a chat task: chat never starts a chat task, itself included',
+      },
+      {
+        path: 'tasks[0].action.tasks[3]',
+        message: '"helper" is a chat task: chat never starts a chat task, itself included',
+      },
+      {
+        path: 'tasks[0].action.tasks[4]',
+        message: 'task "wipe" sets chat: false: chat can never start it; remove one or the other',
+      },
+    ]);
+    expect(chatAllowlistWarnings(t, t)).toEqual([
+      {
+        path: 'tasks[0].action.tasks[6]',
+        task: 'assistant',
+        message: '"nothing_*" names no task chat could start',
+      },
+    ]);
+  });
+
+  it('judges a file against the tasks of every file', () => {
+    const t = tasks(['deploy']);
+    expect(checkChatAllowlists(t.slice(0, 1), t)).toEqual([]);
+    expect(checkChatAllowlists(t.slice(0, 1), t.slice(0, 1))).toEqual([
+      { path: 'tasks[0].action.tasks[0]', message: 'unknown task "deploy"' },
+    ]);
+  });
+});
+
+describe('chat-allow', () => {
+  it('matches task patterns on whole names', () => {
+    expect(taskPatternMatches('report_*', 'report_daily')).toBe(true);
+    expect(taskPatternMatches('report_*', 'xreport_daily')).toBe(false);
+    expect(taskPatternMatches('*', 'anything')).toBe(true);
+    expect(taskPatternMatches('deploy', 'deploy_prod')).toBe(false);
+  });
+
+  it('needs every list to name a task: a reload that narrows applies at once', () => {
+    const t = tasks([]);
+    const ask = (allow: string[][]) =>
+      chatStartVerdict({
+        task: 'deploy',
+        allow,
+        lookup: (n) => t.find((x) => x.name === n),
+        paused: () => false,
+      });
+    expect(ask([['deploy'], ['*']])).toEqual({ ok: true });
+    expect(ask([['deploy'], []])).toMatchObject({ ok: false, reason: 'not_allowed' });
+    expect(ask([])).toMatchObject({ ok: false, reason: 'not_allowed' });
+  });
+
+  it('refuses the core and chat namespaces whatever the pattern allows', () => {
+    for (const type of [
+      'chat.message',
+      'chat.reply',
+      'manual.run',
+      'cron.tick',
+      'task.x.failed',
+      'loop.detected',
+      'budget.exceeded',
+      'llm.batch.ended',
+      'retention.workspace_kept',
+    ]) {
+      expect(chatEmitVerdict(type, [['*.*', '*.*.*']])).toMatchObject({
+        ok: false,
+        reason: 'core',
+      });
+    }
+    expect(chatEmitVerdict('ops.go', [['*.*']])).toEqual({ ok: true });
+    expect(chatEmitVerdict('ops.go', [['*.*'], ['ops.stop']])).toMatchObject({
+      reason: 'not_allowed',
+    });
+    expect(chatEmitVerdict('ops.*', [['*.*']])).toMatchObject({ reason: 'invalid' });
+  });
+});

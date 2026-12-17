@@ -12,6 +12,8 @@ import {
   agentToolWarnings,
   chatTaskWarnings,
   checkAgentTools,
+  chatAllowlistWarnings,
+  checkChatAllowlists,
   checkChatTasks,
   checkConnectorActions,
   checkLlmTasks,
@@ -151,6 +153,7 @@ export function checkConfigFile(path: string): FileCheck[] {
         manifests: connectors.ok ? sandboxes.manifests : undefined,
       }),
     );
+    issues.push(...checkChatAllowlists(f.config.tasks, allTasks));
     issues.push(...checkSandboxes(f.config.tasks, sandboxes).tasks);
     // A manifest that failed to load is reported under its own file; without the full list
     // every connector reference would read as unknown.
@@ -158,7 +161,10 @@ export function checkConfigFile(path: string): FileCheck[] {
       issues.push(...checkAgentTools(f.config.tasks, sandboxes.manifests));
       issues.push(...checkConnectorActions(f.config.tasks, sandboxes.manifests));
     }
-    const warnings = lintIssues(f.config.tasks, allTasks);
+    const warnings = [
+      ...lintIssues(f.config.tasks, allTasks),
+      ...chatAllowlistWarnings(f.config.tasks, allTasks),
+    ];
     if (connectors.ok) {
       warnings.push(...agentToolWarnings(f.config.tasks, sandboxes.manifests));
       warnings.push(...sentEventWarnings(f.config.tasks, sandboxes.manifests));

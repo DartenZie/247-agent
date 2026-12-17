@@ -9,6 +9,7 @@ import {
 } from '../actions/sandbox.js';
 import { netProxySocket } from '../actions/sandbox-net.js';
 import type { AgentActionConfig } from '../actions/agent.js';
+import { taskPatternMatches } from '../actions/chat-allow.js';
 import type { ChatDefaultsConfig } from '../actions/chat-config.js';
 import type { ShellActionConfig } from '../actions/shell.js';
 import { socketPathProblem } from '../api/socket-path.js';
@@ -632,4 +633,78 @@ function checkShellSandboxes(
       }
     }
   });
+}
+
+/**
+ * A `chat` action's `tasks` (docs/tasks/chat.md, "Starting things from chat") judged against
+ * every configured task (`all`, across files): an entry without `*` must name a task, and
+ * not a `chat` task (itself included) or one with `chat: false`, which chat can never start.
+ * Run at daemon start, on reload and by `oa validate agent.yaml`.
+ */
+export function checkChatAllowlists(
+  tasks: readonly TaskConfig[],
+  all: readonly TaskConfig[],
+): ConfigIssue[] {
+  const byName = new Map(all.map((t) => [t.name, t]));
+  const issues: ConfigIssue[] = [];
+  tasks.forEach((task, i) => {
+    const a = task.action;
+    if (a.kind !== 'chat') {
+      return;
+    }
+    (a.tasks ?? []).forEach((entry, j) => {
+      if (entry.includes('*')) {
+        return;
+      }
+      const path = `tasks[${String(i)}].action.tasks[${String(j)}]`;
+      const named = byName.get(entry);
+      if (named === undefined) {
+        issues.push({ path, message: `unknown task "${entry}"` });
+      } else if (named.action.kind === 'chat') {
+        issues.push({
+          path,
+          message: `"${entry}" is a chat task: chat never starts a chat task, itself included`,
+        });
+      } else if (named.chat === false) {
+        issues.push({
+          path,
+          message: `task "${entry}" sets chat: false: chat can never start it; remove one or the other`,
+        });
+      }
+    });
+  });
+  return issues;
+}
+
+/**
+ * Warnings about a `chat` action's `tasks`: a pattern that names no task chat could start
+ * (every match is a chat task or has `chat: false`, or nothing matches).
+ */
+export function chatAllowlistWarnings(
+  tasks: readonly TaskConfig[],
+  all: readonly TaskConfig[],
+): ConfigIssue[] {
+  const out: ConfigIssue[] = [];
+  tasks.forEach((task, i) => {
+    const a = task.action;
+    if (a.kind !== 'chat') {
+      return;
+    }
+    (a.tasks ?? []).forEach((entry, j) => {
+      if (!entry.includes('*')) {
+        return;
+      }
+      const startable = all.filter(
+        (t) => taskPatternMatches(entry, t.name) && t.action.kind !== 'chat' && t.chat !== false,
+      );
+      if (startable.length === 0) {
+        out.push({
+          path: `tasks[${String(i)}].action.tasks[${String(j)}]`,
+          task: task.name,
+          message: `"${entry}" names no task chat could start`,
+        });
+      }
+    });
+  });
+  return out;
 }

@@ -1,0 +1,258 @@
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+
+import type { TaskConfig } from '../config/schema.js';
+import type { EventRecord, RunRecord } from '../store/types.js';
+import { createBus, type EventBus } from './bus.js';
+import { bindChatControl, ChatActError, type ChatControlPort } from './chat-control.js';
+import { chatLoopReason } from './chat-loop.js';
+import type { CompiledConfig } from './matcher.js';
+import { config, shell, testEnv, type TestEnv } from './testing.js';
+
+let env: TestEnv;
+let bus: EventBus;
+let active: CompiledConfig;
+const cancelled: string[] = [];
+
+const chat = (over: Record<string, unknown> = {}): Record<string, unknown> => ({
+  name: 'assistant',
+  trigger: { kind: 'event', type_any: ['chat.message', 'ops.alert', 'task.*.failed'] },
+  retry: { attempts: 2 },
+  action: {
+    kind: 'chat',
+    connector: 'tg',
+    tasks: ['m', 'guarded_*', 'other_chat'],
+    events: ['ops.*'],
+  },
+  ...over,
+});
+const base = [
+  chat(),
+  {
+    name: 'other_chat',
+    trigger: { kind: 'event', type: 'chat.message' },
+    retry: { attempts: 2 },
+    action: { kind: 'chat', connector: 'tg' },
+  },
+  { name: 'm', trigger: { kind: 'manual' }, action: shell },
+  { name: 'guarded_x', trigger: { kind: 'manual' }, action: shell, chat: false },
+  { name: 'unlisted', trigger: { kind: 'manual' }, action: shell },
+  { name: 'waits', trigger: { kind: 'event', type: 'ops.go' }, action: shell },
+];
+
+beforeEach(() => {
+  env = testEnv();
+  bus = createBus({ store: env.store, clock: env.clock, log: env.log });
+  active = config(base);
+  bus.dispatcher.setConfig(active);
+  cancelled.length = 0;
+});
+afterEach(() => {
+  bus.dispatcher.stop();
+  env.close();
+});
+
+function publish(input: Parameters<EventBus['publish']>[0]): EventRecord {
+  const r = bus.publish(input);
+  if (r.status !== 'inserted') {
+    throw new Error('duplicate');
+  }
+  return r.event;
+}
+
+/** A run of the chat task on `trigger`, and its port. */
+function turn(trigger: EventRecord): { run: RunRecord; port: ChatControlPort } {
+  bus.dispatcher.drain();
+  const run = env.store.runs.getByTaskAndEvent('assistant', trigger.id);
+  if (run === undefined) {
+    throw new Error('no run');
+  }
+  const task = active.byName.get('assistant')?.config!;
+  const port = bindChatControl(
+    {
+      store: env.store,
+      bus,
+      config: () => active,
+      cancel: (id) => {
+        cancelled.push(id);
+        const r = env.store.runs.getById(id);
+        env.store.runs.setStatus(id, 'cancelled');
+        return Promise.resolve(r === undefined ? undefined : env.store.runs.getById(id));
+      },
+    },
+    run,
+    task,
+  );
+  return { run, port };
+}
+
+const message = (source = 'tg'): EventRecord =>
+  publish({ type: 'chat.message', source, payload: { chat_id: '1', text: 'hi' } });
+
+const refusal = (f: () => unknown): string | undefined => {
+  try {
+    f();
+  } catch (err) {
+    if (err instanceof ChatActError) {
+      return err.reason;
+    }
+    throw err;
+  }
+  return undefined;
+};
+
+describe('bindChatControl', () => {
+  it('starts a listed task as a child of the message with chat origin, once per dedup key', () => {
+    const trigger = message();
+    const { port } = turn(trigger);
+    const first = port.startTask('m', undefined, 'chat:r:1');
+    expect(env.store.events.getById(first.event_id)).toMatchObject({
+      type: 'manual.run',
+      parent_id: trigger.id,
+      origin: 'chat:assistant',
+      dedup_key: 'chat:r:1',
+    });
+    // A pause, or a reload that drops the task from the list, does not change a repeat.
+    env.store.pauses.pause('m', env.clock.now().toISOString());
+    active = config([chat({ action: { kind: 'chat', connector: 'tg' } }), ...base.slice(1)]);
+    bus.dispatcher.setConfig(active);
+    expect(port.startTask('m', undefined, 'chat:r:1').run.id).toBe(first.run.id);
+    expect(refusal(() => port.startTask('m', undefined, 'chat:r:2'))).toBe('not_allowed');
+  });
+
+  it('refuses in one order: unlisted or unknown alike, chat tasks, the veto, the pause', () => {
+    const { port } = turn(message());
+    expect(port.mayStart('unlisted')).toMatchObject({ ok: false, reason: 'not_allowed' });
+    const unknown = port.mayStart('ghost');
+    expect(unknown).toMatchObject({ ok: false, reason: 'not_allowed' });
+    expect((unknown as { message: string }).message).toBe(
+      (port.mayStart('unlisted') as { message: string }).message.replace('unlisted', 'ghost'),
+    );
+    expect(port.mayStart('other_chat')).toMatchObject({ reason: 'chat_task' });
+    expect(port.mayStart('assistant')).toMatchObject({ reason: 'not_allowed' });
+    expect(port.mayStart('guarded_x')).toMatchObject({ reason: 'vetoed' });
+    env.store.pauses.pause('m', env.clock.now().toISOString());
+    expect(port.mayStart('m')).toMatchObject({ reason: 'paused' });
+    expect(port.startable()).toEqual([{ name: 'm' }]);
+    for (const name of ['unlisted', 'ghost', 'other_chat', 'guarded_x', 'm']) {
+      expect(refusal(() => port.startTask(name, undefined, `k:${name}`))).toBeDefined();
+    }
+    expect(env.store.events.listOfType('manual.run', 0, 1e9, 100)).toEqual([]);
+    expect(env.store.events.listOfType('chat.refused', 0, 1e9, 100)).toEqual([]);
+  });
+
+  it("acts only in a turn a person's chat.message opened", () => {
+    for (const trigger of [
+      publish({ type: 'ops.alert', source: 'api', payload: { chat_id: '1' } }),
+      publish({ type: 'task.m.failed', source: 'task:m', payload: { run_id: 'x' } }),
+    ]) {
+      const { port } = turn(trigger);
+      expect(port.actRefusal()).toMatch(/not opened by a person's message/);
+      expect(refusal(() => port.startTask('m', undefined, `k:${trigger.id}`))).toBe(
+        'not_user_turn',
+      );
+      expect(refusal(() => port.publish('ops.go', null, `e:${trigger.id}`))).toBe('not_user_turn');
+    }
+    expect(env.store.events.listOfType('manual.run', 0, 1e9, 100)).toEqual([]);
+    expect(env.store.events.listOfType('ops.go', 0, 1e9, 100)).toEqual([]);
+  });
+
+  it('checks the type it publishes, not a pattern, and reports what the event did', () => {
+    const trigger = message();
+    const { port } = turn(trigger);
+    expect(refusal(() => port.publish('ops.*', null, 'e:1'))).toBe('invalid_type');
+    expect(refusal(() => port.publish('other.go', null, 'e:2'))).toBe('not_allowed');
+    const out = port.publish('ops.go', { n: 1 }, 'e:3');
+    const run = env.store.runs.getByTaskAndEvent('waits', out.event_id);
+    expect(out).toEqual({
+      event_id: out.event_id,
+      type: 'ops.go',
+      started: [{ task: 'waits', run_id: run?.id }],
+      skipped: [],
+      resumed: [],
+    });
+    expect(env.store.events.getById(out.event_id)).toMatchObject({
+      source: 'task:assistant',
+      parent_id: trigger.id,
+      origin: 'chat:assistant',
+    });
+    expect(port.publish('ops.go', { n: 1 }, 'e:3').event_id).toBe(out.event_id);
+  });
+
+  it('cancels a run of a listed task with the chat origin recorded first', async () => {
+    const { port } = turn(message());
+    const target = publish({
+      type: 'manual.run',
+      source: 'manual',
+      payload: { task: 'm', event: null },
+    });
+    bus.dispatcher.drain();
+    const run = env.store.runs.getByTaskAndEvent('m', target.id);
+    await port.cancelRun(run?.id ?? '');
+    expect(cancelled).toEqual([run?.id]);
+    expect(env.store.runs.waitOrigin(run?.id ?? '')).toBe('chat:assistant');
+    const other = publish({
+      type: 'manual.run',
+      source: 'manual',
+      payload: { task: 'unlisted', event: null },
+    });
+    bus.dispatcher.drain();
+    const theirs = env.store.runs.getByTaskAndEvent('unlisted', other.id);
+    await expect(port.cancelRun(theirs?.id ?? '')).rejects.toThrow(
+      `run "${theirs?.id ?? ''}" is not a run chat may cancel`,
+    );
+    await expect(port.cancelRun('run_ghost')).rejects.toThrow(
+      'run "run_ghost" is not a run chat may cancel',
+    );
+    expect(env.store.runs.waitOrigin(theirs?.id ?? '')).toBeUndefined();
+  });
+});
+
+describe('chatLoopReason', () => {
+  const task = (): TaskConfig => active.byName.get('assistant')?.config!;
+
+  it("refuses a chat task's outcome and anything an event turn published, never a user turn's", () => {
+    const msg = message();
+    // What a user turn published may be reported.
+    const fromUser = publish({ type: 'ops.alert', source: 'task:assistant', parent_id: msg.id });
+    expect(chatLoopReason(env.store, active, task(), fromUser)).toBeUndefined();
+    // Its outcome, and what follows from it, never.
+    const outcome = publish({
+      type: 'task.assistant.failed',
+      source: 'task:assistant',
+      parent_id: msg.id,
+    });
+    expect(chatLoopReason(env.store, active, task(), outcome)).toMatch(/outcome of a chat task/);
+    const after = publish({ type: 'ops.alert', source: 'task:m', parent_id: outcome.id });
+    expect(chatLoopReason(env.store, active, task(), after)).toMatch(
+      /follows from task\.assistant\.failed/,
+    );
+    // What an event turn published, and what follows from it, never.
+    const root = publish({ type: 'ops.alert', source: 'api' });
+    const fromEvent = publish({ type: 'ops.alert', source: 'task:other_chat', parent_id: root.id });
+    const refused = publish({ type: 'chat.refused', source: 'core', parent_id: fromEvent.id });
+    expect(chatLoopReason(env.store, active, task(), refused)).toMatch(
+      /no person's message started/,
+    );
+    // A person's message, and a task that is not a chat task, are never refused.
+    expect(chatLoopReason(env.store, active, task(), msg)).toBeUndefined();
+    expect(
+      chatLoopReason(env.store, active, { action: shell as TaskConfig['action'] }, outcome),
+    ).toBeUndefined();
+  });
+
+  it('keeps the dispatcher from starting the chat task on such an event, and explains why', () => {
+    const outcome = publish({
+      type: 'task.other_chat.failed',
+      source: 'task:other_chat',
+      payload: {},
+    });
+    bus.dispatcher.drain();
+    expect(env.store.runs.getByTaskAndEvent('assistant', outcome.id)).toBeUndefined();
+    expect(bus.dispatcher.explain(outcome).tasks.find((t) => t.task === 'assistant')).toMatchObject(
+      {
+        outcome: 'skipped',
+        reason: 'chat_loop',
+      },
+    );
+  });
+});

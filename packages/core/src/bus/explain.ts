@@ -4,12 +4,20 @@ import type { NoMatchReason } from './matcher.js';
 /**
  * Why a task's trigger matched an event but started no run: the event was past
  * `limits.max_event_depth`, its chain began in chat and the task sets `chat: false`
- * (`chat_veto`), the task is paused, a run of the cron task was active
+ * (`chat_veto`), the task is a chat task and the event follows from a chat run in a way that
+ * must not open a turn (`chat_loop`, `bus/chat-loop.ts`), the task is paused, a run of the cron task was active
  * (`overlap: skip`), or the event's chain had reached `limits.max_runs_per_chain`.
  * `unknown` when none of these holds any more (a reload changed the task, or retention
  * removed the run).
  */
-export type SkipReason = 'depth' | 'chat_veto' | 'paused' | 'overlap' | 'chain_runs' | 'unknown';
+export type SkipReason =
+  | 'depth'
+  | 'chat_veto'
+  | 'chat_loop'
+  | 'paused'
+  | 'overlap'
+  | 'chain_runs'
+  | 'unknown';
 
 /** One task of the active configuration and what an event did to it. */
 export interface TaskMatch {
