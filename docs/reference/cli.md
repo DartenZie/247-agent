@@ -315,6 +315,58 @@ the `TaskMatch` reasons of the [API](api.md#taskmatch). `--json` prints
 An invalid pattern is a 400, exit 2. An unknown event id is exit 1. Otherwise the exit
 code is 0.
 
+### `oa chat ls|show <id>|log <id>|input <run>|compact <id>|reset <id> [options]`
+
+The conversations of [`chat`](../tasks/chat.md) tasks. A conversation's id is the number
+`ls` prints first.
+
+| Flag | Applies to | Meaning | Default |
+|---|---|---|---|
+| `-n, --limit <n>` | `ls`, `log` | how many conversations, or entries | 100, 1000 |
+| `--after <id>` | `log` | only entries after this entry id | all |
+| `--call <name>` | `input` | only this model call (`reply:1`, `summary:size`, …) | all |
+| `--json` | all | JSON output (`log`: one entry per line) | off |
+| `--socket <path>` | all | the daemon socket | see above |
+
+`ls` prints the conversations, most recently active first, one per line:
+
+```
+   3  chat  chat=123456789  2026-12-16T10:00:02.000Z  held_by=run_01JF…  compaction asked
+```
+
+`held_by` names the run that answers in that chat at the moment, or the last one that
+did; `compaction asked` appears after `oa chat compact`. `no conversations` when there
+are none.
+
+`show` prints one conversation: when it started and was last active, the run that holds
+it, the input size the provider reported for its last model call, a requested
+compaction, the summary and the last entry it covers, and the remembered notes with the
+state namespace they live in.
+
+`log` prints every entry of the conversation, oldest first, the ones the summary covers
+included: a header line `<time>  #<id>  <who>` and the text indented below it. `who` is
+the person's name, `assistant`, `assistant calls <tool>`, `tool <name> (<outcome>)` or
+`daemon <sender>`.
+
+`input <run>` prints what each model call of a turn was sent, in order: for the reply
+calls (`reply:1`, `reply:2`, …) the provider, model, settings, system blocks, tool names
+and messages; for a summary call (`summary:size`, `summary:idle`, `summary:requested`)
+its prompt and input. The values of configured secrets are replaced by
+`[secret:<name>]`. These inputs are kept with the run and deleted with it by
+`retention.runs`.
+
+`compact <id>` asks for a compaction. The conversation's next turn makes it before its
+first model call; the command itself calls no model.
+
+`reset <id>` starts the window afresh: the next turn has no summary and reads only the
+messages that come after the reset, except a message the assistant has not answered yet.
+Every entry stays stored. The daemon refuses it while a turn holds the conversation
+(`daemon: conversation <id> is held by run <run>, whose turn is not over`); try again
+when the turn has ended.
+
+Exit 0; exit 1 for an unknown conversation or run, a refused reset, or `input --call`
+naming no call of the run; exit 2 for a conversation id that is not a number.
+
 ### `oa connector list|restart <name> [options]`
 
 `list` prints every connector, tab-separated:

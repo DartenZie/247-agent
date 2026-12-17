@@ -27,7 +27,7 @@ defaults:
   llm: { max_tokens: 1024 }          # provider, model and effort have no default
   decide: { model: typesafe/jev-1.13 }   # provider has no default
   agent: { max_tool_calls: 40 }      # connector, budget and work_dir: see below
-  chat: { model: claude-sonnet-5, effort: low, max_tokens: 4096, max_tool_calls: 8, debounce: 2s, timeout: 5m, budget: { max_usd: 1 }, context: { max_tokens: 30000 } }   # provider, daily_usd and messages: see below
+  chat: { model: claude-sonnet-5, effort: low, max_tokens: 4096, max_tool_calls: 8, debounce: 2s, timeout: 5m, budget: { max_usd: 1 }, context: { max_tokens: 30000, compact_at: 20000, keep_recent: 6000, idle: 6h, summary_model: claude-haiku-4-5 } }   # provider, daily_usd and messages: see below
 secrets: { backend: env, prefix: OA_SECRET_ }
 providers: {}
 pricing: {}
@@ -94,7 +94,11 @@ shows `metrics.listen_failed`.
 | `defaults.chat.timeout` | Wall-clock limit per attempt of a turn, for `chat` tasks without `timeout`. Time spent `waiting` does not count. | `5m` |
 | `defaults.chat.budget.max_usd` | The most one turn may spend on model calls. | `1` |
 | `defaults.chat.budget.daily_usd` | The most one `chat` task may spend per UTC day. | none |
-| `defaults.chat.context.max_tokens` | The estimated size of the recent conversation sent with each call, 1000 to 1000000. | `30000` |
+| `defaults.chat.context.max_tokens` | The hard limit on the estimated size of the conversation after its summary sent with each call, 1000 to 1000000. | `30000` |
+| `defaults.chat.context.compact_at` | Compact after a reply whose last call read more input tokens than this, as the provider reports them. Below `max_tokens`. | `20000` |
+| `defaults.chat.context.keep_recent` | The estimated tokens of the newest messages a compaction keeps as they are. Below `compact_at`. | `6000` |
+| `defaults.chat.context.idle` | Compact before the first call of a turn when the assistant's last answer is older than this; `never` for no such compaction. | `6h` |
+| `defaults.chat.context.summary_model` | The model that writes a conversation's summary, on the conversation's provider. It needs a price. | `claude-haiku-4-5` |
 | `defaults.chat.messages.budget` | Posted to the chat when a budget refuses a call. | `I cannot answer right now: the budget for the assistant is used up.` |
 | `defaults.chat.messages.failure` | Posted when a turn fails for good. | `Sorry, something went wrong and I could not answer. Please try again later.` |
 | `defaults.chat.messages.refusal` | Posted when the model refuses to answer. | `I cannot help with that.` |
