@@ -1,6 +1,6 @@
 import type { TaskConfig } from '../config/schema.js';
 import { validateEventType } from '../config/validators.js';
-import { compileTypePattern } from '../expr/glob.js';
+import { compileNamePattern, compileTypePattern } from '../expr/glob.js';
 
 /**
  * What a `chat` task may start and publish (docs/internal/chat-action.md, "Acting"). Pure:
@@ -10,24 +10,9 @@ import { compileTypePattern } from '../expr/glob.js';
  * the name or type it asks for.
  */
 
-/** A `tasks` entry: a task name, or a pattern in which `*` stands for any characters. */
-export const TASK_PATTERN = /^[a-z*][a-z0-9_*]*$/;
-
-/** Whether a `tasks` entry names `task`: exactly, or as a pattern. */
-export function taskPatternMatches(pattern: string, task: string): boolean {
-  if (!pattern.includes('*')) {
-    return pattern === task;
-  }
-  const source = pattern
-    .split('*')
-    .map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
-    .join('.*');
-  return new RegExp(`^${source}$`).test(task);
-}
-
 /** Whether some entry of `patterns` names `task`. */
 export function listsTask(patterns: readonly string[], task: string): boolean {
-  return patterns.some((p) => taskPatternMatches(p, task));
+  return patterns.some((p) => compileNamePattern(p)(task));
 }
 
 /**

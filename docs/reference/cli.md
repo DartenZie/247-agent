@@ -256,14 +256,14 @@ unknown run or one that has already finished (`run "<id>" is already <status>`).
 ```
 <name>  cron    active  schedule="<cron>" next=<time>  last=<status> <time>  runs=<n> failed=<n>
 <name>  event   paused since <time>  on=<type>[,<type>…] filter="<filter>"  last=-  runs=0
-<name>  manual  active  last=-  runs=0
+<name>  manual  active  last=-  runs=0  description="<description>"
 ```
 
 The fields after the state are the cron schedule and when it fires next, or the event
 types and filter of the trigger; the status of the newest run and when it finished (or
 was created, while it is unfinished), `-` when there is none; and how many runs the
-database holds for the task, with `failed=<n>` when some failed. `no tasks` when there
-are none.
+database holds for the task, with `failed=<n>` when some failed; and the task's
+`description` when it has one. `no tasks` when there are none.
 
 `pause` stops the task from starting new runs, whatever triggers it, until you resume
 it: its events and cron ticks start no run, and `oa run` refuses it with
@@ -314,6 +314,35 @@ the `TaskMatch` reasons of the [API](api.md#taskmatch). `--json` prints
 
 An invalid pattern is a 400, exit 2. An unknown event id is exit 1. Otherwise the exit
 code is 0.
+
+### `oa state ls <ns>|get <ns> <key>|set <ns> <key> <json>|rm <ns> <key> [options]`
+
+Reads and writes the key-value state that tasks read as `${state.<ns>.<key>}`, as
+`/v1/state` of the [API](api.md#get-put-delete-v1statenskey) does. A
+[`chat`](../tasks/chat.md#notes) assistant's remembered notes are the namespace
+`chat_notes_<conversation id>`.
+
+`ls` prints each key of the namespace, ordered by key:
+
+```
+<key>  <value as JSON>  updated=<time>
+```
+
+`no state in <ns>` when it has none. `get` prints the value as JSON; exit 1 with
+`no state for <ns>/<key>` when the key is not set. `set` writes the value, parsed as
+JSON when it is JSON and stored as a string otherwise, and prints the key's line; a
+value that starts with `-` goes last, after the options and `--` (`oa state set ns key
+--json -- -1`), or it is read as an option. `rm` deletes the key and prints `deleted <ns>/<key>`; exit 1 when it was not
+set. The conversation id of a chat is `conversation.id` in the result of a turn of the
+chat task (`oa runs show <id>`).
+
+```sh
+oa state set chat_notes_3 language '"Answer in Czech."'
+oa state rm chat_notes_3 language
+```
+
+Flags: `--json` (the API's answer), `--socket`. Exit 0, 1 as above, 2 for a wrong number
+of arguments.
 
 ### `oa connector list|restart <name> [options]`
 

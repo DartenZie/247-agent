@@ -234,6 +234,11 @@ and behaviour in `docs/tasks/chat.md`; the runner in `docs/internal/chat-action.
   runs without `chat: false`: list no approval types.
 - Its `emit` events and tool effects carry origin `chat:<task>`; mark tasks it must
   never set off with `chat: false`.
+- Tools: `list_tasks`, `list_runs`, `get_run` read tasks and runs, limited by `inspect`
+  (task name patterns, default all; anything outside looks nonexistent). `remember` and
+  `forget` keep notes (state namespace `chat_notes_<conversation id>`, `oa state`), shown
+  in every later turn; `search_history` searches the whole conversation. `tools: [...]`
+  keeps only the named ones, `tools: []` none; give tasks a `description`.
 
 ## Budgets and the ledger
 

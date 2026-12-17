@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { chatEmitVerdict, chatStartVerdict, taskPatternMatches } from '../actions/chat-allow.js';
+import { chatEmitVerdict, chatStartVerdict, listsTask } from '../actions/chat-allow.js';
 import { chatAllowlistWarnings, chatEventTurnWarnings, checkChatAllowlists } from './crosscheck.js';
 import { TasksFile, type TaskConfig } from './schema.js';
 
@@ -64,10 +64,10 @@ describe('checkChatAllowlists', () => {
 
 describe('chat-allow', () => {
   it('matches task patterns on whole names', () => {
-    expect(taskPatternMatches('report_*', 'report_daily')).toBe(true);
-    expect(taskPatternMatches('report_*', 'xreport_daily')).toBe(false);
-    expect(taskPatternMatches('*', 'anything')).toBe(true);
-    expect(taskPatternMatches('deploy', 'deploy_prod')).toBe(false);
+    expect(listsTask(['report_*'], 'report_daily')).toBe(true);
+    expect(listsTask(['report_*'], 'xreport_daily')).toBe(false);
+    expect(listsTask(['*'], 'anything')).toBe(true);
+    expect(listsTask(['deploy'], 'deploy_prod')).toBe(false);
   });
 
   it('needs every list to name a task: a reload that narrows applies at once', () => {

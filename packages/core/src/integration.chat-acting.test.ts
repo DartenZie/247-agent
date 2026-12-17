@@ -13,6 +13,7 @@ import { z } from 'zod';
 
 import { createChatRunner, type ChatRunnerOptions } from './actions/chat.js';
 import { actingExtension } from './actions/chat-acting.js';
+import { chatInspect } from './actions/chat-inspect.js';
 import type { ChatExtension } from './actions/chat-extension.js';
 import { defineChatTool, type ChatTool } from './actions/chat-tools.js';
 import { ApiClient } from './api/client.js';
@@ -1031,5 +1032,38 @@ describe('what review found (#333)', () => {
       status: 'cancelled',
       note: 'It had already ended; nothing was cancelled.',
     });
+  });
+});
+
+describe('list_tasks with acting', () => {
+  it('says for each task whether run_task may start it, and why not', async () => {
+    rig = new Rig({
+      action: 'tasks: [quick, slow, "guard*"]',
+      extensions: [chatInspect],
+      script: userCalls(['list_tasks', {}]),
+    });
+    await rig.boot();
+    await rig.api.pauseTask('slow');
+    await rig.say('what can you start?');
+    await rig.finished(1);
+    const listed = JSON.parse(rig.results().get('toolu_1')?.content ?? '{}') as {
+      tasks: { name: string; chat_may_start?: boolean; why_not?: string }[];
+    };
+    const by = new Map(listed.tasks.map((t) => [t.name, t]));
+    expect(by.get('quick')).toMatchObject({ chat_may_start: true });
+    expect(by.get('quick')?.why_not).toBeUndefined();
+    expect(by.get('slow')).toMatchObject({
+      chat_may_start: false,
+      why_not: 'task "slow" is paused: a person can resume it with oa tasks resume slow',
+    });
+    expect(by.get('guarded')).toMatchObject({
+      chat_may_start: false,
+      why_not: 'task "guarded" sets chat: false: it is never started from chat',
+    });
+    expect(by.get('unlisted')).toMatchObject({
+      chat_may_start: false,
+      why_not: 'task "unlisted" is not one chat may start; a person can start it with oa run',
+    });
+    expect(by.get('assistant')).toMatchObject({ chat_may_start: false });
   });
 });

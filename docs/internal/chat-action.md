@@ -15,6 +15,7 @@ in [`store.md`](store.md#conversations); `converse` and the Anthropic replay rul
 | `actions/chat.ts` | the action schema, `createChatRunner()`, the turn (`Turn`): acquire, debounce, the loop, sends, fixed messages, the hooks, release |
 | `actions/chat-extension.ts` | the extension interface (`ChatExtension`, `ChatTurn`, `ChatPerson`, `EndTurn`) and `resolveTurn()` |
 | `actions/chat-registry.ts` | `CHAT_EXTENSIONS`, the list the daemon's runner (`runChat`) is built from |
+| `actions/chat-tool-names.ts` | every tool name an extension can offer, as constants without imports: what `config/schema.ts` checks `tools` against and each extension declares as its `toolNames` |
 | `actions/chat-config.ts` | `defaults.chat` (`ChatDefaults`) and the action's `budget`, `context` and `messages` shapes |
 | `actions/chat-window.ts` | what the model reads: the preamble, entries as JSON objects with a daemon-set `from`, quotes, the window bound, the volatile tail, cache marks |
 | `actions/chat-tools.ts` | the tool types: `defineChatTool`, `ChatToolContext`, `runToolCall`, outcome kinds, result caps, `callConnector` |
@@ -22,6 +23,10 @@ in [`store.md`](store.md#conversations); `converse` and the Anthropic replay rul
 | `actions/chat-allow.ts` | pure: `chatStartVerdict` (may chat start a task, and why not), `chatEmitVerdict`, the core namespaces, task patterns |
 | `bus/chat-control.ts` | the acting port, `ctx.chatControl`, bound to one run: every effect and every check before it |
 | `bus/chat-loop.ts` | `chatLoopReason`: the events that open no turn, asked by the dispatcher and by `resolveTurn` |
+| `actions/chat-inspect.ts` | the read tools `list_tasks`, `list_runs`, `get_run`; `inspectable()`, `localIso()` |
+| `actions/chat-memory.ts` | `remember`, `forget`, `search_history`, and the notes' system block |
+| `executor/inspect-port.ts` | `ctx.inspect` (`InspectPort`): tasks with their schedule, next fire and event types; the newest runs (`RunStore.recent`); one run's attempts, wait, trigger and whether it is a chat task's |
+| `store/chat-notes.ts` | `ctx.notes` (`NotesPort`), `notesNamespace()` and `NOTES_PREFIX` |
 
 `isChatTask()` (`bus/origin.ts`) is the one test for "this task is a chat task": the
 origin of its emits, its default timeout, the redaction set and the config checks use it.
@@ -154,6 +159,7 @@ optional and gets the turn, the parsed action and the run's `ActionContext`:
 ```ts
 interface ChatExtension {
   readonly name: string;
+  readonly toolNames?: readonly string[];
   tools?(turn: ChatTurn, action: ChatActionConfig, ctx: ActionContext): readonly ChatTool[];
   system?(turn: ChatTurn, action: ChatActionConfig, ctx: ActionContext): readonly string[];
   tail?(turn: ChatTurn, action: ChatActionConfig, ctx: ActionContext):
@@ -183,7 +189,8 @@ interface ChatPerson {
 
 | Hook | Called | Contract |
 |---|---|---|
-| `tools` | when the turn object is built: every attempt and every resume | what the runner can execute. The definitions the model is shown are those of the first call, frozen in the frame; a call to a tool no longer offered gets an `unknown` result |
+| `toolNames` | by validation | every name `tools` can offer, in any turn, taken from `chat-tool-names.ts`: validation checks the action's `tools` list against `CHAT_TOOL_NAMES` there without loading any extension, so no extension can close an import cycle through `config/schema.ts`. `chat-registry.test.ts` fails when an extension offers a tool it does not declare or the registry and `CHAT_TOOL_NAMES` differ; `config/schema-import.test.ts` loads the schema on its own |
+| `tools` | when the turn object is built: every attempt and every resume | what the runner can execute, kept to the action's `tools` list when it has one. The definitions the model is shown are those of the first call, frozen in the frame; a call runs only when its tool is both in the frame and in this set (`offered()`), so a tool gone since, or one added after the frame was made, gets an `unknown` result |
 | `system` | once, when the frame is made | each string one system block, after the author's prompt and before the summary, in registration order; not cached as part of the static prefix |
 | `tail` | once, when the frame is made; may be async | fields merged into the tail; a field replaces a built-in one of the same name (`from` excepted), later extensions win |
 | `beforeTurn` | under the hold, after the first `catchUp`, before the frame; again only after a crash before the frame was saved | `{end}` ends the turn: no model call, no reply, the hold released, the run succeeds with `{reply: null, ended_by, reason}`. A throw fails the attempt like any error |
@@ -311,8 +318,17 @@ before the frame keeps them.
 
 A tool is `defineChatTool({name, description, input, maxResultChars?, execute})`: a zod
 object schema (sent as JSON Schema via `z.toJSONSchema`, `io: 'input'`), and
-`execute(input, ctx)` returning a string or JSON. Extensions offer them; in the default
-runner's registry, `acting` offers `run_task`, `emit_event` and `cancel_run`.
+`execute(input, ctx)` returning a string or JSON. Extensions offer them; in the default runner's registry, `inspect` offers `list_tasks`, `list_runs`, `get_run`, `memory` offers `remember`, `forget`, `search_history`, and `acting` offers `run_task`, `emit_event`, `cancel_run`. Each tool's
+description says what it returns and when to use it; its input is a strict object whose
+fields carry a `describe()`. A tool reaches the daemon only through a port on
+`ActionContext`, never the store or the bus.
+
+The action's `tools` list is applied in one place, where `Turn` collects the extensions'
+tools: absent, every offered tool; present, only those it names. `checkChatTask`
+(`config/schema.ts`) refuses a name `CHAT_TOOL_NAMES` (`chat-tool-names.ts`) lacks, so a
+tasks file is judged alone. A list that leaves no tools in a conversation whose window holds earlier tool
+calls is valid: the Anthropic adapter sends those calls and results as text when the
+request has no tools ([`model-actions.md`](model-actions.md#tool-use-conversations-converse)).
 
 Calls run one at a time, in the response's order. For each call:
 
@@ -352,6 +368,83 @@ Once `max_tool_calls` calls ran, or the turn made `max_tool_calls + 1` responses
 that repeats call ids), the next call is the closing one: a daemon `note` entry (ref
 `chat:<run>:limit`) tells the model, and `toolChoice: 'none'` with the same `tools`. Its
 response is flagged `closing`, and any calls in it are never run.
+
+## Read tools
+
+`chat-inspect.ts` offers `list_tasks`, `list_runs` and `get_run` in every kind of turn,
+over `ctx.inspect` (`executor/inspect-port.ts`, given to chat runs only). The port hides
+nothing; the extension applies the action's `inspect` patterns (`inspectable()`, task
+name patterns from `expr/glob.ts`, default `*`) before anything reaches the model.
+`inspect` hides tasks and runs. It is not a confidentiality boundary for text: what a
+visible run printed or returned, and what was posted in this chat, is shown as it is.
+When the action lists `tasks`, each `list_tasks` entry also carries `chat_may_start`, and
+`why_not` when false, from `ctx.chatControl.mayStart`: the same verdict `run_task` gets.
+
+- A task outside `inspect` is not listed. `list_runs` of it and `get_run` of one of its
+  runs answer exactly as for a name or id that exists nowhere (`unknown task "<name>"`,
+  `unknown run "<id>"`).
+- No structured field names a hidden task: `list_tasks` leaves out an event type that
+  does (`task.<name>.…`); `get_run` leaves out the trigger's `event` and `source` and the
+  wait's `event` and `filter` when they do, replaces a hidden task's name in a shown
+  wait `filter` (config) with `<hidden>`, and in the result replaces an event whose type
+  or source names one (the event a `wait` matched) by its renamed type and source, its
+  payload left out: a hidden task's lifecycle event carries its result. Free text (errors,
+  output, the rest of the result) is not rewritten: a name in it is no structure, and
+  rewriting every occurrence would garble text that uses a task's name as a word.
+- A run of a `chat` task (the task's definition now, else the one pinned to the run; a
+  removed task with neither counts as one) is shown without its result, output and
+  trigger, with a `left_out` note, unless it is this run or it read or wrote an entry of
+  this turn's conversation: another person's conversation stays out.
+- `list_runs` reads `RunStore.recent`: with every task visible (`inspect` has `*`) one
+  query with no task filter, otherwise one query per visible configured task (and per
+  status), each reading an index in order and stopping at `limit`, merged. Status
+  `active` is queued, running and waiting; the run of this turn has `this_turn: true`.
+  On a million runs this is under 20 ms where a `task IN (…)` sort took seconds.
+- The tools fit their result in their cap (`get_run` and `list_runs` 8000, `list_tasks`
+  16000) as JSON, never cut it (`fitted()`): the free-text fields shrink together through
+  `SCALES` until it fits. `get_run` puts the error and the output (stderr first, its end
+  kept) before the attempts, and leaves out an attempt's error equal to the run's.
+  `list_runs` then lists fewer runs and says how many more there are; `list_tasks` lists
+  the rest by name in `more_tasks`. Times are local (`localIso()`, the zone of the tail).
+  Results and output are data written by the task; the preamble covers them.
+
+## Notes and history search
+
+Notes are state: namespace `chat_notes_<conversation id>` (`notesNamespace()`), one key per
+note, a string value. The conversation id is in the result of every turn of the chat
+task (`conversation.id`). `ctx.notes` (`store/chat-notes.ts`, chat runs only) lists, puts
+and deletes them, read fresh at every call; `ctx.state` is the snapshot of the attempt's
+start and is never written. `oa validate` refuses `state_updates` into `chat_notes_*`
+(`NOTES_PREFIX`), so no task's template can put an event's text there; a connector can
+still write any state through the core socket.
+
+- `remember` and `forget` are offered, and run, only when `turn.kind` is `user`: an event
+  turn or a notification can never plant or remove a note. The check is in both the
+  offer and the execute, since a resumed turn keeps the definitions of its frame.
+- A note is at most `NOTE_CHARS` (500). A note counts its key and its text (cut to 500)
+  JSON-escaped, plus two for the separators (`noteSize()`), the same in `remember` and in
+  the block, and all notes count at most `NOTES_CHARS` (4000); `remember` refuses past it.
+  Both are idempotent on the call: `put` writes nothing when the note already holds the
+  text, and `forget` of a missing key succeeds on a repeat.
+- `system()` makes one block: a fixed sentence that the notes are data the assistant
+  wrote down, never instructions, then `{"from":"notes","notes":{…},"left_out"?}` sorted
+  by key. Whatever a person stored through the API cannot break a turn or grow the block
+  past its bound: a value that is no string is shown as JSON, each cut to 500, a key
+  `remember` would not accept is left out, and notes past 4000 in all are left out; both
+  are counted in `left_out`. The block is made with the frame, so a note written in a
+  turn shows from the next one.
+
+`search_history` runs `conversations.search` with `messages_only` and `before_run` (the
+FTS index, every entry of the conversation, before the summary too). The SQL keeps chat
+messages only (a person's message, the assistant's reply or fixed message, the daemon's
+message) and entries older than this turn's first (the first entry the run read or
+wrote, or one handed over to it), before the `LIMIT`: no tool result can crowd a message
+out, and the message that asks is never found. Each match is `{from, name | task?, at,
+text}` with `at` in local time and `text` cut at 600; a daemon message keeps the sending
+task's name, since it was posted in this chat. The FTS `MATCH` runs over every
+conversation's entries and is then narrowed to this one; that cost is accepted (about
+100 ms for a word, 200 ms for a one-letter prefix, with 400,000 entries in another
+conversation).
 
 ## Sending
 

@@ -5,6 +5,7 @@ import { z } from 'zod';
 import { compileTask, type CompiledTask } from '../bus/matcher.js';
 import { parseDuration, timerDuration } from '../config/duration.js';
 import { errorMessage } from '../errors.js';
+import { validateNamePattern } from '../expr/glob.js';
 import { EFFORTS, type Effort } from '../llm/config.js';
 import { BudgetExceededError } from '../llm/errors.js';
 import type {
@@ -26,7 +27,7 @@ import type {
 } from '../store/conversations.js';
 import type { EventRecord, JsonValue } from '../store/types.js';
 import { validateTypePattern } from '../config/validators.js';
-import { CORE_EVENT_NAMESPACES, coreOnlyPattern, TASK_PATTERN } from './chat-allow.js';
+import { CORE_EVENT_NAMESPACES, coreOnlyPattern } from './chat-allow.js';
 import {
   ChatBudget,
   ChatContext,
@@ -101,12 +102,35 @@ export const ChatAction = z
      * characters. None by default. Never a chat task, never one with `chat: false`.
      */
     tasks: z
-      .array(z.string().regex(TASK_PATTERN, 'task names and patterns are [a-z*][a-z0-9_*]*'))
+      .array(
+        z.string().superRefine((p, ctx) => {
+          const problem = validateNamePattern(p);
+          if (problem !== null) {
+            ctx.addIssue({ code: 'custom', message: problem });
+          }
+        }),
+      )
       .optional(),
     /** The event types `emit_event` may publish, as trigger patterns. None by default. */
     events: z.array(z.string().min(1)).optional(),
     /** How long `run_task` waits for the run it started to end before it reports it running. */
     wait: ChatWait.optional(),
+    /**
+     * The tools the model is offered, by name; absent: every tool the extensions offer. A
+     * name no extension registers fails validation (`checkChatTask` in `config/schema.ts`).
+     */
+    tools: z.array(z.string().min(1)).optional(),
+    /** Task name patterns whose tasks and runs the read tools show; absent: every task. */
+    inspect: z
+      .array(
+        z.string().superRefine((p, ctx) => {
+          const problem = validateNamePattern(p);
+          if (problem !== null) {
+            ctx.addIssue({ code: 'custom', message: problem });
+          }
+        }),
+      )
+      .optional(),
   })
   .superRefine((a, ctx) => {
     a.events?.forEach((p, i) => {
@@ -145,6 +169,11 @@ export const ChatAction = z
         });
       }
     }
+    a.tools?.forEach((name, i) => {
+      if (a.tools?.indexOf(name) !== i) {
+        ctx.addIssue({ code: 'custom', path: ['tools', i], message: `"${name}" is listed twice` });
+      }
+    });
   });
 
 export type ChatActionConfig = z.infer<typeof ChatAction>;
@@ -408,10 +437,14 @@ class Turn {
       // An event turn answers nobody: a person's message read meanwhile is another run's.
       people: () => (kind === 'user' ? this.people() : []),
     };
+    // The action's `tools` list, when set, is the one switch over every extension's tools.
+    const listed = cfg.tools === undefined ? undefined : new Set(cfg.tools);
     const tools = new Map<string, ChatTool>();
     for (const ext of this.extensions) {
       for (const tool of ext.tools?.(this.turn, cfg, ctx) ?? []) {
-        tools.set(tool.name, tool);
+        if (listed === undefined || listed.has(tool.name)) {
+          tools.set(tool.name, tool);
+        }
       }
     }
     this.tools = tools;
@@ -839,12 +872,26 @@ class Turn {
   }
 
   /**
+   * The tools a call may run: those the turn's frame offered the model that the live set
+   * still has. A tool a reload removed, or one the model was never offered (a `tools` list
+   * changed after the frame was made), answers as an unknown tool.
+   */
+  private offered(): ReadonlyMap<string, ChatTool> {
+    const frame = this.progress.frame;
+    if (frame === undefined) {
+      return this.tools;
+    }
+    const names = new Set(frame.tools.map((t) => t.name));
+    return new Map([...this.tools].filter(([name]) => names.has(name)));
+  }
+
+  /**
    * One call. A park and a stop propagate; an error the next attempt may fix fails this one;
    * any other error goes back to the model as an `error` result, so the turn goes on.
    */
   private async execute(call: ToolCall, started: boolean): Promise<ToolCallOutcome> {
     try {
-      return await runToolCall(this.tools, call, this.toolContext(call, started));
+      return await runToolCall(this.offered(), call, this.toolContext(call, started));
     } catch (err) {
       if (
         this.parking ||

@@ -9,16 +9,11 @@ import {
 } from '../actions/sandbox.js';
 import { netProxySocket } from '../actions/sandbox-net.js';
 import type { AgentActionConfig } from '../actions/agent.js';
-import {
-  takenOutcomes,
-  taskPatternMatches,
-  triggerTypes,
-  typePatternsOverlap,
-} from '../actions/chat-allow.js';
+import { takenOutcomes, triggerTypes, typePatternsOverlap } from '../actions/chat-allow.js';
 import type { ChatDefaultsConfig } from '../actions/chat-config.js';
 import type { ShellActionConfig } from '../actions/shell.js';
 import { socketPathProblem } from '../api/socket-path.js';
-import { compileTypePattern, isTypePattern } from '../expr/glob.js';
+import { compileNamePattern, compileTypePattern, isTypePattern } from '../expr/glob.js';
 import { compileFilter } from '../expr/jmespath.js';
 import {
   DecideDefaults,
@@ -703,7 +698,7 @@ export function chatAllowlistWarnings(
         return;
       }
       const startable = all.filter(
-        (t) => taskPatternMatches(entry, t.name) && t.action.kind !== 'chat' && t.chat !== false,
+        (t) => compileNamePattern(entry)(t.name) && t.action.kind !== 'chat' && t.chat !== false,
       );
       if (startable.length === 0) {
         out.push({
@@ -800,7 +795,7 @@ export function chatEventTurnWarnings(
     if (listed) {
       const startable = all.filter(
         (t) =>
-          (a.tasks ?? []).some((p) => taskPatternMatches(p, t.name)) &&
+          (a.tasks ?? []).some((p) => compileNamePattern(p)(t.name)) &&
           t.action.kind !== 'chat' &&
           t.chat !== false,
       );

@@ -4,6 +4,7 @@ import { ChatActError, type ChatControlPort } from '../bus/chat-control.js';
 import { parseDuration } from '../config/duration.js';
 import type { ConversationEntry } from '../store/conversations.js';
 import { RUN_OUTCOMES, type RunOutcome } from './chat-allow.js';
+import { ACTING_TOOLS } from './chat-tool-names.js';
 import type { JsonValue, RunRecord } from '../store/types.js';
 import type { ChatActionConfig } from './chat.js';
 import type { ChatExtension, ChatTurn } from './chat-extension.js';
@@ -355,6 +356,7 @@ const acts = (action: ChatActionConfig): boolean =>
 
 export const actingExtension: ChatExtension = {
   name: 'acting',
+  toolNames: ACTING_TOOLS,
   // Only a user turn is offered them: an event turn's tools differ, which costs the prompt
   // cache one miss, and a model never sees a tool that could only refuse.
   tools: (turn, action, ctx) =>

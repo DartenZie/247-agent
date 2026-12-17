@@ -9,6 +9,7 @@ Condensed from `docs/reference/task.md`, `docs/tasks/` and the zod schema in
 ```yaml
 tasks:
   - name: fetch_email                 # [a-z][a-z0-9_]*, unique across all tasks files
+    description: Fetches new mail.    # optional, up to 500 chars; oa tasks ls, the API, a chat's list_tasks
     trigger: { ... }                  # exactly one, see below
     action: { ... }                   # exactly one, see below
     concurrency: 1                    # runs of this task at once (default 1)
@@ -185,7 +186,9 @@ turn may use `run_task`, `emit_event`, `cancel_run`, checked in code against
 `tasks`/`events`, `chat: false`, pauses, and `params` (no payload for a task without
 them); an emitted event also ends matching waits. A `filter` must hold for every trigger
 type (`type != 'chat.message' || …`). Its `emit` events and tool effects
-carry origin `chat:<task>`. Not a sequence step. See `docs/tasks/chat.md`.
+carry origin `chat:<task>`. Not a sequence step. `tools` lists the tools it may use (default all, `[]` none; an unknown
+name fails validation); `inspect` lists the task name patterns its read tools see
+(default all). See `docs/tasks/chat.md`.
 
 ## Routing: `emit`
 
@@ -214,7 +217,9 @@ emit:
 
 `<namespace>.<key>: <value or template>`, written after success in the same transaction
 as the emitted events. Read back as `${state.<namespace>.<key>}` (a snapshot at run
-start). Connectors use the same store under their own name via the API.
+start). Connectors use the same store under their own name via the API. A namespace
+`chat_notes_*` holds a chat assistant's notes: `oa validate` refuses `state_updates`
+there.
 
 ## Retry semantics
 
