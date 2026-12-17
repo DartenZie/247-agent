@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { chatEmitVerdict, chatStartVerdict, taskPatternMatches } from '../actions/chat-allow.js';
-import { chatAllowlistWarnings, checkChatAllowlists } from './crosscheck.js';
+import { chatAllowlistWarnings, chatEventTurnWarnings, checkChatAllowlists } from './crosscheck.js';
 import { TasksFile, type TaskConfig } from './schema.js';
 
 const shell = { kind: 'shell', cmd: ['true'] };
@@ -106,5 +106,86 @@ describe('chat-allow', () => {
       reason: 'not_allowed',
     });
     expect(chatEmitVerdict('ops.*', [['*.*']])).toMatchObject({ reason: 'invalid' });
+  });
+});
+
+describe('chatEventTurnWarnings', () => {
+  const parse = (assistant: Record<string, unknown>, more: unknown[] = []): TaskConfig[] =>
+    TasksFile.parse({
+      tasks: [
+        {
+          name: 'assistant',
+          retry: { attempts: 2 },
+          trigger: { kind: 'event', type: 'chat.message' },
+          ...assistant,
+          action: { kind: 'chat', connector: 'tg', ...(assistant.action as object) },
+        },
+        { name: 'deploy', trigger: { kind: 'manual' }, action: shell },
+        ...more,
+      ],
+    }).tasks;
+
+  it('warns about a filter that throws on the daemon events the trigger names', () => {
+    const t = parse({
+      trigger: {
+        kind: 'event',
+        type_any: ['chat.message', 'task.*.failed'],
+        filter: "!starts_with(payload.text, '/')",
+      },
+    });
+    expect(chatEventTurnWarnings(t, t)).toEqual([
+      expect.objectContaining({
+        path: 'tasks[0].trigger.filter',
+        message: expect.stringMatching(
+          /^the filter fails on a task\.x\.failed event .*type != 'chat\.message' \|\| …$/,
+        ) as string,
+      }),
+    ]);
+    const guarded = parse({
+      trigger: {
+        kind: 'event',
+        type_any: ['chat.message', 'task.*.failed'],
+        filter: "type != 'chat.message' || !starts_with(payload.text, '/')",
+      },
+    });
+    expect(chatEventTurnWarnings(guarded, guarded)).toEqual([]);
+  });
+
+  it('warns when the trigger takes none of the outcomes of the tasks chat may start', () => {
+    const t = parse({ action: { tasks: ['deploy'] } });
+    expect(chatEventTurnWarnings(t, t)).toEqual([
+      expect.objectContaining({
+        path: 'tasks[0].trigger',
+        message: expect.stringMatching(/^the trigger takes none of the outcomes/) as string,
+      }),
+    ]);
+    const told = parse({
+      action: { tasks: ['deploy'] },
+      trigger: { kind: 'event', type_any: ['chat.message', 'task.deploy.failed'] },
+    });
+    expect(chatEventTurnWarnings(told, told)).toEqual([]);
+  });
+
+  it('warns when chat may publish what a run without the veto waits for', () => {
+    const waiter = (chat?: boolean): unknown => ({
+      name: 'release',
+      trigger: { kind: 'manual' },
+      ...(chat === undefined ? {} : { chat }),
+      action: {
+        kind: 'sequence',
+        steps: [{ kind: 'wait', for: { type: 'deploy.approved' }, timeout: '1h' }],
+      },
+    });
+    const t = parse({ action: { events: ['deploy.*', 'ops.go'] } }, [waiter()]);
+    expect(chatEventTurnWarnings(t, t)).toEqual([
+      {
+        path: 'tasks[0].action.events[0]',
+        task: 'assistant',
+        message:
+          '"deploy.*" matches deploy.approved, which task "release" waits for: chat could end that wait itself, such as an approval; give "release" chat: false, or list narrower types',
+      },
+    ]);
+    const vetoed = parse({ action: { events: ['deploy.*'] } }, [waiter(false)]);
+    expect(chatEventTurnWarnings(vetoed, vetoed)).toEqual([]);
   });
 });

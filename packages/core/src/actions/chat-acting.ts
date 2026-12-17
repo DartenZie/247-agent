@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { ChatActError, type ChatControlPort } from '../bus/chat-control.js';
 import { parseDuration } from '../config/duration.js';
 import type { ConversationEntry } from '../store/conversations.js';
+import { RUN_OUTCOMES, type RunOutcome } from './chat-allow.js';
 import type { JsonValue, RunRecord } from '../store/types.js';
 import type { ChatActionConfig } from './chat.js';
 import type { ChatExtension, ChatTurn } from './chat-extension.js';
@@ -38,10 +39,26 @@ const IN_FLIGHT = 20;
 /** How far back an event turn looks for a tool result that already reported its news. */
 const REPORTED_WINDOW = 500;
 
-const STILL_RUNNING =
-  'It is still going. You will be told in a later turn when it ends; say so, and do not start it again.';
-const WAITING =
-  'It is waiting for an event or for a person to answer. You will be told in a later turn when it ends.';
+const VERB: Record<RunOutcome, string> = {
+  succeeded: 'succeeds',
+  failed: 'fails',
+  cancelled: 'is cancelled',
+};
+
+/**
+ * What the model may promise about a run still going: a later turn reports only the
+ * outcomes whose events this chat task's trigger takes (`ChatControlPort.reportedOutcomes`).
+ */
+function laterNote(port: ChatControlPort, task: string): string {
+  const taken = port.reportedOutcomes(task);
+  if (taken.length === RUN_OUTCOMES.length) {
+    return 'You will be told in a later turn when it ends; say so, and do not start it again.';
+  }
+  if (taken.length === 0) {
+    return 'No later turn reports how it ends: say so, and do not start it again; a person can follow it with oa runs show.';
+  }
+  return `You will be told in a later turn if it ${taken.map((o) => VERB[o]).join(' or ')}, not otherwise; say so, and do not start it again.`;
+}
 const NOT_USER_TURN =
   "this turn was not opened by a person's message to the assistant: nothing can be started, published or cancelled in it";
 
@@ -118,11 +135,14 @@ async function report(
     return runView(run);
   }
   if (run.status === 'waiting') {
-    return { ...runView(run), note: WAITING };
+    return {
+      ...runView(run),
+      note: `It is waiting for an event or for a person to answer, which may take long. ${laterNote(port, run.task)}`,
+    };
   }
   const left = until - Date.now();
   if (left <= 0) {
-    return { ...runView(run), note: STILL_RUNNING };
+    return { ...runView(run), note: `It is still going. ${laterNote(port, run.task)}` };
   }
   return t.park(
     {
@@ -144,7 +164,7 @@ function actingTools(action: ChatActionConfig, ctx: ActionContext): ChatTool[] {
       defineChatTool({
         name: 'run_task',
         description:
-          'Start a task listed under "Tasks you may start", the way `oa run` does, when a person in the chat asks for it. `payload` holds its params as a JSON object. Waits briefly for the run to end and returns its outcome, or says it is still going; its end is then reported in a later turn. A refusal says why: tell the person.',
+          'Start a task listed under "Tasks you may start", the way `oa run` does, when a person in the chat asks for it. `payload` holds its params as a JSON object; leave it out for a task that lists no params. Waits briefly for the run to end and returns its outcome, or says it is still going; a later turn reports its end only for the outcomes the task\'s `reports_end` lists. A refusal says why: tell the person.',
         input: z.strictObject({
           task: z.string().min(1).max(100),
           payload: z.record(z.string(), z.json()).optional(),
@@ -165,19 +185,25 @@ function actingTools(action: ChatActionConfig, ctx: ActionContext): ChatTool[] {
       defineChatTool({
         name: 'cancel_run',
         description:
-          'Cancel a queued, running or waiting run of a task listed under "Tasks you may start", when a person in the chat asks for it. Returns the run as it is afterwards.',
+          'Cancel a queued, running or waiting run of a task listed under "Tasks you may start", when a person in the chat asks for it. Returns the run\'s status afterwards.',
         input: z.strictObject({ run_id: z.string().min(1).max(100) }),
         execute: async (input, t) => {
           const port = control(t);
           const before = port.run(input.run_id)?.status;
           const run = await act(t, 'cancel_run', () => port.cancelRun(input.run_id));
-          const view = runView(run);
-          if (run.status === 'running') {
-            return { ...view, note: 'Cancelled; it stops in a moment.' };
+          // The status only: a result or an error is the business of whoever started the run.
+          const view = { run_id: run.id, task: run.task, status: run.status };
+          if (before !== undefined && TERMINAL.includes(before)) {
+            return { ...view, note: 'It had already ended; nothing was cancelled.' };
           }
-          return before !== undefined && TERMINAL.includes(before)
-            ? { ...view, note: `It had already ended (${before}); nothing was cancelled.` }
-            : view;
+          if (run.status === 'running') {
+            return {
+              ...view,
+              cancel_requested: true,
+              note: 'Cancelled; it stops in a moment. Tell the person it is being stopped.',
+            };
+          }
+          return view;
         },
       }),
     );
@@ -218,8 +244,8 @@ function systemText(action: ChatActionConfig, port: ChatControlPort): string[] {
   ];
   if (tasks.length > 0) {
     lines.push(
-      'Tasks you may start with run_task, and whose runs you may cancel with cancel_run (with the params each takes):',
-      ...tasks.map((t) => JSON.stringify(t)),
+      'Tasks you may start with run_task, and whose runs you may cancel with cancel_run, with the params each takes and the outcomes a later turn reports (reports_end):',
+      ...tasks.map((t) => JSON.stringify({ ...t, reports_end: port.reportedOutcomes(t.name) })),
     );
   }
   if (events.length > 0) {
@@ -230,7 +256,7 @@ function systemText(action: ChatActionConfig, port: ChatControlPort): string[] {
   return [lines.join('\n')];
 }
 
-/** A tool result of this extension, parsed; undefined for anything else or a refusal. */
+/** A successful tool result, parsed, with the tool's name; undefined for anything else. */
 function toolResult(entry: ConversationEntry): Record<string, JsonValue> | undefined {
   const c = obj(entry.content);
   if (entry.role !== 'tool' || c?.outcome !== 'ok' || typeof c.name !== 'string') {
@@ -248,38 +274,60 @@ function toolResult(entry: ConversationEntry): Record<string, JsonValue> | undef
 const LIFECYCLE = /^task\.[a-z][a-z0-9_]*\.(succeeded|failed|cancelled)$/;
 
 /**
- * Why an event turn has nothing to report: a `run_task` or `cancel_run` result in the
- * conversation already gave the run's outcome, or an `emit_event` result already said the
- * veto skipped the task a `chat.refused` names. A result that said the run was still going
- * does not count, so that run's end is reported.
+ * Why an event turn has nothing to report: a successful tool result in the conversation,
+ * of any tool, already gave the run's outcome (`run_id` or `id` with that status, or a
+ * `cancel_run` that asked a running run to stop, for `cancelled`), or an `emit_event`
+ * result already said the veto skipped the task a `chat.refused` names. A result counts
+ * only when its turn ended with an answer the chat got; a result that said the run was
+ * still going does not count, so that run's end is reported.
  */
 function alreadyReported(turn: ChatTurn, ctx: ActionContext): string | undefined {
   const e = turn.trigger;
   const p = obj(e.payload);
-  const entries = ctx.conversations?.entries(turn.conversation.id, { last: REPORTED_WINDOW }) ?? [];
-  const results = entries.flatMap((x) => {
-    const r = toolResult(x);
-    return r === undefined ? [] : [r];
-  });
+  const conversations = ctx.conversations;
+  if (conversations === undefined) {
+    return undefined;
+  }
+  const conv = turn.conversation.id;
+  const entries = conversations.entries(conv, { last: REPORTED_WINDOW });
+  const first = entries[0]?.id ?? 0;
+  const last = entries.at(-1)?.id ?? 0;
+  // Replies the chat never confirmed: a turn that crashed before its answer went out.
+  const lost = new Set(conversations.undelivered(conv, first, last, ctx.run.id));
+  const answered = (x: ConversationEntry): boolean =>
+    entries.some(
+      (y) =>
+        y.id > x.id &&
+        y.run_id === x.run_id &&
+        y.role === 'assistant' &&
+        y.kind === 'reply' &&
+        obj(y.content)?.final === true &&
+        !lost.has(y.id),
+    );
+  const told = (pred: (r: Record<string, JsonValue>) => boolean): boolean =>
+    entries.some((x) => {
+      const r = toolResult(x);
+      return r !== undefined && pred(r) && answered(x);
+    });
   const status = LIFECYCLE.exec(e.type)?.[1];
   if (status !== undefined && typeof p?.run_id === 'string') {
-    const told = results.some(
+    const id = p.run_id;
+    return told(
       (r) =>
-        (r.tool === 'run_task' || r.tool === 'cancel_run') &&
-        r.run_id === p.run_id &&
-        r.status === status,
-    );
-    return told ? `a tool result already reported that run ${p.run_id} ${status}` : undefined;
+        (r.run_id ?? r.id) === id &&
+        (r.status === status || (status === 'cancelled' && r.cancel_requested === true)),
+    )
+      ? `a tool result already reported that run ${id} ${status}`
+      : undefined;
   }
   if (e.type === 'chat.refused' && typeof p?.event_id === 'string') {
-    const told = results.some(
+    return told(
       (r) =>
         r.tool === 'emit_event' &&
         r.event_id === p.event_id &&
         Array.isArray(r.skipped) &&
         r.skipped.some((s) => obj(s)?.task === p.task && obj(s)?.reason === 'chat_veto'),
-    );
-    return told
+    )
       ? `a tool result already reported that ${JSON.stringify(p.task ?? null)} refused the event`
       : undefined;
   }
@@ -293,13 +341,12 @@ function inFlight(turn: ChatTurn, action: ChatActionConfig, ctx: ActionContext):
     return [];
   }
   return port
-    .inFlight(IN_FLIGHT * 5)
-    .filter(
+    .inFlight(
       (r) =>
         ctx.conversations?.keyFor(r.event_id, action.connector)?.chat_id ===
         turn.conversation.chat_id,
+      IN_FLIGHT,
     )
-    .slice(0, IN_FLIGHT)
     .map((r) => ({ run_id: r.id, task: r.task, status: r.status, since: r.created_at }));
 }
 

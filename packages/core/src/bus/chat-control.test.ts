@@ -226,8 +226,123 @@ describe('bindChatControl', () => {
   });
 });
 
+describe('bindChatControl: what a reload, a payload and the limits change', () => {
+  it('refuses a payload for a task that declares no params, and takes none', () => {
+    const { port } = turn(message());
+    const err = (() => {
+      try {
+        port.startTask('m', { target: '/etc' }, 'p:1');
+      } catch (e) {
+        return e as ChatActError;
+      }
+      return undefined;
+    })();
+    expect(err?.reason).toBe('invalid_params');
+    expect(err?.message).toBe(
+      'task "m" declares no params, so chat starts it without a payload: call run_task again with no payload',
+    );
+    expect(env.store.events.listOfType('manual.run', 0, 1e9, 100)).toEqual([]);
+    expect(port.startTask('m', {}, 'p:2').run.task).toBe('m');
+    expect(port.startTask('m', undefined, 'p:3').run.task).toBe('m');
+  });
+
+  it('acts on nothing once a reload removed the chat task or made it another kind', () => {
+    const { port } = turn(message());
+    active = config(base.slice(1));
+    bus.dispatcher.setConfig(active);
+    expect(refusal(() => port.startTask('m', undefined, 'r:1'))).toBe('not_allowed');
+    expect(refusal(() => port.publish('ops.go', null, 'r:2'))).toBe('not_allowed');
+    active = config([
+      { name: 'assistant', trigger: { kind: 'manual' }, action: shell },
+      ...base.slice(1),
+    ]);
+    bus.dispatcher.setConfig(active);
+    expect(refusal(() => port.startTask('m', undefined, 'r:3'))).toBe('not_allowed');
+    expect(port.startable()).toEqual([]);
+    expect(env.store.events.listOfType('manual.run', 0, 1e9, 100)).toEqual([]);
+  });
+
+  it('says when the chain is at the limit, starting nothing', () => {
+    const { port } = turn(message());
+    bus.dispatcher.configure({ maxDepth: 0 });
+    const err = (() => {
+      try {
+        port.startTask('m', undefined, 'c:1');
+      } catch (e) {
+        return e as ChatActError;
+      }
+      return undefined;
+    })();
+    expect(err?.reason).toBe('chain_limit');
+    expect(err?.message).toMatch(
+      /the chain of events this conversation started is at the daemon's limit$/,
+    );
+    expect(env.store.runs.listActiveByOrigin('chat:assistant', 10)).toEqual([]);
+  });
+
+  it('never cancels a run its pinned definition vetoes, even after a reload lifted the veto', async () => {
+    const { port } = turn(message());
+    const target = publish({
+      type: 'manual.run',
+      source: 'manual',
+      payload: { task: 'guarded_x', event: null },
+    });
+    bus.dispatcher.drain();
+    const run = env.store.runs.getByTaskAndEvent('guarded_x', target.id);
+    // The executor pins the definition a run started with.
+    env.store.runs.setConfig(run?.id ?? '', active.byName.get('guarded_x')?.config ?? null);
+    active = config([
+      ...base.filter((t) => t.name !== 'guarded_x'),
+      { name: 'guarded_x', trigger: { kind: 'manual' }, action: shell },
+    ]);
+    bus.dispatcher.setConfig(active);
+    expect(port.mayStart('guarded_x')).toEqual({ ok: true });
+    const err = await port.cancelRun(run?.id ?? '').catch((e: unknown) => e as ChatActError);
+    expect(err).toBeInstanceOf(ChatActError);
+    expect((err as ChatActError).reason).toBe('vetoed');
+    expect((err as ChatActError).message).toBe(
+      `run "${run?.id ?? ''}" belongs to a task with chat: false: chat never cancels it`,
+    );
+    expect(cancelled).toEqual([]);
+    expect(env.store.runs.waitOrigin(run?.id ?? '')).toBeUndefined();
+  });
+
+  it('filters the runs in flight before it counts them', () => {
+    const other = turn(message());
+    for (let i = 0; i < 30; i += 1) {
+      other.port.startTask('m', undefined, `o:${String(i)}`);
+    }
+    const { port } = turn(message());
+    const mine = port.startTask('m', undefined, 'mine').run.id;
+    expect(port.inFlight((r) => r.id === mine, 20).map((r) => r.id)).toEqual([mine]);
+    expect(port.inFlight(undefined, 20)).toHaveLength(20);
+  });
+});
+
 describe('chatLoopReason', () => {
   const task = (): TaskConfig => chatTask();
+
+  it('refuses anything that follows from a message posted to a chat', () => {
+    const sent = publish({
+      type: 'chat.sent',
+      source: 'tg',
+      payload: { chat_id: '1', text: 'Report' },
+    });
+    const archived = publish({
+      type: 'task.archive.succeeded',
+      source: 'task:archive',
+      parent_id: sent.id,
+    });
+    const relayed = publish({ type: 'ops.done', source: 'task:relay', parent_id: archived.id });
+    for (const e of [archived, relayed]) {
+      expect(chatLoopReason(env.store, active, task(), e)).toBe(
+        'it follows from a message posted to a chat (chat.sent): reporting it would post again',
+      );
+    }
+    // A task that is not a chat task is not concerned.
+    const plain = { action: { kind: 'shell', cmd: ['true'] } } as Pick<TaskConfig, 'action'>;
+    expect(chatLoopReason(env.store, active, plain, relayed)).toBeUndefined();
+  });
 
   it("refuses a chat task's outcome and anything an event turn published, never a user turn's", () => {
     const msg = message();

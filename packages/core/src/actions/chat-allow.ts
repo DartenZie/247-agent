@@ -167,3 +167,42 @@ export function chatEmitVerdict(
   }
   return { ok: true };
 }
+
+/** The outcomes a run ends with, each published as `task.<name>.<outcome>`. */
+export const RUN_OUTCOMES = ['succeeded', 'failed', 'cancelled'] as const;
+export type RunOutcome = (typeof RUN_OUTCOMES)[number];
+
+/** The type patterns an event trigger names; none for another kind of trigger. */
+export function triggerTypes(task: Pick<TaskConfig, 'trigger'>): readonly string[] {
+  const t = task.trigger;
+  if (t.kind !== 'event') {
+    return [];
+  }
+  return t.type_any ?? (t.type === undefined ? [] : [t.type]);
+}
+
+/**
+ * The outcomes of `name`'s runs whose events (`task.<name>.<outcome>`) the trigger of the
+ * chat task `chat` takes by type, so an event turn reports them. The filter is not judged:
+ * it may still leave one out.
+ */
+export function takenOutcomes(chat: Pick<TaskConfig, 'trigger'>, name: string): RunOutcome[] {
+  const matchers = triggerTypes(chat).map((p) => compileTypePattern(p));
+  return RUN_OUTCOMES.filter((o) => matchers.some((m) => m(`task.${name}.${o}`)));
+}
+
+/** Whether a manual run of `task` may carry a payload: its manual trigger declares params. */
+export function declaresParams(task: Pick<TaskConfig, 'trigger'>): boolean {
+  return task.trigger.kind === 'manual' && task.trigger.params !== undefined;
+}
+
+/**
+ * Whether two event type patterns can match one type. Exact: `*` stands for one whole
+ * segment, so they overlap when they have as many segments and each pair is equal or has
+ * a `*`.
+ */
+export function typePatternsOverlap(a: string, b: string): boolean {
+  const x = a.split('.');
+  const y = b.split('.');
+  return x.length === y.length && x.every((s, i) => s === '*' || y[i] === '*' || s === y[i]);
+}

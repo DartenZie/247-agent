@@ -8,7 +8,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 
 import { createChatRunner, type ChatRunnerOptions } from './actions/chat.js';
@@ -33,6 +33,9 @@ const API_KEY = 'sk-ant-test-0123456789-secret';
 const DEPLOY_TOKEN = 'dpl-0123456789-TOKEN';
 const TERMINAL = ['succeeded', 'failed', 'cancelled'];
 
+// Each test runs a daemon and a connector process: give them room on a loaded machine.
+vi.setConfig({ testTimeout: 120_000, hookTimeout: 60_000 });
+
 interface RigOptions {
   /** `defaults.chat` as YAML flow. */
   chat?: string;
@@ -44,6 +47,10 @@ interface RigOptions {
   /** Extra task YAML (list items). */
   tasks?: string;
   script: ConverseScript;
+  /** More connector entries for agent.yaml (list items). */
+  connectors?: string;
+  /** More fields for the chat connector's config, as YAML flow entries. */
+  chatConfig?: string;
   /** More extensions after the acting one. */
   extensions?: readonly ChatExtension[];
   /** Leave the acting extension out (a test registers its own). */
@@ -67,8 +74,8 @@ connectors:
     exec: [node, ${FIXTURES}fake-chat.ts]
     emits: [chat.reply, chat.sent]
     ops: [send, ask, typing]
-    config: { emit_sent: true, delay_ms: 10, chat_id: "42", allowed_chat_ids: ["43"], auto_reply: false }
-`;
+    config: { emit_sent: true, delay_ms: 10, chat_id: "42", allowed_chat_ids: ["43"], auto_reply: false${o.chatConfig === undefined ? '' : `, ${o.chatConfig}`} }
+${o.connectors ?? ''}`;
 
 const tasksYaml = (o: RigOptions): string => `
 tasks:
@@ -228,7 +235,7 @@ class Rig {
   }
 }
 
-async function until(pred: () => Promise<boolean> | boolean, ms = 20_000): Promise<void> {
+async function until(pred: () => Promise<boolean> | boolean, ms = 60_000): Promise<void> {
   const end = Date.now() + ms;
   while (!(await pred())) {
     if (Date.now() > end) {
@@ -863,5 +870,166 @@ describe('event turns', () => {
     expect(await rig.runs('vetoed_echo')).toEqual([]);
     expect(rig.model.converses).toHaveLength(3);
     expect(await rig.posted()).toEqual(['answer', 'report', 'report']);
+  });
+});
+
+describe('what review found (#333)', () => {
+  it('opens no event turn on what follows from a post: a task on chat.sent cannot loop', async () => {
+    rig = new Rig({
+      types: ['task.*.succeeded'],
+      tasks: `  - name: archive
+    trigger: { kind: event, type: chat.sent }
+    action: { kind: shell, cmd: [echo, archived] }
+`,
+      script: userCalls(),
+    });
+    await rig.boot();
+    await rig.say('hello');
+    await rig.finished(1, 'archive');
+    await rig.settled();
+    await new Promise((r) => setTimeout(r, 500));
+    await rig.settled();
+    expect(rig.model.converses).toHaveLength(1);
+    expect(await rig.runs()).toHaveLength(1);
+    expect(await rig.runs('archive')).toHaveLength(1);
+    const [done] = await rig.events('task.archive.succeeded');
+    const why = (await rig.api.getEventTasks(done?.id ?? '')).tasks.find(
+      (t) => t.task === 'assistant',
+    );
+    expect(why).toMatchObject({ outcome: 'skipped', reason: 'chat_loop' });
+  });
+
+  it('opens no event turn on what a task relays from a post, any hops later', async () => {
+    rig = new Rig({
+      types: ['ops.done'],
+      tasks: `  - name: relay
+    trigger: { kind: event, type: chat.sent }
+    action: { kind: shell, cmd: [echo, relayed] }
+    emit: [{ type: ops.done }]
+`,
+      script: userCalls(),
+    });
+    await rig.boot();
+    await rig.say('hello');
+    await rig.finished(1, 'relay');
+    await rig.settled();
+    await new Promise((r) => setTimeout(r, 500));
+    await rig.settled();
+    expect(await rig.events('ops.done')).toHaveLength(1);
+    expect(rig.model.converses).toHaveLength(1);
+    expect(await rig.runs()).toHaveLength(1);
+    expect(await rig.posted()).toHaveLength(1);
+  });
+
+  it("does not report in this connector's chat what began in another connector's chat", async () => {
+    rig = new Rig({
+      action: 'tasks: [quick]',
+      connectors: `  - name: chat2
+    exec: [node, ${FIXTURES}fake-chat.ts]
+    emits: [chat.reply, chat.sent]
+    ops: [send, ask, typing]
+    config: { emit_sent: false, delay_ms: 10, chat_id: "public-room", auto_reply: false }
+`,
+      tasks: `  - name: second
+    trigger: { kind: event, type: task.quick.succeeded }
+    retry: { attempts: 2, base: 0s }
+    action: { kind: chat, connector: chat2 }
+`,
+      script: userCalls(['run_task', { task: 'quick' }]),
+    });
+    await rig.boot();
+    await until(
+      () => rig?.daemon?.core.supervisor?.status().every((x) => x.state === 'up') ?? false,
+    );
+    await rig.say('run quick');
+    await rig.finished(1, 'second');
+    await rig.settled();
+    const [second] = await rig.runs('second');
+    expect(second?.result).toMatchObject({
+      reply: null,
+      skipped: expect.stringMatching(
+        /began in a chat of chat, not one of connector "chat2"/,
+      ) as string,
+    });
+    expect((await rig.api.getState('chat2', 'sent'))?.value ?? []).toEqual([]);
+    expect(rig.model.converses).toHaveLength(2);
+  });
+
+  it('promises a later report only for the outcomes the trigger takes', async () => {
+    rig = new Rig({
+      action: 'tasks: [slow], wait: 0s',
+      script: userCalls(['run_task', { task: 'slow' }]),
+    });
+    await rig.boot();
+    await rig.say('run slow');
+    await rig.finished(1, 'slow');
+    await rig.settled();
+    const result = JSON.parse(rig.results().get('toolu_1')?.content ?? '{}') as Record<
+      string,
+      unknown
+    >;
+    expect(result.note).toMatch(/^It is still going\. No later turn reports how it ends/);
+    const system = rig.model.converses[0]?.req.system ?? [];
+    expect(JSON.stringify(system)).toContain('{\\"name\\":\\"slow\\",\\"reports_end\\":[]}');
+    expect(await rig.posted()).toHaveLength(1);
+  });
+
+  it('reports a run whose earlier tool result never reached the chat', async () => {
+    rig = new Rig({
+      types: ['task.*.succeeded'],
+      action: 'tasks: [quick]',
+      chatConfig: 'fail_send_containing: ["Result:"]',
+      script: userCalls(['run_task', { task: 'quick' }]),
+    });
+    await rig.boot();
+    await rig.say('run quick');
+    await rig.finished(1, 'quick');
+    await until(
+      async () => (await rig?.posted())?.includes('Report: task.quick.succeeded') ?? false,
+    );
+    await rig.settled();
+    // The answer with the outcome failed to post; the event turn told the chat instead.
+    expect((await rig.runs()).map((r) => r.status)).toContain('failed');
+  });
+
+  it('counts a cancel as the report of the cancelled run, and tells only the status of an ended one', async () => {
+    rig = new Rig({
+      types: ['task.*.cancelled'],
+      action: 'tasks: [hold]',
+      script: (req) => {
+        if (isEventTurn(req)) {
+          return reply('Report');
+        }
+        if (afterTools(req)) {
+          return reply(`Result: ${lastResult(req)}`);
+        }
+        return call('cancel_run', { run_id: personText(req).replace('cancel ', '') });
+      },
+    });
+    await rig.boot();
+    const { run } = await rig.api.run('hold');
+    await until(async () => (await rig?.api.getRun(run.id))?.status === 'waiting');
+    await rig.say(`cancel ${run.id}`);
+    await rig.finished(1, 'hold');
+    await rig.settled();
+    await rig.say(`cancel ${run.id}`);
+    await until(async () => ((await rig?.runs()) ?? []).length >= 3);
+    await rig.settled();
+    // No event turn reported the cancel a tool result gave.
+    expect(await rig.posted()).not.toContain('Report');
+    const ended = (await rig.runs()).filter(
+      (r) => (r.result as { ended_by?: string } | null)?.ended_by === 'acting',
+    );
+    expect(ended).toHaveLength(1);
+    const again = JSON.parse(rig.results().get('toolu_1')?.content ?? '{}') as Record<
+      string,
+      unknown
+    >;
+    expect(again).toEqual({
+      run_id: run.id,
+      task: 'hold',
+      status: 'cancelled',
+      note: 'It had already ended; nothing was cancelled.',
+    });
   });
 });

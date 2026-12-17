@@ -13,6 +13,7 @@ import {
   chatTaskWarnings,
   checkAgentTools,
   chatAllowlistWarnings,
+  chatEventTurnWarnings,
   checkChatAllowlists,
   checkChatTasks,
   checkConnectorActions,
@@ -164,6 +165,7 @@ export function checkConfigFile(path: string): FileCheck[] {
     const warnings = [
       ...lintIssues(f.config.tasks, allTasks),
       ...chatAllowlistWarnings(f.config.tasks, allTasks),
+      ...chatEventTurnWarnings(f.config.tasks, allTasks),
     ];
     if (connectors.ok) {
       warnings.push(...agentToolWarnings(f.config.tasks, sandboxes.manifests));

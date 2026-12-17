@@ -11,9 +11,12 @@ import type { ChatActionConfig } from '../actions/chat.js';
 import {
   chatEmitVerdict,
   chatStartVerdict,
+  declaresParams,
   listsTask,
   notAllowedMessage,
+  takenOutcomes,
   type ChatStartVerdict,
+  type RunOutcome,
 } from '../actions/chat-allow.js';
 import type { TaskConfig } from '../config/schema.js';
 import { isPersonSource } from '../store/conversations.js';
@@ -34,7 +37,7 @@ import {
   UnknownTaskError,
 } from './manual.js';
 import { compileTask, taskSource, type CompiledConfig } from './matcher.js';
-import { chatLoopReason } from './chat-loop.js';
+import { chatLoopReason, eventChain } from './chat-loop.js';
 import { chatOrigin, isChatTask, runVetoesChat } from './origin.js';
 
 /** Why the port refused to act; the message says it so the model can explain it. */
@@ -116,9 +119,17 @@ export interface ChatControlPort {
   run(runId: string): RunRecord | undefined;
   /**
    * Runs still queued, running or waiting whose trigger carries this chat task's origin:
-   * what its chains started, oldest first. Its own runs and other chat tasks' are left out.
+   * what its chains started, oldest first. Its own runs and other chat tasks' are left out,
+   * and so is every run `keep` refuses, before `limit` counts.
    */
-  inFlight(limit?: number): RunRecord[];
+  inFlight(keep?: (run: RunRecord) => boolean, limit?: number): RunRecord[];
+  /** The first event of `event`'s chain, the event itself when it has no parent. */
+  chainRoot(event: EventRecord): EventRecord;
+  /**
+   * The outcomes of `task`'s runs that this chat task's trigger takes by type, so a later
+   * event turn reports them (`takenOutcomes` on the pinned definition).
+   */
+  reportedOutcomes(task: string): RunOutcome[];
   /**
    * Why `event` must open no event turn, or undefined when it may: an outcome of a chat
    * task's run, or anything downstream of what an event turn published, so a turn never
@@ -135,6 +146,9 @@ export interface ChatControlDeps {
   /** `Executor.cancel`. */
   cancel(runId: string): Promise<RunRecord | undefined>;
 }
+
+/** How many active runs `inFlight` reads at a time. */
+const IN_FLIGHT_PAGE = 200;
 
 function chatAction(task: TaskConfig | undefined): ChatActionConfig | undefined {
   return task?.action.kind === 'chat' ? task.action : undefined;
@@ -153,15 +167,15 @@ export function bindChatControl(
   const origin = chatOrigin(task.name);
   const pinned = chatAction(task);
   const lookup = (name: string): TaskConfig | undefined => deps.config().byName.get(name)?.config;
-  /** The pinned lists, and the current ones when the task is still configured as chat. */
-  const lists = (field: 'tasks' | 'events'): string[][] => {
-    const current = chatAction(lookup(task.name));
-    const out = [pinned?.[field] ?? []];
-    if (current !== undefined) {
-      out.push(current[field] ?? []);
-    }
-    return out;
-  };
+  /**
+   * The pinned lists and the current ones, both of which must allow: a reload that narrows
+   * a list applies to a turn in flight, and one that removes the task or makes it another
+   * kind leaves the current list empty.
+   */
+  const lists = (field: 'tasks' | 'events'): string[][] => [
+    pinned?.[field] ?? [],
+    chatAction(lookup(task.name))?.[field] ?? [],
+  ];
   const mayStart = (name: string): ChatStartVerdict =>
     chatStartVerdict({
       task: name,
@@ -224,6 +238,19 @@ export function bindChatControl(
         const verdict = mayStart(name);
         if (!verdict.ok) {
           throw new ChatActError(verdict.reason, verdict.message);
+        }
+        // Without declared params, whatever the model wrote would reach the task's
+        // `${event.payload…}` templates unchecked.
+        const target = lookup(name);
+        const empty =
+          payload === undefined ||
+          payload === null ||
+          (typeof payload === 'object' && Object.keys(payload).length === 0);
+        if (target !== undefined && !declaresParams(target) && !empty) {
+          throw new ChatActError(
+            'invalid_params',
+            `task "${name}" declares no params, so chat starts it without a payload: call run_task again with no payload`,
+          );
         }
       }
       try {
@@ -347,16 +374,27 @@ export function bindChatControl(
 
     run: (runId) => store.runs.getById(runId),
 
-    inFlight(limit = 20) {
+    inFlight(keep = () => true, limit = 20) {
       const config = deps.config();
-      return store.runs
-        .listActiveByOrigin(origin, 200)
-        .filter((r) => {
+      const out: RunRecord[] = [];
+      for (let offset = 0; out.length < limit; offset += IN_FLIGHT_PAGE) {
+        const page = store.runs.listActiveByOrigin(origin, IN_FLIGHT_PAGE, offset);
+        for (const r of page) {
           const t = config.byName.get(r.task)?.config;
-          return r.task !== task.name && (t === undefined || !isChatTask(t));
-        })
-        .slice(0, limit);
+          if (r.task !== task.name && (t === undefined || !isChatTask(t)) && keep(r)) {
+            out.push(r);
+          }
+        }
+        if (page.length < IN_FLIGHT_PAGE) {
+          break;
+        }
+      }
+      return out.slice(0, limit);
     },
+
+    chainRoot: (event) => eventChain(store, event).at(-1) ?? event,
+
+    reportedOutcomes: (name) => takenOutcomes(task, name),
 
     eventTurnRefusal(event) {
       return chatLoopReason(store, deps.config(), task, event);

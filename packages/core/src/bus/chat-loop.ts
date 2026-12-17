@@ -16,14 +16,30 @@ import { isChatTask } from './origin.js';
 
 const LIFECYCLE = /^task\.[a-z][a-z0-9_]*\.(succeeded|failed|cancelled)$/;
 
+/** `event` and its ancestors through `parent_id`, nearest first; at most `depth + 1`. */
+export function eventChain(store: Pick<Store, 'events'>, event: EventRecord): EventRecord[] {
+  const chain: EventRecord[] = [];
+  let e: EventRecord | undefined = event;
+  for (let hops = 0; e !== undefined && hops <= event.depth; hops += 1) {
+    chain.push(e);
+    e = e.parent_id === null ? undefined : store.events.getById(e.parent_id);
+  }
+  return chain;
+}
+
 /**
  * Why `event` must start no run of the chat task `task`, or undefined. Walks the event and
- * its ancestors through `parent_id`; an event a chat task's run published refuses when it
- * is that run's outcome (`task.<chat>.succeeded|failed|cancelled`), or when that run was
- * not a turn a person's message opened (its trigger, the event's parent, is not a person's
- * `chat.message`). So a user turn's tools and emits may be reported once; a turn's outcome,
- * and anything an event turn caused, never. A person's `chat.message` itself is never
- * refused, and a task that is not a chat task never is.
+ * its ancestors:
+ * - a `chat.sent` among them: the chain began with something posted to a chat, an event
+ *   turn's report included, so reporting what followed would post again, through any task
+ *   on `chat.sent` and back;
+ * - an event a chat task's run published that is that run's outcome
+ *   (`task.<chat>.succeeded|failed|cancelled`);
+ * - an event a chat task's run published in a run that was not a turn a person's message
+ *   opened (its trigger, the event's parent, is not a person's `chat.message`).
+ * So a user turn's tools and emits may be reported once; a turn's outcome, a post, and
+ * anything an event turn caused, never. A person's `chat.message` itself is never refused,
+ * and a task that is not a chat task never is.
  */
 export function chatLoopReason(
   store: Pick<Store, 'events'>,
@@ -41,23 +57,27 @@ export function chatLoopReason(
     const t = config.byName.get(source.slice('task:'.length))?.config;
     return t !== undefined && isChatTask(t) ? t : undefined;
   };
-  let e: EventRecord | undefined = event;
-  for (let hops = 0; e !== undefined && hops <= event.depth; hops += 1) {
+  const chain = eventChain(store, event);
+  if (chain.some((e) => e.type === 'chat.sent')) {
+    return event.type === 'chat.sent'
+      ? 'chat.sent is a message posted to a chat: reporting it would post again'
+      : 'it follows from a message posted to a chat (chat.sent): reporting it would post again';
+  }
+  for (const [i, e] of chain.entries()) {
     const chat = chatTaskOf(e.source);
-    const parent: EventRecord | undefined =
-      e.parent_id === null ? undefined : store.events.getById(e.parent_id);
-    if (chat !== undefined) {
-      if (LIFECYCLE.test(e.type)) {
-        return e === event
-          ? `${e.type} is the outcome of a chat task's run`
-          : `it follows from ${e.type}, the outcome of a chat task's run`;
-      }
-      const connector = chat.action.kind === 'chat' ? chat.action.connector : '';
-      if (parent?.type !== 'chat.message' || !isPersonSource(parent.source, connector)) {
-        return `it follows from what the chat task "${chat.name}" published in a run no person's message started`;
-      }
+    if (chat === undefined) {
+      continue;
     }
-    e = parent;
+    if (LIFECYCLE.test(e.type)) {
+      return i === 0
+        ? `${e.type} is the outcome of a chat task's run`
+        : `it follows from ${e.type}, the outcome of a chat task's run`;
+    }
+    const parent = chain[i + 1];
+    const connector = chat.action.kind === 'chat' ? chat.action.connector : '';
+    if (parent?.type !== 'chat.message' || !isPersonSource(parent.source, connector)) {
+      return `it follows from what the chat task "${chat.name}" published in a run no person's message started`;
+    }
   }
   return undefined;
 }

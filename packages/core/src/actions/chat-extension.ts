@@ -1,5 +1,5 @@
 import type { ConversationEntry, ConversationKey } from '../store/conversations.js';
-import { isPersonSource } from '../store/conversations.js';
+import { CONVERSATION_EVENT_TYPES, isPersonSource } from '../store/conversations.js';
 import type { EventRecord, JsonValue } from '../store/types.js';
 import type { ChatActionConfig } from './chat.js';
 import { MANUAL_RUN } from '../bus/matcher.js';
@@ -133,10 +133,12 @@ const READ_ONLY_CHAT_EVENTS: readonly string[] = ['chat.sent', 'chat.reply'];
  *   action's connector; a `chat.message` a task posted opens none (it is the daemon's, read
  *   as context by the next turn).
  * - `chat.sent` and `chat.reply` open none: the conversation reads them as context.
- * - Any other event opens an event turn, unless it is a chat task's outcome or follows from
- *   what an event turn published (`ChatControlPort.eventTurnRefusal`), which opens none. Its
- *   conversation is the one whose chat event is the root of the event's chain, else the
- *   connector's default chat: the chat its `typing` op targets without a `chat_id`.
+ * - Any other event opens an event turn, unless it is a chat task's outcome, follows from a
+ *   `chat.sent` or from what an event turn published (`ChatControlPort.eventTurnRefusal`),
+ *   which opens none. Its conversation is the one whose chat event is the root of the
+ *   event's chain. A chain whose root is a chat event of another chat opens none; one whose
+ *   root is no chat event goes to the connector's default chat: the chat its `typing` op
+ *   targets without a `chat_id`.
  * - `manual.run` (`oa run`) is a configuration error, whatever it carries.
  */
 export async function resolveTurn(
@@ -172,6 +174,15 @@ export async function resolveTurn(
   const rooted = ctx.conversations?.keyFor(event.id, action.connector);
   if (rooted !== undefined) {
     return { kind: 'event', key: rooted };
+  }
+  // A chain that began in a chat this connector does not hold (another connector's, or a
+  // chat it may not post to) stays there: its news could be private to that chat.
+  const root = control.chainRoot(event);
+  if ((CONVERSATION_EVENT_TYPES as readonly string[]).includes(root.type)) {
+    return {
+      kind: 'none',
+      reason: `the chain of ${event.type} began in a chat of ${root.source}, not one of connector "${action.connector}": it is not reported in another chat`,
+    };
   }
   const connectors = ctx.connectors;
   if (connectors === undefined) {
