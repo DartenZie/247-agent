@@ -10,6 +10,7 @@ import { join } from 'node:path';
 
 import { afterEach, describe, expect, it } from 'vitest';
 
+import { SKILL_TOOLS } from './actions/chat-tool-names.js';
 import { ApiClient } from './api/client.js';
 import { checkConfigFile } from './config/check.js';
 import { startDaemon, type Daemon } from './daemon.js';
@@ -213,7 +214,7 @@ describe('chat skills on a daemon', () => {
     const lines = (block ?? '').split('\n').filter((l) => l.startsWith('- '));
     expect(lines[0]).toMatch(/^- 247-agent-tasks: Write, edit and review 247-agent task/);
     expect(lines[1]).toBe('- ops: Restart services and read their logs.');
-    expect(first?.tools.map((t) => t.name)).toEqual(['load_skill', 'read_skill_file']);
+    expect(first?.tools.map((t) => t.name)).toEqual(expect.arrayContaining([...SKILL_TOOLS]));
 
     const last = rig.model.converses.at(-1)?.req;
     const got = last === undefined ? [] : results(last);
@@ -266,7 +267,8 @@ describe('chat skills on a daemon', () => {
     await rig.finished(1);
     const req = rig.model.converses[0]?.req;
     expect(skillsBlock(req)).toBeUndefined();
-    expect(req?.tools ?? []).toEqual([]);
+    const names = (req?.tools ?? []).map((t) => t.name);
+    expect(names.filter((n) => (SKILL_TOOLS as readonly string[]).includes(n))).toEqual([]);
   });
 
   it('shows an edit at the next turn, a reload at the next turn, and survives a skill gone mid-way', async () => {

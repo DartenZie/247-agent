@@ -52,9 +52,15 @@ export interface ChatExtension {
   /** Names the extension in logs and in a result it ended (`ended_by`). */
   readonly name: string;
   /**
+   * The name of every tool `tools` can offer, in any turn. What a `chat` action's `tools`
+   * list is validated against; `chat-registry.test.ts` checks it covers what `tools` offers.
+   */
+  readonly toolNames?: readonly string[];
+  /**
    * Tools offered to the model. Called on every attempt and resume of the turn, so the
    * runner can run calls; what the model is shown is frozen when the frame is made, and a
-   * tool gone by a later call answers with an `unknown` error result.
+   * tool gone by a later call answers with an `unknown` error result. The action's `tools`
+   * list, when set, keeps only the tools it names (applied by the runner).
    */
   tools?(turn: ChatTurn, action: ChatActionConfig, ctx: ActionContext): readonly ChatTool[];
   /**

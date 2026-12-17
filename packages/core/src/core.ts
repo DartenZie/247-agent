@@ -434,6 +434,7 @@ export function createCore(opts: CoreOptions): Core {
     runners: opts.runners ?? defaultRunners,
     secrets,
     configuredSecrets: () => configuredSecretNames(compiled, manifests, llmOptions),
+    nextFire: (task) => scheduler.nextRun(task),
     ...(llm === undefined ? {} : { llm }),
     ...(skills === undefined ? {} : { skills }),
     ...(connectors === undefined ? {} : { connectors }),

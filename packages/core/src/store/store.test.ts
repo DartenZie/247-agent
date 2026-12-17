@@ -70,24 +70,25 @@ function event(over: Partial<Omit<EventRecord, 'seq'>> = {}): Omit<EventRecord, 
 describe('openStore', () => {
   it('migrates an empty file, sets WAL and is idempotent on re-open', () => {
     expect(store.db.pragma('journal_mode', { simple: true })).toBe('wal');
-    expect(store.db.pragma('user_version', { simple: true })).toBe(16);
+    expect(store.db.pragma('user_version', { simple: true })).toBe(MIGRATIONS.length);
     expect(store.cursors.get('dispatch')).toBe(0);
     const path = join(dir, 'state.db');
     store.close();
     store = openStore(path);
-    expect(store.db.pragma('user_version', { simple: true })).toBe(16);
+    expect(store.db.pragma('user_version', { simple: true })).toBe(MIGRATIONS.length);
   });
 
   it('refuses a database whose schema is newer than this build', () => {
     const path = join(dir, 'state.db');
-    store.db.pragma('user_version = 17');
+    const newer = MIGRATIONS.length + 1;
+    store.db.pragma(`user_version = ${String(newer)}`);
     store.close();
     expect(() => (store = openStore(path))).toThrow(
-      /schema version 17 is newer than this build's 16/,
+      `schema version ${String(newer)} is newer than this build's ${String(MIGRATIONS.length)}`,
     );
     store = openStore(join(dir, 'other.db'));
     const db = new Database(path);
-    expect(db.pragma('user_version', { simple: true })).toBe(17);
+    expect(db.pragma('user_version', { simple: true })).toBe(newer);
     db.close();
   });
 
@@ -377,6 +378,51 @@ describe('RunStore', () => {
     });
     expect(store.runs.listByStatus('queued')).toEqual([]);
     expect(store.runs.listByStatus('succeeded').map((r) => r.id)).toEqual(['run_1']);
+  });
+
+  it('lists the newest runs of all tasks or of some, in some statuses, from the indexes', () => {
+    const at = (n: number): string => `2026-09-19T10:00:0${String(n)}.000Z`;
+    const add = (id: string, task: string, status: RunStatus, n: number): void => {
+      store.runs.insertQueued({ ...run(id, task), created_at: at(n) });
+      store.runs.setStatus(id, status);
+    };
+    add('run_1', 'a', 'succeeded', 1);
+    add('run_2', 'b', 'failed', 2);
+    add('run_3', 'c', 'waiting', 3);
+    add('run_4', 'gone', 'running', 4); // a task no longer configured
+    store.events.insert(event({ id: 'evt_2' }));
+    store.runs.insertQueued({ ...run('run_5', 'a', 'evt_2'), created_at: at(5) });
+    const ids = (f: Parameters<typeof store.runs.recent>[0]): string[] =>
+      store.runs.recent(f).map((r) => r.id);
+    expect(ids({ limit: 10 })).toEqual(['run_5', 'run_4', 'run_3', 'run_2', 'run_1']);
+    expect(ids({ limit: 2 })).toEqual(['run_5', 'run_4']);
+    expect(ids({ tasks: ['a', 'c'], limit: 10 })).toEqual(['run_5', 'run_3', 'run_1']);
+    expect(ids({ tasks: ['gone'], limit: 10 })).toEqual(['run_4']);
+    expect(ids({ tasks: [], limit: 10 })).toEqual([]);
+    const active: RunStatus[] = ['queued', 'running', 'waiting'];
+    expect(ids({ statuses: active, limit: 10 })).toEqual(['run_5', 'run_4', 'run_3']);
+    expect(ids({ tasks: ['a', 'b'], statuses: active, limit: 10 })).toEqual(['run_5']);
+    expect(ids({ tasks: ['a'], statuses: ['succeeded'], limit: 10 })).toEqual(['run_1']);
+  });
+
+  it('reads each of those queries from an index, never sorting the whole table', () => {
+    const plan = (sql: string): string =>
+      (
+        store.db
+          .prepare(`EXPLAIN QUERY PLAN ${sql}`)
+          .all({ task: 'a', status: 'failed', limit: 5 }) as {
+          detail: string;
+        }[]
+      )
+        .map((r) => r.detail)
+        .join(' | ');
+    const order = 'ORDER BY created_at DESC, id DESC LIMIT @limit';
+    for (const where of ['', 'WHERE task = @task ', 'WHERE task = @task AND status = @status ']) {
+      const p = plan(`SELECT * FROM runs ${where}${order}`);
+      expect(p, where).toMatch(/USING INDEX/);
+      expect(p, where).not.toMatch(/TEMP B-TREE/);
+    }
+    expect(plan(`SELECT * FROM runs WHERE status = @status ${order}`)).toMatch(/USING INDEX/);
   });
 
   it('keeps the first started_at and clears the error only on an explicit null (#88)', () => {
