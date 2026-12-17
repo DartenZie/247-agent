@@ -4,6 +4,7 @@ import {
   CHANGE_LEVELS,
   compareConfigTrees,
   escapeText,
+  jsonText,
   loadConfigTree,
   type ConfigComparison,
   type ConfigTree,
@@ -15,11 +16,12 @@ export const DIFF_USAGE = `usage: oa diff [--json] [--max-chars <n>] <old> <new>
 
 Compares two configurations, each an agent.yaml or the directory that holds it, and prints
 what changed: first what the new one may do that the old one could not (widened), then
-every other change, then what it may no longer do (narrowed). Needs no daemon. Chat
-permissions are compared by effect: the tasks chat may start, the events it may publish,
-the tasks and waits those events reach. Values that may be secrets are never printed and
-the secrets file is never read. Both trees must validate; a tasks file or manifest that
-leads out of its tree is not read.
+every other change, those that need reading first, then what it may no longer do
+(narrowed). Needs no daemon. A task is compared by what it can do, wherever its steps sit;
+chat permissions by effect: the tasks chat may start, the events it may publish, the tasks
+and waits those events reach. Values that may be secrets are masked and the secrets file
+is never read. Both trees must validate; a tasks file or manifest that leads out of its
+tree is not read.
 
 options:
   --json              print the comparison as JSON
@@ -47,7 +49,8 @@ export function diffLines(r: ConfigComparison): string[] {
     summary(r),
     ...r.changes.map((c) => `${c.level.padEnd(width)}  ${c.subject}: ${c.message}`),
     ...r.not_compared.map(
-      (x) => `${'-'.padEnd(width)}  not compared: "${escapeText(x.file)}", ${x.reason}`,
+      (x) =>
+        `${'-'.padEnd(width)}  not compared: "${escapeText(x.file)}", ${x.reason}${x.tree === undefined ? '' : ` (${x.tree} tree only)`}`,
     ),
   ];
 }
@@ -130,7 +133,7 @@ export function diff(args: string[], io: Io): number {
   }
   const report = compareConfigTrees(o, n);
   if (values.json === true) {
-    io.out(JSON.stringify(report, null, 2));
+    io.out(jsonText(report));
     return EXIT.ok;
   }
   const lines = diffLines(report);

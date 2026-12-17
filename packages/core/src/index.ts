@@ -69,6 +69,7 @@ export {
   CHANGE_LEVELS,
   CHANGE_SECTIONS,
   escapeText,
+  jsonText,
   type ChangeLevel,
   type ChangeSection,
   type ConfigChange,

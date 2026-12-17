@@ -39,6 +39,11 @@ export interface ConfigChange {
   path?: string;
   /** The names a set change added or removed, raw. */
   items?: string[];
+  /**
+   * A change that cannot be judged by its kind (a command, a filter, a prompt, a template):
+   * listed first among the changed lines, and the text says it needs reading.
+   */
+  needs_reading?: true;
 }
 
 /** A change before its subject and section are filled in. */
@@ -49,6 +54,8 @@ export type ChangeDraft = Omit<ConfigChange, 'section' | 'subject'> &
 export const QUOTE_CHARS = 120;
 /** Items of one list a message names; the rest are counted. */
 export const LIST_ITEMS = 20;
+/** Characters of a command, an `exec` or a prompt a message shows before it is cut. */
+export const LONG_CHARS = 300;
 
 /** Whether a code point must be escaped: C0, DEL, C1, separators, bidi and other format marks. */
 function unsafe(cp: number): boolean {
@@ -90,6 +97,22 @@ export function escapeText(text: string, quotes = true): string {
   return out;
 }
 
+/**
+ * Characters JSON leaves as they are that a terminal or an editor may still act on: C1
+ * controls, line and paragraph separators, bidi and other format marks, and every
+ * surrogate, so no character outside ASCII-safe text reaches the output raw.
+ */
+const JSON_UNSAFE =
+  /[\u007f-\u009f\u00ad\u061c\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff\ufff9-\ufffb\ud800-\udfff]/g;
+
+/** `JSON.stringify` with every `JSON_UNSAFE` character written as a `\uXXXX` escape. */
+export function jsonText(value: unknown, indent = 2): string {
+  return JSON.stringify(value, null, indent).replace(
+    JSON_UNSAFE,
+    (ch) => `\\u${ch.charCodeAt(0).toString(16).padStart(4, '0')}`,
+  );
+}
+
 /** An untrusted value for a message: escaped, cut at `QUOTE_CHARS`, in double quotes. */
 export function quote(value: unknown): string {
   const text = typeof value === 'string' ? value : canonical(value);
@@ -98,12 +121,49 @@ export function quote(value: unknown): string {
   return `"${escapeText(cut)}"`;
 }
 
+/**
+ * A command, an `exec` or a prompt for a message: escaped and in double quotes like `quote`,
+ * cut at `LONG_CHARS` with a note after the quotes that says how much is shown.
+ */
+export function quoteLong(value: string): string {
+  const chars = Array.from(value);
+  if (chars.length <= LONG_CHARS) {
+    return `"${escapeText(value)}"`;
+  }
+  return `"${escapeText(chars.slice(0, LONG_CHARS).join(''))}…" (cut: ${String(LONG_CHARS)} of ${String(chars.length)} characters shown)`;
+}
+
 /** Quoted items joined by `, `; past `LIST_ITEMS` the rest are counted (`and 3 more`). */
 export function quoteList(items: readonly string[]): string {
   const shown = items.slice(0, LIST_ITEMS).map(quote).join(', ');
   return items.length > LIST_ITEMS
     ? `${shown} and ${String(items.length - LIST_ITEMS)} more`
     : shown;
+}
+
+/** A value for a message: `unset`, a number, a list of strings, else quoted. */
+export function show(v: unknown): string {
+  if (v === undefined) {
+    return 'unset';
+  }
+  if (typeof v === 'number' || typeof v === 'boolean') {
+    return String(v);
+  }
+  if (Array.isArray(v) && v.every((x) => typeof x === 'string')) {
+    return v.length === 0 ? '[]' : `[${quoteList(v)}]`;
+  }
+  return quote(v);
+}
+
+/** A limit where more, or none (undefined), is wider. */
+export function capLevel(o: unknown, n: unknown): ChangeLevel {
+  const num = (v: unknown): number => (typeof v === 'number' ? v : Number.POSITIVE_INFINITY);
+  return num(n) > num(o) ? 'widened' : num(n) < num(o) ? 'narrowed' : 'changed';
+}
+
+/** A limit for a message: `none` when unset. */
+export function showCap(v: unknown): string {
+  return v === undefined ? 'none' : show(v);
 }
 
 /** JSON with object keys sorted, so two equal values have the same text. */
@@ -159,6 +219,8 @@ const KIND_ORDER = [
   'chat.tools',
   'chat.inspect',
   'chat.field',
+  'chat.setting',
+  'chat.file',
   'task.added',
   'task.removed',
   'task.changed',
@@ -175,9 +237,9 @@ function kindRank(kind: string): number {
 /** A change with its keys in one order, so the JSON reads the same every time. */
 function ordered(c: ConfigChange): ConfigChange {
   const { level, section, kind, subject, message, ...rest } = c;
-  const optional = (['task', 'connector', 'secret', 'file', 'path', 'items'] as const).filter(
-    (k) => rest[k] !== undefined,
-  );
+  const optional = (
+    ['task', 'connector', 'secret', 'file', 'path', 'items', 'needs_reading'] as const
+  ).filter((k) => rest[k] !== undefined);
   return {
     level,
     section,
@@ -196,6 +258,7 @@ export function sortChanges(changes: ConfigChange[]): ConfigChange[] {
     .sort(
       (a, b) =>
         rank(CHANGE_LEVELS, a.level) - rank(CHANGE_LEVELS, b.level) ||
+        Number(b.needs_reading === true) - Number(a.needs_reading === true) ||
         rank(CHANGE_SECTIONS, a.section) - rank(CHANGE_SECTIONS, b.section) ||
         cmp(a.subject, b.subject) ||
         kindRank(a.kind) - kindRank(b.kind) ||

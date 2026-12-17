@@ -13,7 +13,17 @@ import {
 } from '../actions/chat-allow.js';
 import { CHAT_TOOL_NAMES } from '../actions/chat-tool-names.js';
 import type { ChangeDraft } from './compare-format.js';
-import { canonical, quote, quoteList } from './compare-format.js';
+import {
+  canonical,
+  capLevel,
+  quote,
+  quoteList,
+  quoteLong,
+  show,
+  showCap,
+} from './compare-format.js';
+import { maskDeep, maskText } from './compare-mask.js';
+import { patternCovers } from './compare-facts.js';
 import type { TaskConfig } from './schema.js';
 import { taskActions } from './walk.js';
 
@@ -21,10 +31,15 @@ import { taskActions } from './walk.js';
 export interface ChatSide {
   tasks: readonly TaskConfig[];
   byName: ReadonlyMap<string, TaskConfig>;
+  /** `defaults.chat` of agent.yaml, what a chat action leaves out falls back to. */
+  defaults: Record<string, unknown>;
 }
 
-export function chatSide(tasks: readonly TaskConfig[]): ChatSide {
-  return { tasks, byName: new Map(tasks.map((t) => [t.name, t])) };
+export function chatSide(
+  tasks: readonly TaskConfig[],
+  defaults: Record<string, unknown> = {},
+): ChatSide {
+  return { tasks, byName: new Map(tasks.map((t) => [t.name, t])), defaults };
 }
 
 type ChatAction = Extract<TaskConfig['action'], { kind: 'chat' }>;
@@ -123,13 +138,6 @@ export function chatReach(chat: TaskConfig, side: ChatSide): { runs: string[]; w
   return { runs: [...runs].sort(), waits: [...waits].sort() };
 }
 
-/** Whether event type pattern `p` matches only types pattern `q` matches too. */
-function covers(q: string, p: string): boolean {
-  const a = q.split('.');
-  const b = p.split('.');
-  return a.length === b.length && a.every((s, i) => s === '*' || s === b[i]);
-}
-
 /** One side of one chat task, for a row. */
 export interface ChatRowSide {
   task: TaskConfig | undefined;
@@ -202,8 +210,8 @@ export const CHAT_PERMISSIONS: readonly ChatPermission[] = [
     compare: (o, n) => {
       const before = o.action?.events ?? [];
       const after = n.action?.events ?? [];
-      const added = after.filter((p) => !before.some((q) => covers(q, p))).sort();
-      const removed = before.filter((p) => !after.some((q) => covers(q, p))).sort();
+      const added = after.filter((p) => !before.some((q) => patternCovers(q, p))).sort();
+      const removed = before.filter((p) => !after.some((q) => patternCovers(q, p))).sort();
       return [
         ...(added.length === 0
           ? []
@@ -307,23 +315,88 @@ export const CHAT_PERMISSIONS: readonly ChatPermission[] = [
   },
 ];
 
-/** The fields of a chat action that are settings, not permissions: the task diff covers them. */
-const CHAT_SETTINGS: readonly string[] = [
-  'kind',
-  'connector',
-  'provider',
-  'model',
-  'effort',
-  'max_tokens',
-  'system',
-  'system_file',
-  'max_tool_calls',
-  'debounce',
-  'budget',
-  'context',
-  'messages',
-  'wait',
-  'skills',
+/** A chat action's own value of `path`, else `defaults.chat`'s. */
+function effective(r: ChatRowSide, path: readonly string[]): unknown {
+  const at = (v: unknown): unknown =>
+    path.reduce<unknown>(
+      (x, k) =>
+        x !== null && typeof x === 'object' ? (x as Record<string, unknown>)[k] : undefined,
+      v,
+    );
+  return at(r.action) ?? at(r.side.defaults);
+}
+
+/** A setting compared by its effective value: shown old → new, masked. */
+function settingRow(path: readonly string[], cap = false): ChatPermission {
+  const name = path.join('.');
+  return {
+    fields: [path[0] ?? name],
+    compare: (o, n) => {
+      if (o.action === undefined || n.action === undefined) {
+        return [];
+      }
+      const before = effective(o, path);
+      const after = effective(n, path);
+      if (canonical(before) === canonical(after)) {
+        return [];
+      }
+      return cap
+        ? [
+            {
+              level: capLevel(before, after),
+              kind: 'chat.limit',
+              message: `${name}: ${showCap(before)} → ${showCap(after)}`,
+            },
+          ]
+        : [
+            {
+              level: 'changed',
+              kind: 'chat.setting',
+              message: `${name}: ${show(maskDeep(before))} → ${show(maskDeep(after))}`,
+            },
+          ];
+    },
+  };
+}
+
+/**
+ * The settings of a chat action, compared by their effective value, one row each. `skills`
+ * and the content of `system_file` are files a model reads: the task's facts and the file
+ * comparison report them. `kind` and `connector` are the action itself.
+ */
+export const CHAT_SETTINGS: readonly ChatPermission[] = [
+  { fields: ['kind', 'connector', 'skills'], compare: () => [] },
+  {
+    fields: ['system'],
+    compare: (o, n) =>
+      o.action === undefined ||
+      n.action === undefined ||
+      canonical(o.action.system) === canonical(n.action.system)
+        ? []
+        : [
+            {
+              level: 'changed',
+              kind: 'chat.setting',
+              needs_reading: true,
+              message:
+                n.action.system === undefined
+                  ? 'system removed: needs reading'
+                  : `system ${o.action.system === undefined ? 'set' : 'changed'}: needs reading: ${quoteLong(maskText(n.action.system))}`,
+            },
+          ],
+  },
+  settingRow(['system_file']),
+  settingRow(['provider']),
+  settingRow(['model']),
+  settingRow(['effort']),
+  settingRow(['max_tokens']),
+  settingRow(['debounce']),
+  settingRow(['wait']),
+  settingRow(['context']),
+  settingRow(['messages']),
+  settingRow(['max_tool_calls'], true),
+  settingRow(['budget', 'max_usd'], true),
+  settingRow(['budget', 'daily_usd'], true),
 ];
 
 /** What changed about chat for one task name, present in either tree. */
@@ -357,11 +430,11 @@ export function compareChatTask(name: string, oldSide: ChatSide, newSide: ChatSi
       message: `the conversation moves from connector ${quote(o.action.connector)} to ${quote(n.action.connector)}`,
     });
   }
-  for (const row of CHAT_PERMISSIONS) {
+  for (const row of [...CHAT_PERMISSIONS, ...CHAT_SETTINGS]) {
     out.push(...row.compare(o, n));
   }
   if (o.action !== undefined && n.action !== undefined) {
-    const known = new Set([...CHAT_SETTINGS, ...CHAT_PERMISSIONS.flatMap((r) => r.fields)]);
+    const known = new Set([...CHAT_SETTINGS, ...CHAT_PERMISSIONS].flatMap((r) => r.fields));
     const fields = new Set([...Object.keys(o.action), ...Object.keys(n.action)]);
     for (const field of [...fields].sort()) {
       if (!known.has(field) && canonical(o.action[field]) !== canonical(n.action[field])) {
@@ -392,40 +465,4 @@ export function compareVeto(o: TaskConfig, n: TaskConfig): ChangeDraft[] {
     return [{ level: 'narrowed', kind: 'chat.veto', message: 'chat: false added' }];
   }
   return [];
-}
-
-/** The `ask` steps of a task (a `connector` action with op `ask`) by path, and whether each is tap-only. */
-function asks(task: TaskConfig): Map<string, boolean> {
-  const out = new Map<string, boolean>();
-  for (const { action, at } of taskActions(task, 'action')) {
-    if (action.kind === 'connector' && action.op === 'ask') {
-      out.set(at, action.args.tap_only === true);
-    }
-  }
-  return out;
-}
-
-/** A question that was tap-only and is not any more, step by step. */
-export function compareTapOnly(o: TaskConfig, n: TaskConfig): ChangeDraft[] {
-  const before = asks(o);
-  const out: ChangeDraft[] = [];
-  for (const [at, tap] of asks(n)) {
-    const was = before.get(at);
-    if (was === true && !tap) {
-      out.push({
-        level: 'widened',
-        kind: 'chat.tap_only',
-        path: at,
-        message: `${at}: tap_only removed: the question may now be answered in words`,
-      });
-    } else if (was === false && tap) {
-      out.push({
-        level: 'narrowed',
-        kind: 'chat.tap_only',
-        path: at,
-        message: `${at}: the question is now tap-only`,
-      });
-    }
-  }
-  return out;
 }
