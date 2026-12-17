@@ -215,6 +215,16 @@ and behaviour in `docs/tasks/chat.md`; the runner in `docs/internal/chat-action.
   model call; `messages.cut` follows a reply cut at `max_tokens`. Write them in the
   chat's language. A crash on the last attempt posts nothing: the next turn in the chat
   answers what it read.
+- Long conversations are summarised by `context.summary_model` (Haiku by default) once
+  a call's input passes `context.compact_at`, or after `context.idle` without a reply;
+  at most one summary call per turn, charged to the turn's run and daily budget, and a
+  failed one never fails the turn. `compact_at` is the whole input the provider reports;
+  `keep_recent` and `max_tokens` are estimates of the messages after the summary. Set
+  `max_tokens` alone and the others follow; if you set `compact_at`, leave room for the
+  system prompt, tools and summary plus `keep_recent` plus a quarter of `max_tokens`
+  (`chat.compaction_insufficient` in the log says it is too low). The summary rolls
+  forward old facts; `oa chat reset` clears it. `oa chat show|log|input|compact|reset`
+  inspects and steers it.
 - Instructions needed only for some topics go into `skills: [<dir>, …]` (up to 32):
   each a directory with a `SKILL.md` (front matter `name`, `description`), resolved
   against the agent.yaml directory or absolute. The model sees names and descriptions,

@@ -14,6 +14,7 @@ import { validateTypePattern } from '../expr/glob.js';
 import { issuesFromZod, type ConfigIssue } from '../config/load.js';
 import { NonRetryableError } from '../actions/types.js';
 import type { ConnectorStatus } from '../connectors/supervisor.js';
+import { conversationRoute } from './conversations.js';
 import type { Core } from '../core.js';
 import {
   checkHealth,
@@ -699,6 +700,10 @@ export function route(ctx: RouteContext, req: ApiRequest): ApiResponse | Promise
   if (stateNs?.[1] !== undefined) {
     const ns = decodeURIComponent(stateNs[1]);
     return only(method, 'GET', () => listState(ctx, ns));
+  }
+  const conversations = conversationRoute(ctx, req);
+  if (conversations !== undefined) {
+    return conversations;
   }
   throw new ApiError(404, `no route for ${method} ${path}`);
 }

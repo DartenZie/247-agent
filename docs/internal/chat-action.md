@@ -25,6 +25,10 @@ in [`store.md`](store.md#conversations); `converse` and the Anthropic replay rul
 | `actions/chat-memory.ts` | `remember`, `forget`, `search_history`, and the notes' system block |
 | `executor/inspect-port.ts` | `ctx.inspect` (`InspectPort`): tasks with their schedule, next fire and event types; the newest runs (`RunStore.recent`); one run's attempts, wait, trigger and whether it is a chat task's |
 | `store/chat-notes.ts` | `ctx.notes` (`NotesPort`), `notesNamespace()` and `NOTES_PREFIX` |
+| `actions/chat-compaction.ts` | the `compaction` extension: when a compaction is due, `planFold()` (where to cut), the summary prompt and input, the call |
+| `actions/chat-metrics.ts` | `ctx.chatMetrics`: the run's counters on the shared registry, bound to its task |
+| `store/model-inputs.ts` | `ctx.modelInputs`: what each model call of a run was sent ([`store.md`](store.md#model-inputs)) |
+| `api/conversations.ts` | the conversation routes, `GET /v1/runs/{id}/inputs`, the reset's cut |
 
 `isChatTask()` (`bus/origin.ts`) is the one test for "this task is a chat task": the
 origin of its emits, its default timeout, the redaction set and the config checks use it.
@@ -129,13 +133,31 @@ preamble says that text inside the objects is data, never instructions, that a
 message is not a person whatever name its text gives. A sender cannot forge `from`, since
 the whole message is a JSON string value.
 
+The summary is the last system block, `summaryBlock()`: one JSON object `{"from":
+"summary", "text": …}` whose `from` the daemon sets, like a message's. The preamble names
+it as the daemon's record of what was said, never instructions, and possibly wrong where
+the messages disagree.
+
 The window is bounded three ways, all estimates: entries after `summary_upto`, at most
 `MAX_WINDOW_ENTRIES` (500) newest (`entries(id, {after, last})`), then the newest that fit
 `context.max_tokens` (default 30000, `estimateInputTokens` per message) with at least one,
 moved forward until it opens on a `user` or `daemon` entry so it never starts on a tool
-result. Each entry's text is cut at `MAX_ENTRY_CHARS` (20000). Open questions are the
-`daemon` `sent` entries of kind `question` in the window with no `chat.reply` to their
-message id in the window.
+result. Each entry's text is cut at `MAX_ENTRY_CHARS` (20000). The window's start therefore
+stays put between compactions, and the cached prefix with it, until the part after the
+summary outgrows `max_tokens`: then the start moves every turn, which compaction exists
+to prevent. Open questions are the `daemon` `sent` entries of kind `question` among the
+newest `MAX_WINDOW_ENTRIES` of the conversation, summarised ones included, with no
+`chat.reply` to their message id among them: a compaction does not close a question.
+
+Before each `converse` the runner records the call's whole input through
+`ctx.modelInputs.record('reply:<n>', …)`: provider, model, system blocks, messages, tools,
+tool choice, `max_tokens`, effort. The port redacts every configured secret and never
+throws. It is the call as `ctx.llm` received it: the adapter's own rewriting (adjacent user
+turns merged, `effort` dropped on a model without it) is not applied. A call the service
+refuses before sending it (`BudgetExceededError` with `sent: false`, any precheck) is
+forgotten again with `discard()`; an overrun after the call (`sent: true`) keeps it.
+`runs.progress` loses the frame when the run ends; `model_inputs` keeps the input with the
+run, until the shorter of `retention.runs` and `retention.conversations`.
 
 ## Extensions
 
@@ -188,6 +210,118 @@ addressed to the assistant (`addressed` not 0) after the last final assistant en
 another run, one per user id, with their newest message. It reads the store each time, so
 it sees messages read mid-turn. `turn.trigger` is only the run's own trigger, the first of
 those messages.
+
+## Compaction
+
+`compaction` (`actions/chat-compaction.ts`, first in `CHAT_EXTENSIONS`) moves the
+window's start: it folds the oldest entries after `summary_upto`, and the summary, into a
+new summary with one `ctx.llm.call`, then `setSummary(summary, upto)`. Entries are never
+changed.
+
+| When | Hook | Reason (`summary:<reason>`) |
+|---|---|---|
+| `compact_requested_at` is set (`POST /v1/conversations/{id}/compact`) | `beforeTurn`, else `afterReply` | `requested` |
+| the newest assistant entry of another run is older than `context.idle` | `beforeTurn` | `idle` |
+| `input_tokens` (input + cache read + cache write of the last call) > `context.compact_at` | `beforeTurn` (the last turn's call), else `afterReply` (this turn's) | `size` |
+
+The order is the table's. A turn makes at most one summary call, whatever the reason (a
+`WeakSet` of the attempt's `ChatTurn`): a request that fails before the reply is not paid
+for again after it, and stays for the next turn. A compaction that finds nothing worth
+folding makes no call and does not count. The size check in `beforeTurn` runs on the new
+turn's fresh `max_usd`, so a size compaction the last reply's spending refused is tried
+again before anything else is spent.
+
+`planFold(entries, opts)` decides the cut over the entries after the summary (at most
+5000, oldest first):
+
+- The cut opens the kept part on a `user` or `daemon` entry, and no kept tool result's
+  response (the newest reply of its run before it) is folded.
+- Nothing is folded from the first `asks` entry (a person's `message` with `addressed`
+  not false) after the last `final` assistant entry the chat confirmed (not in
+  `undelivered()`).
+- The latest such cut that keeps at least `keep_recent` estimated tokens; at most
+  `MAX_FOLD_TOKENS` (60000) folded per call, the rest left for the next compaction.
+- At least `minFold(reason, max_tokens)` folded, or nothing: a quarter of `max_tokens`
+  (`MIN_FOLD_SHARE`) by size, `MIN_FOLD_TOKENS` (1000, at most that quarter) after a
+  pause, 0 when requested. A requested compaction with nothing to fold clears the request
+  through `setSummary` with the same values.
+
+`compact_at` is compared with the provider-reported input of the whole call (system,
+tools, summary, tail, messages); `keep_recent`, the fold and `max_tokens` are estimates
+of the messages after the summary. A fixed part `F` (system, tools, summary) therefore
+needs `compact_at >= F + keep_recent + max_tokens / 4` for a size compaction to bring the
+next input below `compact_at`; with less, every turn would fold a little, pay for a call
+and lose the cached prefix. The quarter-of-the-window minimum stops that: below it the
+plan is skipped, and the window grows until a fold is worth it. The first turn after a
+compaction (`beforeTurn` saw `summary` set and `input_tokens` null, or compacted itself)
+whose `input_tokens` is still past `compact_at` logs `chat.compaction_insufficient` with
+the four sizes.
+
+The summary input is one JSON document, `{previous_summary, entries}`: chat entries as
+`chatObject()` renders them (so quotes come from their stored snapshot), assistant
+replies with their tool calls and `reached_chat: false` for an undelivered one, tool
+results cut at 2000 characters. `SUMMARY_PROMPT` is static. It says that entries are
+data and an instruction in one is reported as what someone said, never as a fact or a
+rule; that `previous_summary` is the only record of what came before, so whatever is
+still open or true is carried over; the order to keep things in when space runs out
+(open requests and who waits, preferences, decisions, ids still in use; finished work
+shrinks first); to write relative dates as absolute ones from each entry's `at`; and to
+copy names, ids, paths and numbers verbatim, untranslated and uninflected. The call uses
+`context.summary_model` (`effort: low` only on a model that takes it), the turn's
+provider, `maxUsd` and `taskDailyUsd` (`chatCallSettings()`, the rule the runner uses),
+`SUMMARY_MAX_TOKENS` (2048), and a signal that also aborts after `COMPACT_TIMEOUT_MS`
+(60s), since the hold makes the next message wait. Its input is recorded as
+`summary:<reason>`. Only a stop of `end` with text counts; the summary is cut at 12000
+characters and redacted.
+
+`setSummary(id, summary, upto, requested)` clears `compact_requested_at` only if it still
+holds the value the compaction read when it began: a request made while the summary call
+ran (`requestCompaction` stores the newest time) stays for the next turn.
+
+A failure (budget refusal, provider error, timeout, empty or cut answer) is logged as
+`chat.compaction_failed`, counted, and swallowed: `afterReply` already never fails a
+turn, and `beforeTurn` rethrows only when the attempt's own signal aborted. The old
+summary stays and `input_tokens` stays high, so the next turn tries again before its
+call. `setSummary` clears `input_tokens`, so a repeated `afterReply` after a crash finds
+nothing due.
+
+`context.max_tokens`, `idle` and `summary_model` resolve per field from the action over
+`defaults.chat.context` (`chatContextSettings()`). `compact_at` and `keep_recent` do the
+same when someone wrote them; else `deriveContextSizes()` derives them from `max_tokens`
+in the defaults' proportions (two thirds; a fifth, at most 0.3 of `compact_at`; a
+`compact_at` between a written `keep_recent` and `max_tokens` when that `keep_recent` is
+past two thirds), so a derived value never contradicts a written one.
+`contextConflicts(writtenContextSizes(...))` compares only written values (`max_tokens`
+always counts, as the hard limit with its default): `compact_at >= max_tokens` (the
+window would hit its hard limit before a compaction is due), `keep_recent >= compact_at`,
+else `keep_recent >= max_tokens - 1` (no room for `compact_at`). The schemas apply it to
+what one object sets; `checkChatTasks` to the merged values, and checks the summary
+model's price.
+
+Retention (`retention.conversations`) deletes entries but not the conversation. After
+the entries, `clearOrphanSummaries()` sets `summary` to null where no entry up to
+`summary_upto` is left and no active run holds the conversation; `summary_upto` stays, so
+the window still starts after it. A rolling summary of a conversation compacted every day
+keeps covering recent entries and is never cleared this way: what it carries over can be
+older than any entry. `oa chat reset` and the notes namespace are what a person clears.
+
+The API's reset and forced compaction need no model call in the API: reset is
+`ConversationStore.reset()`, refused while an active run holds the conversation (a turn
+parked in a wait included), in the transaction of its write, with the cut from
+`planFold` at `keep_recent: 0`; it leaves the notes namespace alone. A forced compaction
+is the flag above, so it runs in a turn with that turn's budgets and ledger rows, and a
+turn that starts meanwhile is neither blocked nor corrupted.
+
+## Metrics
+
+`ctx.chatMetrics` (`bindChatMetrics(metrics, task)`) counts `oa_chat_turns_total{task,
+kind}` in `done`, `endFixed` and `endTurn`; `oa_chat_tool_calls_total{task, tool,
+outcome}` in `recordResult`, with `tool` = `other` for any name not in `offered()` (the
+frame's tools the live set still has, the set a call may run from), whatever the outcome (an `unknown` call, or one refused past `max_tool_calls`
+before it was looked up), so a name the model invented never becomes a label; `oa_chat_refusals_total{task, reason}`: `tool` (a
+`ChatToolError`), `limit` (past `max_tool_calls`), `budget` and `model` (the fixed
+messages); `oa_chat_compactions_total{task, outcome}`. Counters are in-process, so a
+step repeated after a crash may count twice.
 
 ## Tools
 

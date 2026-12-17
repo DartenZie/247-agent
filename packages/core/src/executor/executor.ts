@@ -1,6 +1,7 @@
 import { setTimeout as sleep } from 'node:timers/promises';
 
 import { workspacePath } from '../actions/agent-workspace.js';
+import { bindChatMetrics } from '../actions/chat-metrics.js';
 import {
   isRetryable,
   NonRetryableError,
@@ -45,6 +46,7 @@ import { SecretError, staticSecrets, type SecretsBackend } from '../secrets/secr
 import type { SkillsPort } from '../skills/skills.js';
 import { bindNotes } from '../store/chat-notes.js';
 import { bindConversations } from '../store/conversations.js';
+import { bindModelInputs } from '../store/model-inputs.js';
 import type { Store } from '../store/store.js';
 import { bindInspect } from './inspect-port.js';
 import { OutputTail } from './output-tail.js';
@@ -934,10 +936,12 @@ export class Executor {
       env: this.env,
       run: this.runView(run),
     };
+    const chatTask = isChatTask(task.config);
+    const chatHide = chatTask ? this.chatRedactions() : undefined;
     const base: ActionContext = {
       run,
       attempts,
-      ...(isChatTask(task.config) ? { redactions: this.chatRedactions() } : {}),
+      ...(chatHide !== undefined ? { redactions: chatHide } : {}),
       event,
       task: task.config,
       signal,
@@ -959,8 +963,16 @@ export class Executor {
         connectorNames: () => this.connectors?.names() ?? [],
         now: () => this.clock.now().toISOString(),
       }),
-      ...(isChatTask(task.config)
+      ...(chatTask
         ? {
+            modelInputs: bindModelInputs(this.store.modelInputs, run.id, {
+              hide: () => [...(chatHide ?? []), ...hide].sort((a, b) => b[0].length - a[0].length),
+              now: () => this.clock.now().toISOString(),
+              onError: (err) => {
+                log.warn('chat.input_not_recorded', { error: redact(errorMessage(err), hide) });
+              },
+            }),
+            chatMetrics: bindChatMetrics(this.metrics, run.task),
             inspect: bindInspect(this.store, this.config, this.nextFire),
             notes: bindNotes(this.store.state, () => this.clock.now().toISOString()),
           }

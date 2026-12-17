@@ -9,7 +9,12 @@ import {
 } from '../actions/sandbox.js';
 import { netProxySocket } from '../actions/sandbox-net.js';
 import type { AgentActionConfig } from '../actions/agent.js';
-import type { ChatDefaultsConfig } from '../actions/chat-config.js';
+import {
+  chatContextSettings,
+  contextConflicts,
+  writtenContextSizes,
+  type ChatDefaultsConfig,
+} from '../actions/chat-config.js';
 import type { ShellActionConfig } from '../actions/shell.js';
 import { socketPathProblem } from '../api/socket-path.js';
 import { compileTypePattern, isTypePattern } from '../expr/glob.js';
@@ -175,6 +180,32 @@ export interface ChatCheckContext extends LlmCheckContext {
   protected?: readonly ProtectedPath[] | undefined;
 }
 
+/**
+ * A `chat` action's window and compaction, its own fields merged over `defaults.chat`: sizes
+ * that contradict each other, and a summary model without a price.
+ */
+function contextIssues(
+  own: Parameters<typeof chatContextSettings>[0],
+  ctx: ChatCheckContext,
+  providerType: string | undefined,
+  at: (field: string) => string,
+): ConfigIssue[] {
+  const c = chatContextSettings(own, ctx.chatDefaults.context);
+  const issues: ConfigIssue[] = contextConflicts(
+    writtenContextSizes(own, ctx.chatDefaults.context),
+  ).map((i) => ({
+    path: at(`context.${i.path}`),
+    message: `${i.message} (with defaults.chat.context for what the action leaves out)`,
+  }));
+  if (providerType !== undefined && !ctx.pricing.has(c.summary_model)) {
+    issues.push({
+      path: at('context.summary_model'),
+      message: `no price for summary model "${c.summary_model}" (type ${providerType}): add a pricing entry in agent.yaml`,
+    });
+  }
+  return issues;
+}
+
 /** The tool-use providers: only the Anthropic adapter has `converse`. */
 const TOOL_USE_TYPES: readonly string[] = ['anthropic'];
 
@@ -220,6 +251,7 @@ export function checkChatTasks(tasks: readonly TaskConfig[], ctx: ChatCheckConte
         message: `no price for model "${model}" on provider "${providerName}" (type ${provider.type}): add a pricing entry in agent.yaml`,
       });
     }
+    issues.push(...contextIssues(a.context, ctx, provider?.type, at));
     if (a.system_file !== undefined) {
       const issue = fileUnderIssue(ctx.configDir, 'system_file', a.system_file, at('system_file'));
       if (issue !== undefined) {

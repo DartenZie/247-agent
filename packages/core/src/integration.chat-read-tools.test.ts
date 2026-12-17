@@ -287,7 +287,10 @@ describe('chat history search', () => {
     const store = rig.daemon?.core.store.conversations;
     const id = rig.conversationId();
     const upto = store?.entries(id).at(-1)?.id ?? 0;
-    store?.setSummary(id, 'They talked about the office.', upto);
+    // Only a holding run may write a summary; between turns the test sets the row itself.
+    rig.daemon?.core.store.db
+      .prepare('UPDATE conversations SET summary = ?, summary_upto = ? WHERE id = ?')
+      .run('They talked about the office.', upto, id);
 
     const run = await rig.say('kde je suplik?');
     expect(run.status).toBe('succeeded');
