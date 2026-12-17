@@ -1058,6 +1058,7 @@ describe('oa help', () => {
   it('prints the usage of a command for <command> --help and -h, exiting 0 without an error (#110)', async () => {
     const commands = [
       'validate',
+      'diff',
       'run',
       'emit',
       'runs',
