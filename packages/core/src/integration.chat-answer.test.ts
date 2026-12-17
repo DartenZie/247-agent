@@ -602,6 +602,34 @@ describe('answer_question', () => {
     expect(await rig.events('chat.reply')).toHaveLength(1);
   });
 
+  it('refuses a question of a run whose pinned task has chat: false, or whose current one does', async () => {
+    rig = new Rig({ script: answering });
+    await rig.boot();
+    const pinned = await rig.ask('guarded'); // started with chat: false
+    const current = await rig.ask('approve'); // started without it
+    // The reload drops the veto from guarded and gives it to approve.
+    const dir = rig.dir;
+    const yaml = tasksYaml(rig.o)
+      .replace(
+        '  - name: guarded\n    trigger: { kind: manual }\n    chat: false\n',
+        '  - name: guarded\n    trigger: { kind: manual }\n',
+      )
+      .replace(
+        '  - name: approve\n    trigger: { kind: manual }\n',
+        '  - name: approve\n    trigger: { kind: manual }\n    chat: false\n',
+      );
+    expect(yaml).not.toBe(tasksYaml(rig.o));
+    writeFileSync(join(dir, 'tasks.yaml'), yaml);
+    await rig.api.reload();
+    for (const [i, q] of [pinned, current].entries()) {
+      await rig.say(`answer ${String(q.message_id)} Publish`);
+      await rig.finished(i + 1);
+      expect(lastToolResult(rig).content).toMatch(/chat: false/);
+    }
+    expect(await rig.events('chat.reply')).toEqual([]);
+    expect(await rig.calls('answer')).toEqual([]);
+  });
+
   it('offers no answer_question in an event turn', async () => {
     rig = new Rig({ script: answering, types: ['ops.alert'] });
     await rig.boot();
