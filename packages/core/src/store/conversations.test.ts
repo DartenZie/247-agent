@@ -4,7 +4,11 @@ import { join } from 'node:path';
 
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
-import { bindConversations, type ConversationsPort } from './conversations.js';
+import {
+  bindConversations,
+  ConversationBusyError,
+  type ConversationsPort,
+} from './conversations.js';
 import { openStore, type Store } from './store.js';
 import type { EventRecord, JsonValue, RunStatus } from './types.js';
 
@@ -817,5 +821,57 @@ describe('conversation retention', () => {
     store.runs.setStatus(`run_${bTrigger.id}`, 'succeeded', { finished_at: now });
     expect(store.conversations.deleteEntriesBefore('2026-02-01T00:00:00.000Z', 500)).toBe(1);
     expect(b.entries(bId)).toEqual([]);
+  });
+});
+
+describe('compaction state (#316)', () => {
+  it('reads entries up to an id; a summary clears the input size and a requested compaction', () => {
+    const first = message('one');
+    const { ctx, id } = hold(first);
+    const [one] = ctx.catchUp(id);
+    const two = ctx.append(id, { role: 'assistant', kind: 'text', text: 'two' }).entry;
+    ctx.append(id, { role: 'assistant', kind: 'text', text: 'three' });
+    expect(ctx.entries(id, { upto: two.id }).map((e) => e.text)).toEqual(['one', 'two']);
+    expect(
+      ctx.entries(id, { after: one?.id ?? 0, upto: two.id, last: 5 }).map((e) => e.text),
+    ).toEqual(['two']);
+    ctx.setInputTokens(id, 25_000);
+    store.conversations.requestCompaction(id, now);
+    ctx.setSummary(id, 'They counted.', two.id);
+    expect(ctx.get(id)).toMatchObject({
+      summary: 'They counted.',
+      summary_upto: two.id,
+      input_tokens: null,
+      compact_requested_at: null,
+    });
+  });
+
+  it('refuses a reset while an active run holds the conversation; then resets the window only', () => {
+    const first = message('one');
+    const { ctx, id, runId } = hold(first);
+    const [one] = ctx.catchUp(id);
+    ctx.setSummary(id, 'old', null);
+    ctx.setInputTokens(id, 25_000);
+    expect(() => store.conversations.reset(id, one?.id ?? null)).toThrow(ConversationBusyError);
+    expect(ctx.get(id)?.summary).toBe('old');
+    // A run that is over holds nothing, released or not.
+    store.runs.setStatus(runId, 'succeeded', { finished_at: now });
+    const after = store.conversations.reset(id, one?.id ?? null);
+    expect(after).toMatchObject({
+      summary: null,
+      summary_upto: one?.id,
+      input_tokens: null,
+      held_by: runId,
+    });
+    expect(ctx.entries(id).map((e) => e.text)).toEqual(['one']);
+    expect(() => store.conversations.reset(999, null)).toThrow(/does not exist/);
+  });
+
+  it('records a requested compaction once, keeping the first time', () => {
+    const { id } = hold(message('one'));
+    expect(store.conversations.requestCompaction(id, now).compact_requested_at).toBe(now);
+    expect(
+      store.conversations.requestCompaction(id, '2026-10-02T00:00:00.000Z').compact_requested_at,
+    ).toBe(now);
   });
 });

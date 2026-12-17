@@ -5,10 +5,12 @@ import { renderText, renderValue, type TemplateScope } from '../expr/template.js
 import type { LlmPort } from '../llm/types.js';
 import type { Logger } from '../log.js';
 import type { ConversationsPort } from '../store/conversations.js';
+import type { ModelInputsPort } from '../store/model-inputs.js';
 import type { StateSnapshot } from '../store/state.js';
 import type { TranscriptSink } from '../store/transcripts.js';
 import type { EventRecord, JsonValue, RunRecord } from '../store/types.js';
 import type { AgentDefaultsConfig } from './agent-config.js';
+import type { ChatMetricsPort } from './chat-metrics.js';
 import type { SandboxConfig, SandboxHost } from './sandbox.js';
 
 /** An operation on a connector, as the `connector` action and sequences call it. */
@@ -139,6 +141,13 @@ export interface ActionContext {
    * append entries, search them (docs/internal/store.md).
    */
   readonly conversations?: ConversationsPort | undefined;
+  /**
+   * Records what each model call of the run sends, kept with the run (`chat` runs; the
+   * store's `model_inputs`, docs/internal/store.md). Redacts and never throws.
+   */
+  readonly modelInputs?: ModelInputsPort | undefined;
+  /** The daemon's chat metrics, bound to the run's task (`chat` runs only). */
+  readonly chatMetrics?: ChatMetricsPort | undefined;
   /** The attempt's output tail; a `shell` step writes its stdout and stderr here. */
   readonly output?: RunOutput | undefined;
   /**

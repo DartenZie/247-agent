@@ -19,6 +19,14 @@ export const CONVERSATION_EVENT_TYPES = ['chat.message', 'chat.reply', 'chat.sen
  */
 export type ConversationRole = 'user' | 'assistant' | 'tool' | 'daemon';
 
+/**
+ * The state namespace of a conversation's remembered notes (`chat_notes_<id>`): the API
+ * shows them with the conversation, and `oa state` reads and edits them.
+ */
+export function notesNamespace(conversationId: number): string {
+  return `chat_notes_${String(conversationId)}`;
+}
+
 /** A conversation is the action's connector plus the chat's id. */
 export interface ConversationKey {
   connector: string;
@@ -36,8 +44,13 @@ export interface ConversationRecord {
   summary_upto: number | null;
   /** The run that holds the conversation; null when free. */
   held_by: string | null;
-  /** The input size the provider reported for the conversation's last model call. */
+  /**
+   * The input size the provider reported for the conversation's last model call; null
+   * after a compaction or a reset, until the next call reports one.
+   */
   input_tokens: number | null;
+  /** When the API asked for a compaction that the next turn makes; null when none is due. */
+  compact_requested_at: string | null;
   /** When an entry was last added. */
   last_activity: string;
   created_at: string;
@@ -107,6 +120,8 @@ export interface NewConversationEntry {
 export interface EntryFilter {
   /** Entries with `id > after`. */
   after?: number | undefined;
+  /** Entries with `id <= upto`. */
+  upto?: number | undefined;
   /** Only the entries this run read or wrote. */
   run_id?: string | undefined;
   /** Capped at 5000; default 1000. */
@@ -242,7 +257,10 @@ export interface ConversationsPort {
     query: string,
     opts?: { limit?: number | undefined },
   ): ConversationEntry[];
-  /** Holder only. The rolling summary and the id of the last entry it covers. */
+  /**
+   * Holder only. The rolling summary and the id of the last entry it covers. Also clears
+   * `input_tokens`, which measured the window before it, and a requested compaction.
+   */
   setSummary(conversationId: number, summary: string | null, upto: number | null): void;
   /** Holder only. The input size the provider reported for the last model call. */
   setInputTokens(conversationId: number, tokens: number): void;
@@ -336,6 +354,19 @@ export interface QuotedMessage {
   text: string;
 }
 
+/** An active run holds the conversation, so the change would race its turn. */
+export class ConversationBusyError extends Error {
+  constructor(
+    readonly conversationId: number,
+    readonly holder: string,
+  ) {
+    super(
+      `conversation ${String(conversationId)} is held by run ${holder}, whose turn is not over; try again when it ends`,
+    );
+    this.name = 'ConversationBusyError';
+  }
+}
+
 /** The run a port is bound to. */
 export interface BoundRun {
   id: string;
@@ -372,6 +403,7 @@ export class ConversationStore {
   private readonly cursorStmt: Statement;
   private readonly activityStmt: Statement;
   private readonly summaryStmt: Statement;
+  private readonly requestStmt: Statement;
   private readonly inputStmt: Statement;
   private readonly runStmt: Statement;
   private readonly answererStmt: Statement;
@@ -418,7 +450,12 @@ export class ConversationStore {
     this.cursorStmt = db.prepare('UPDATE conversations SET cursor = ? WHERE id = ?');
     this.activityStmt = db.prepare('UPDATE conversations SET last_activity = ? WHERE id = ?');
     this.summaryStmt = db.prepare(
-      'UPDATE conversations SET summary = ?, summary_upto = ? WHERE id = ?',
+      `UPDATE conversations
+       SET summary = ?, summary_upto = ?, input_tokens = NULL, compact_requested_at = NULL
+       WHERE id = ?`,
+    );
+    this.requestStmt = db.prepare(
+      'UPDATE conversations SET compact_requested_at = COALESCE(compact_requested_at, ?) WHERE id = ?',
     );
     this.inputStmt = db.prepare('UPDATE conversations SET input_tokens = ? WHERE id = ?');
     this.runStmt = db.prepare('SELECT task, status FROM runs WHERE id = ?');
@@ -500,17 +537,19 @@ export class ConversationStore {
        WHERE conversation_id = ? AND tool_call_id = ? AND kind = ?`,
     );
     this.entriesStmt = db.prepare(
-      `SELECT * FROM conversation_entries e WHERE e.conversation_id = ? AND e.id > ? AND ${VISIBLE}
+      `SELECT * FROM conversation_entries e
+       WHERE e.conversation_id = ? AND e.id > ? AND e.id <= ? AND ${VISIBLE}
        ORDER BY e.id LIMIT ?`,
     );
     this.entriesOfRunStmt = db.prepare(
       `SELECT * FROM conversation_entries e
-       WHERE e.conversation_id = ? AND e.id > ? AND e.run_id = ? AND ${VISIBLE}
+       WHERE e.conversation_id = ? AND e.id > ? AND e.id <= ? AND e.run_id = ? AND ${VISIBLE}
        ORDER BY e.id LIMIT ?`,
     );
     this.lastEntriesStmt = db.prepare(
       `SELECT * FROM (
-         SELECT * FROM conversation_entries e WHERE e.conversation_id = ? AND e.id > ? AND ${VISIBLE}
+         SELECT * FROM conversation_entries e
+         WHERE e.conversation_id = ? AND e.id > ? AND e.id <= ? AND ${VISIBLE}
          ORDER BY e.id DESC LIMIT ?)
        ORDER BY id`,
     );
@@ -688,6 +727,7 @@ export class ConversationStore {
       summary_upto: null,
       held_by: null,
       input_tokens: null,
+      compact_requested_at: null,
       last_activity: now,
       created_at: now,
     };
@@ -977,14 +1017,15 @@ export class ConversationStore {
   entries(conversationId: number, filter: EntryFilter = {}): ConversationEntry[] {
     const limit = Math.min(Math.max(filter.limit ?? 1000, 1), 5000);
     const after = filter.after ?? 0;
+    const upto = filter.upto ?? Number.MAX_SAFE_INTEGER;
     if (filter.last !== undefined && filter.run_id === undefined) {
       const n = Math.min(Math.max(filter.last, 1), 5000);
-      return this.lastEntriesStmt.all(conversationId, after, n).map(rowToEntry);
+      return this.lastEntriesStmt.all(conversationId, after, upto, n).map(rowToEntry);
     }
     const rows =
       filter.run_id === undefined
-        ? this.entriesStmt.all(conversationId, after, limit)
-        : this.entriesOfRunStmt.all(conversationId, after, filter.run_id, limit);
+        ? this.entriesStmt.all(conversationId, after, upto, limit)
+        : this.entriesOfRunStmt.all(conversationId, after, upto, filter.run_id, limit);
     return rows.map(rowToEntry);
   }
 
@@ -999,12 +1040,7 @@ export class ConversationStore {
       .map(rowToEntry);
   }
 
-  /** The rolling summary and the last entry it covers; no hold check (the API's own). */
-  setSummary(conversationId: number, summary: string | null, upto: number | null): void {
-    this.summaryStmt.run(summary, upto, conversationId);
-  }
-
-  /** Holder-checked `setSummary`, for the port. */
+  /** See `ConversationsPort.setSummary`: only the run that holds the conversation writes it. */
   setSummaryAs(
     conversationId: number,
     runId: string,
@@ -1013,8 +1049,50 @@ export class ConversationStore {
   ): void {
     this.tx(() => {
       this.holding(conversationId, runId);
-      this.setSummary(conversationId, summary, upto);
+      this.summaryStmt.run(summary, upto, conversationId);
     });
+  }
+
+  /**
+   * The API's reset: no summary, the window starts after entry `upto`, no input size and no
+   * requested compaction. Refused with `ConversationBusyError` while a queued, running or
+   * waiting run holds the conversation, in the same transaction as the write, so a turn
+   * either sees the reset whole or makes the reset wait for the next call.
+   */
+  reset(conversationId: number, upto: number | null): ConversationRecord {
+    return this.tx(() => {
+      const conv = this.free(conversationId);
+      this.summaryStmt.run(null, upto ?? conv.summary_upto, conversationId);
+      return this.getById(conversationId) ?? conv;
+    });
+  }
+
+  /**
+   * The API's forced compaction: marks the conversation so its next turn compacts before it
+   * calls the model (a compaction is a model call, which needs a run). Keeps an earlier
+   * request's time. Throws when the conversation does not exist.
+   */
+  requestCompaction(conversationId: number, now: string): ConversationRecord {
+    return this.tx(() => {
+      const conv = this.getById(conversationId);
+      if (conv === undefined) {
+        throw new Error(`conversation ${String(conversationId)} does not exist`);
+      }
+      this.requestStmt.run(now, conversationId);
+      return this.getById(conversationId) ?? conv;
+    });
+  }
+
+  /** The conversation, unless an active run holds it (`ConversationBusyError`). */
+  private free(conversationId: number): ConversationRecord {
+    const conv = this.getById(conversationId);
+    if (conv === undefined) {
+      throw new Error(`conversation ${String(conversationId)} does not exist`);
+    }
+    if (conv.held_by !== null && this.activeTask(conv.held_by) !== undefined) {
+      throw new ConversationBusyError(conversationId, conv.held_by);
+    }
+    return conv;
   }
 
   setInputTokensAs(conversationId: number, runId: string, tokens: number): void {

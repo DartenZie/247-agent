@@ -1,6 +1,7 @@
 import { setTimeout as sleep } from 'node:timers/promises';
 
 import { workspacePath } from '../actions/agent-workspace.js';
+import { bindChatMetrics } from '../actions/chat-metrics.js';
 import {
   isRetryable,
   NonRetryableError,
@@ -43,6 +44,7 @@ import { Metrics } from '../metrics.js';
 import { redact, redactions } from '../secrets/redact.js';
 import { SecretError, staticSecrets, type SecretsBackend } from '../secrets/secrets.js';
 import { bindConversations } from '../store/conversations.js';
+import { bindModelInputs } from '../store/model-inputs.js';
 import type { Store } from '../store/store.js';
 import { OutputTail } from './output-tail.js';
 import {
@@ -923,10 +925,12 @@ export class Executor {
       env: this.env,
       run: this.runView(run),
     };
+    const chatTask = isChatTask(task.config);
+    const chatHide = chatTask ? this.chatRedactions() : undefined;
     const base: ActionContext = {
       run,
       attempts,
-      ...(isChatTask(task.config) ? { redactions: this.chatRedactions() } : {}),
+      ...(chatHide !== undefined ? { redactions: chatHide } : {}),
       event,
       task: task.config,
       signal,
@@ -947,6 +951,18 @@ export class Executor {
         connectorNames: () => this.connectors?.names() ?? [],
         now: () => this.clock.now().toISOString(),
       }),
+      ...(chatTask
+        ? {
+            modelInputs: bindModelInputs(this.store.modelInputs, run.id, {
+              hide: () => [...(chatHide ?? []), ...hide].sort((a, b) => b[0].length - a[0].length),
+              now: () => this.clock.now().toISOString(),
+              onError: (err) => {
+                log.warn('chat.input_not_recorded', { error: redact(errorMessage(err), hide) });
+              },
+            }),
+            chatMetrics: bindChatMetrics(this.metrics, run.task),
+          }
+        : {}),
       output,
       suspend: (spec, data) => this.suspend(run, trigger, spec, data, log),
       resume,

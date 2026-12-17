@@ -7,6 +7,7 @@ import { CursorStore } from './cursors.js';
 import { backupDatabase, openDatabase } from './db.js';
 import { EventStore } from './events.js';
 import { LedgerStore } from './ledger.js';
+import { ModelInputStore } from './model-inputs.js';
 import { PauseStore } from './pauses.js';
 import { RunStore } from './runs.js';
 import { StateStore } from './state.js';
@@ -30,6 +31,8 @@ export interface Store {
   readonly pauses: PauseStore;
   /** Conversations of the `chat` action and their entries. */
   readonly conversations: ConversationStore;
+  /** What each model call of a run was sent, kept with the run. */
+  readonly modelInputs: ModelInputStore;
   /** Runs `fn` in a `BEGIN IMMEDIATE` transaction (nested calls become savepoints). */
   transaction<T>(fn: () => T): T;
   /**
@@ -63,6 +66,7 @@ export function openStore(path: string): Store {
     batches: new BatchStore(db),
     pauses: new PauseStore(db),
     conversations: new ConversationStore(db),
+    modelInputs: new ModelInputStore(db),
     transaction: <T>(fn: () => T): T => {
       try {
         return db.transaction(fn).immediate();

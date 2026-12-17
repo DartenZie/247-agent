@@ -123,6 +123,13 @@ const SEEDS: readonly string[] = [
   INSERT INTO conversation_message_ids (conversation_id, message_id, entry_id)
     VALUES (1, '1002', 2), (1, '1003', 2);
   `,
+  // 17: a requested compaction, the model inputs of a run (the second extends the first).
+  `
+  UPDATE conversations SET compact_requested_at = '2026-01-01T00:00:08.000Z' WHERE id = 1;
+  INSERT INTO model_inputs (run_id, name, ts, base, keep, input)
+    VALUES ('run_2', 'reply:1', '2026-01-01T00:00:07.500Z', NULL, 0, '{"kind":"converse","messages":[]}'),
+           ('run_2', 'reply:2', '2026-01-01T00:00:07.600Z', 1, 0, '{"kind":"converse","system":null,"messages":[]}');
+  `,
 ];
 
 /**
@@ -131,6 +138,7 @@ const SEEDS: readonly string[] = [
  */
 const ADDED_COLUMNS: Readonly<Record<string, Readonly<Record<string, unknown>>>> = {
   conversation_entries: { addressed: null },
+  conversations: { compact_requested_at: null },
   events: { root_id: null, origin: null },
   runs: { progress: null, config: null, wait_origin: null },
   waits: { consumed: '[]' },

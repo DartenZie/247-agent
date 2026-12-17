@@ -292,6 +292,24 @@ export const MIGRATIONS: readonly string[] = [
     SELECT conversation_id, 'legacy:' || id, id FROM conversation_entries
     WHERE role = 'assistant' AND event_id IS NULL AND COALESCE(text, '') <> '';
   `,
+  // Compaction and inspection of chat conversations (#316). `compact_requested_at`: the API
+  // asked for a compaction, which the conversation's next turn makes. `model_inputs`: what
+  // each model call of a run was sent, kept with the run. A row holds only the messages
+  // past the first `keep` of row `base` (an earlier call of the same run), and its system
+  // and tools only when they differ from the base's, so a turn's history is stored once.
+  `
+  ALTER TABLE conversations ADD COLUMN compact_requested_at TEXT;
+  CREATE TABLE model_inputs (
+    id     INTEGER PRIMARY KEY AUTOINCREMENT,
+    run_id TEXT    NOT NULL REFERENCES runs(id),
+    name   TEXT    NOT NULL,
+    ts     TEXT    NOT NULL,
+    base   INTEGER,
+    keep   INTEGER NOT NULL DEFAULT 0,
+    input  TEXT    NOT NULL,
+    UNIQUE (run_id, name)
+  );
+  `,
 ];
 
 /**
