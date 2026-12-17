@@ -221,7 +221,12 @@ describe('chat tasks', () => {
 
   it('takes tasks and events lists, refusing core types and bad patterns', () => {
     expect(
-      messages(parse({}, { tasks: ['deploy', 'report_*', '*'], events: ['ops.go', 'replay.*', '*.*'], wait: '0s' })),
+      messages(
+        parse(
+          {},
+          { tasks: ['deploy', 'report_*', '*'], events: ['ops.go', 'replay.*', '*.*'], wait: '0s' },
+        ),
+      ),
     ).toEqual([]);
     expect(messages(parse({}, { tasks: ['Deploy'] }))).toEqual([
       expect.stringMatching(/task names and patterns/),

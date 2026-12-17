@@ -279,7 +279,9 @@ function alreadyReported(turn: ChatTurn, ctx: ActionContext): string | undefined
         Array.isArray(r.skipped) &&
         r.skipped.some((s) => obj(s)?.task === p.task && obj(s)?.reason === 'chat_veto'),
     );
-    return told ? `a tool result already reported that ${String(p.task)} refused the event` : undefined;
+    return told
+      ? `a tool result already reported that ${JSON.stringify(p.task ?? null)} refused the event`
+      : undefined;
   }
   return undefined;
 }
@@ -292,7 +294,11 @@ function inFlight(turn: ChatTurn, action: ChatActionConfig, ctx: ActionContext):
   }
   return port
     .inFlight(IN_FLIGHT * 5)
-    .filter((r) => ctx.conversations?.keyFor(r.event_id, action.connector)?.chat_id === turn.conversation.chat_id)
+    .filter(
+      (r) =>
+        ctx.conversations?.keyFor(r.event_id, action.connector)?.chat_id ===
+        turn.conversation.chat_id,
+    )
     .slice(0, IN_FLIGHT)
     .map((r) => ({ run_id: r.id, task: r.task, status: r.status, since: r.created_at }));
 }

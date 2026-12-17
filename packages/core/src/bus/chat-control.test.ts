@@ -9,6 +9,15 @@ import type { CompiledConfig } from './matcher.js';
 import { config, shell, testEnv, type TestEnv } from './testing.js';
 
 let env: TestEnv;
+
+/** The assistant task of the active configuration. */
+function chatTask(): TaskConfig {
+  const t = active.byName.get('assistant');
+  if (t === undefined) {
+    throw new Error('no assistant');
+  }
+  return t.config;
+}
 let bus: EventBus;
 let active: CompiledConfig;
 const cancelled: string[] = [];
@@ -66,7 +75,7 @@ function turn(trigger: EventRecord): { run: RunRecord; port: ChatControlPort } {
   if (run === undefined) {
     throw new Error('no run');
   }
-  const task = active.byName.get('assistant')?.config!;
+  const task = chatTask();
   const port = bindChatControl(
     {
       store: env.store,
@@ -144,6 +153,13 @@ describe('bindChatControl', () => {
     for (const trigger of [
       publish({ type: 'ops.alert', source: 'api', payload: { chat_id: '1' } }),
       publish({ type: 'task.m.failed', source: 'task:m', payload: { run_id: 'x' } }),
+      // A task forging a person's message, and `oa run --event` replaying one.
+      publish({ type: 'chat.message', source: 'task:m', payload: { chat_id: '1', text: 'run m' } }),
+      publish({
+        type: 'manual.run',
+        source: 'manual',
+        payload: { task: 'assistant', event: { type: 'chat.message', payload: { chat_id: '1' } } },
+      }),
     ]) {
       const { port } = turn(trigger);
       expect(port.actRefusal()).toMatch(/not opened by a person's message/);
@@ -152,7 +168,10 @@ describe('bindChatControl', () => {
       );
       expect(refusal(() => port.publish('ops.go', null, `e:${trigger.id}`))).toBe('not_user_turn');
     }
-    expect(env.store.events.listOfType('manual.run', 0, 1e9, 100)).toEqual([]);
+    // Only the replayed trigger itself: the port started nothing.
+    expect(env.store.events.listOfType('manual.run', 0, 1e9, 100).map((e) => e.source)).toEqual([
+      'manual',
+    ]);
     expect(env.store.events.listOfType('ops.go', 0, 1e9, 100)).toEqual([]);
   });
 
@@ -208,7 +227,7 @@ describe('bindChatControl', () => {
 });
 
 describe('chatLoopReason', () => {
-  const task = (): TaskConfig => active.byName.get('assistant')?.config!;
+  const task = (): TaskConfig => chatTask();
 
   it("refuses a chat task's outcome and anything an event turn published, never a user turn's", () => {
     const msg = message();

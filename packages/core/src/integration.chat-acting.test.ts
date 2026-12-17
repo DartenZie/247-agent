@@ -191,7 +191,7 @@ class Rig {
 
   /** Waits until nothing is queued, running or waiting any more, for a moment. */
   async settled(): Promise<void> {
-    for (let quiet = 0; quiet < 5; ) {
+    for (let quiet = 0; quiet < 5;) {
       await this.daemon?.core.executor.idle();
       const active = (await this.api.listRuns({ limit: 500 })).filter(
         (r) => !TERMINAL.includes(r.status),
@@ -279,6 +279,12 @@ const lastResult = (req: ConverseRequest): string => {
   return '';
 };
 
+/** What the last person's message said. */
+const personText = (req: ConverseRequest): string => {
+  const t = objects(req).findLast((o) => o.from === 'person')?.text;
+  return typeof t === 'string' ? t : '';
+};
+
 const reply = (text: string): ConverseResponse => fakeConverseResponse({ text });
 
 const call = (name: string, input: Record<string, JsonValue>, id = 'toolu_1'): ConverseResponse =>
@@ -297,7 +303,8 @@ const userCalls =
     }
     const done = req.messages.filter((m) => m.role === 'assistant').length;
     const own = req.messages.findLastIndex(
-      (m) => m.role === 'user' && m.content.some((p) => p.type === 'text' && p.text.includes('"now"')),
+      (m) =>
+        m.role === 'user' && m.content.some((p) => p.type === 'text' && p.text.includes('"now"')),
     );
     const mine = req.messages.slice(own).filter((m) => m.role === 'assistant').length;
     const next = calls[mine];
@@ -343,7 +350,10 @@ describe('run_task', () => {
       payload: { task: 'quick', event: { type: 'manual.input', payload: { who: 'Ann' } } },
     });
     expect(quick).toMatchObject({ status: 'succeeded', event_id: manual?.id });
-    const result = JSON.parse(rig.results().get('toolu_1')?.content ?? '{}') as Record<string, unknown>;
+    const result = JSON.parse(rig.results().get('toolu_1')?.content ?? '{}') as Record<
+      string,
+      unknown
+    >;
     expect(result).toMatchObject({ run_id: quick?.id, task: 'quick', status: 'succeeded' });
     // Its outcome came with the tool result: the event turn for it ends without a model call.
     const runs = await rig.runs();
@@ -382,12 +392,16 @@ describe('run_task', () => {
       content: 'task "slow" is paused: a person can resume it with oa tasks resume slow',
       isError: true,
     });
-    expect(r.get('toolu_2')?.content).toBe('task "guarded" sets chat: false: it is never started from chat');
+    expect(r.get('toolu_2')?.content).toBe(
+      'task "guarded" sets chat: false: it is never started from chat',
+    );
     expect(r.get('toolu_3')?.content).toBe(
       'task "no_such_task" is not one chat may start; a person can start it with oa run',
     );
     expect(r.get('toolu_4')?.content).toMatch(/is a chat task: chat never starts a chat task/);
-    expect(r.get('toolu_5')?.content).toMatch(/^invalid params for task "quick": extra: unknown parameter/);
+    expect(r.get('toolu_5')?.content).toMatch(
+      /^invalid params for task "quick": extra: unknown parameter/,
+    );
     expect(await rig.events('manual.run')).toEqual([]);
     // No veto was tripped, so no chat.refused and no event turn repeats the refusal.
     expect(await rig.events('chat.refused')).toEqual([]);
@@ -423,8 +437,14 @@ describe('run_task', () => {
     await rig.finished(1, 'slow');
     await rig.finished(2);
     await rig.settled();
-    const first = JSON.parse(rig.results().get('toolu_1')?.content ?? '{}') as Record<string, unknown>;
-    expect(first).toMatchObject({ task: 'slow', status: expect.stringMatching(/queued|running/) as string });
+    const first = JSON.parse(rig.results().get('toolu_1')?.content ?? '{}') as Record<
+      string,
+      unknown
+    >;
+    expect(first).toMatchObject({
+      task: 'slow',
+      status: expect.stringMatching(/queued|running/) as string,
+    });
     expect(await rig.posted()).toEqual([
       expect.stringMatching(/^Result: /) as string,
       'Report: task.slow.succeeded',
@@ -436,7 +456,10 @@ describe('run_task', () => {
       expect.objectContaining({
         from: 'context',
         kind: 'event',
-        event: expect.objectContaining({ type: 'task.slow.succeeded', origin: 'chat:assistant' }) as unknown,
+        event: expect.objectContaining({
+          type: 'task.slow.succeeded',
+          origin: 'chat:assistant',
+        }) as unknown,
       }),
     );
   });
@@ -451,7 +474,10 @@ describe('run_task', () => {
     await rig.say('start hold');
     await rig.finished(1);
     expect(Date.now() - t0).toBeLessThan(15_000);
-    const res = JSON.parse(rig.results().get('toolu_1')?.content ?? '{}') as Record<string, unknown>;
+    const res = JSON.parse(rig.results().get('toolu_1')?.content ?? '{}') as Record<
+      string,
+      unknown
+    >;
     expect(res).toMatchObject({ task: 'hold', status: 'waiting' });
   });
 
@@ -470,7 +496,10 @@ describe('run_task', () => {
     expect(turn?.status).toBe('succeeded');
     expect(await rig.events('manual.run')).toHaveLength(1);
     expect(await rig.runs('slow')).toHaveLength(1);
-    const res = JSON.parse(rig.results().get('toolu_1')?.content ?? '{}') as Record<string, unknown>;
+    const res = JSON.parse(rig.results().get('toolu_1')?.content ?? '{}') as Record<
+      string,
+      unknown
+    >;
     expect(res).toMatchObject({ task: 'slow', status: 'succeeded' });
   });
 
@@ -529,9 +558,16 @@ describe('emit_event', () => {
     const r = rig.results();
     const first = JSON.parse(r.get('toolu_1')?.content ?? '{}') as Record<string, unknown>;
     const [opsRun] = await rig.runs('on_ops');
-    expect(first).toMatchObject({ type: 'ops.go', started: [{ task: 'on_ops', run_id: opsRun?.id }] });
+    expect(first).toMatchObject({
+      type: 'ops.go',
+      started: [{ task: 'on_ops', run_id: opsRun?.id }],
+    });
     const [ev] = await rig.events('ops.go');
-    expect(ev).toMatchObject({ origin: 'chat:assistant', parent_id: message, source: 'task:assistant' });
+    expect(ev).toMatchObject({
+      origin: 'chat:assistant',
+      parent_id: message,
+      source: 'task:assistant',
+    });
     expect(r.get('toolu_2')?.content).toMatch(/chat never publishes "chat.message"/);
     expect(r.get('toolu_3')?.content).toMatch(/chat never publishes "manual.run"/);
     expect(r.get('toolu_4')?.content).toMatch(/chat never publishes "task.quick.succeeded"/);
@@ -595,7 +631,10 @@ describe('emit_event', () => {
     await rig.say('deploy');
     await rig.finished(1);
     await rig.settled();
-    const res = JSON.parse(rig.results().get('toolu_1')?.content ?? '{}') as Record<string, unknown>;
+    const res = JSON.parse(rig.results().get('toolu_1')?.content ?? '{}') as Record<
+      string,
+      unknown
+    >;
     expect(res).toMatchObject({ skipped: [{ task: 'vetoed_deploy', reason: 'chat_veto' }] });
     const runs = await rig.runs();
     expect(runs).toHaveLength(2);
@@ -617,7 +656,7 @@ describe('cancel_run', () => {
         if (afterTools(req)) {
           return reply(`Result: ${lastResult(req)}`);
         }
-        const text = String(objects(req).findLast((o) => o.from === 'person')?.text ?? '');
+        const text = personText(req);
         return call('cancel_run', { run_id: text.replace('cancel ', '') });
       },
     });
@@ -641,7 +680,7 @@ describe('cancel_run', () => {
         if (afterTools(req)) {
           return reply(`Result: ${lastResult(req)}`);
         }
-        const text = String(objects(req).findLast((o) => o.from === 'person')?.text ?? '');
+        const text = personText(req);
         return fakeConverseResponse({
           toolCalls: [
             { id: 'toolu_1', name: 'cancel_run', input: { run_id: text } },
@@ -712,7 +751,9 @@ describe('event turns', () => {
       input: z.strictObject({}),
       execute: async (_input, t) => {
         const port = t.action.chatControl;
-        return Promise.resolve(port?.startTask('quick', undefined, t.dedupKey) as unknown as JsonValue);
+        return Promise.resolve(
+          port?.startTask('quick', undefined, t.dedupKey) as unknown as JsonValue,
+        );
       },
     });
     rig = new Rig({

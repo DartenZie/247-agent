@@ -100,7 +100,9 @@ export const ChatAction = z
      * The tasks `run_task` may start: names, or patterns where `*` stands for any
      * characters. None by default. Never a chat task, never one with `chat: false`.
      */
-    tasks: z.array(z.string().regex(TASK_PATTERN, 'task names and patterns are [a-z*][a-z0-9_*]*')).optional(),
+    tasks: z
+      .array(z.string().regex(TASK_PATTERN, 'task names and patterns are [a-z*][a-z0-9_*]*'))
+      .optional(),
     /** The event types `emit_event` may publish, as trigger patterns. None by default. */
     events: z.array(z.string().min(1)).optional(),
     /** How long `run_task` waits for the run it started to end before it reports it running. */

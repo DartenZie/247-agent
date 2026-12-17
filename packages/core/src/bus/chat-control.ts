@@ -18,7 +18,12 @@ import {
 import type { TaskConfig } from '../config/schema.js';
 import { isPersonSource } from '../store/conversations.js';
 import type { Store } from '../store/store.js';
-import { ACTIVE_STATUSES, type EventRecord, type JsonValue, type RunRecord } from '../store/types.js';
+import {
+  ACTIVE_STATUSES,
+  type EventRecord,
+  type JsonValue,
+  type RunRecord,
+} from '../store/types.js';
 import type { EventBus } from './bus.js';
 import {
   ChainLimitError,
@@ -344,10 +349,13 @@ export function bindChatControl(
 
     inFlight(limit = 20) {
       const config = deps.config();
-      return store.runs.listActiveByOrigin(origin, 200).filter((r) => {
-        const t = config.byName.get(r.task)?.config;
-        return r.task !== task.name && (t === undefined || !isChatTask(t));
-      }).slice(0, limit);
+      return store.runs
+        .listActiveByOrigin(origin, 200)
+        .filter((r) => {
+          const t = config.byName.get(r.task)?.config;
+          return r.task !== task.name && (t === undefined || !isChatTask(t));
+        })
+        .slice(0, limit);
     },
 
     eventTurnRefusal(event) {

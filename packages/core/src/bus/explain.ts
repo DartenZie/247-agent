@@ -11,13 +11,7 @@ import type { NoMatchReason } from './matcher.js';
  * removed the run).
  */
 export type SkipReason =
-  | 'depth'
-  | 'chat_veto'
-  | 'chat_loop'
-  | 'paused'
-  | 'overlap'
-  | 'chain_runs'
-  | 'unknown';
+  'depth' | 'chat_veto' | 'chat_loop' | 'paused' | 'overlap' | 'chain_runs' | 'unknown';
 
 /** One task of the active configuration and what an event did to it. */
 export interface TaskMatch {

@@ -139,7 +139,10 @@ const READ_ONLY_CHAT_EVENTS: readonly string[] = ['chat.sent', 'chat.reply'];
  *   connector's default chat: the chat its `typing` op targets without a `chat_id`.
  * - `manual.run` (`oa run`) is a configuration error, whatever it carries.
  */
-export async function resolveTurn(ctx: ActionContext, action: ChatActionConfig): Promise<TurnStart> {
+export async function resolveTurn(
+  ctx: ActionContext,
+  action: ChatActionConfig,
+): Promise<TurnStart> {
   const event = ctx.event;
   if (event.type === 'chat.message') {
     return userTurn(ctx, action);
@@ -183,7 +186,9 @@ export async function resolveTurn(ctx: ActionContext, action: ChatActionConfig):
     { signal: ctx.signal, timeoutMs: DEFAULT_CHAT_MS },
   );
   const chatId =
-    out !== null && typeof out === 'object' && !Array.isArray(out) ? idText(out.chat_id) : undefined;
+    out !== null && typeof out === 'object' && !Array.isArray(out)
+      ? idText(out.chat_id)
+      : undefined;
   if (chatId === undefined) {
     throw new NonRetryableError(
       `connector "${action.connector}" did not name its default chat (typing returned no chat_id)`,
