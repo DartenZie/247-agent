@@ -240,7 +240,7 @@ describe('chat tasks', () => {
       ),
     ).toEqual([]);
     expect(messages(parse({}, { tasks: ['Deploy'] }))).toEqual([
-      expect.stringMatching(/task names and patterns/),
+      expect.stringMatching(/task name patterns are a-z/),
     ]);
     expect(
       messages(parse({}, { events: ['chat.message', 'task.*.succeeded', 'manual.run', 'cron.*'] })),
