@@ -296,19 +296,29 @@ model:
 - A task under `confirm` (the pinned or the current list) starts only with the id of a
   `chat.reply` that `confirmAnswer` (`actions/chat-confirm.ts`) reads as the approval of
   the question the port wrote for this call: source the action's connector, no chat
-  origin, the question's chat, and in the event and its payload the correlation id
-  `confirmCorrelation(dedup key, task, payload)`. `oa emit` (`manual`), the API's default
-  (`api`), another connector, a task, a chain chat began, another question or call, and
-  another payload therefore never count, and a path that forgets the question gets
-  `not_confirmed`. The trust model still holds: a process on the socket can publish a
-  `chat.reply` with any source (`oa emit --source`), as it can `oa run` the task itself
-  ([chat-action.md](chat-action.md#confirmation)).
+  origin, the question's chat and, when `ask` reported it, its message, and in the event
+  and its payload the correlation id `confirmCorrelation(dedup key, task, payload)`. A
+  reply under another source (`manual` from `oa emit`, `api` from the API's default, a
+  task's `task:<name>`), from a chain chat began, to another question or call, or for
+  another payload never counts, and a path that forgets the question gets
+  `not_confirmed`. The core does not check who sets `source`: a process on the socket can
+  publish a `chat.reply` under the connector's name (`oa emit --source`), as it can `oa
+  run` the task itself ([chat-action.md](chat-action.md#confirmation)).
+- The port publishes no event that the dispatcher would start a task under `confirm`
+  with (its trigger's type and filter, the veto, the loop guard), and the dispatcher
+  starts no such task from an event a chat turn published (`chat_confirm`), against the
+  configuration it dispatches with. An event that ends a wait in a run of such a task is
+  published: that starts nothing.
 
 The allowlist governs direct starts only. What an allowed task or event causes reaches
 whatever listens to it, except tasks with `chat: false`; an event chat publishes also
 **ends the waits** of other runs that match it, so a type a run waits on as an approval
 (`deploy.approved`) lets chat approve it unless that run's task has `chat: false`. List
 only types whose every listener and waiter may follow a person's request in the chat.
+`confirm` follows the same line: a task chat may start without a tap, whose `emit` or
+outcome starts a task under `confirm`, starts it without a question. That routing is the
+operator's; `chatConfirmWarnings` warns where the types show it, and `chat: false` on the
+confirmed task closes every path.
 
 ## What the chat assistant reads and keeps
 

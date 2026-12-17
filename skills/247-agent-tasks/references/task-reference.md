@@ -189,8 +189,10 @@ causes, or what follows from a `chat.sent`, start no chat task. Only a person's 
 turn may use `run_task`, `emit_event`, `cancel_run`, checked in code against
 `tasks`/`events`, `chat: false`, pauses, and `params` (no payload for a task without
 them); a task in `confirm` starts only after a person taps Start on the tap-only
-question `run_task` posts, and every check runs again after the tap; an emitted event
-also ends matching waits. A `filter` must hold for every trigger
+question `run_task` posts, every check runs again after the tap, and `emit_event`
+publishes no event whose trigger and filter would start it (a task chat starts without
+a tap can still start it through its own events: `chat: false` closes every path); an
+emitted event also ends matching waits. A `filter` must hold for every trigger
 type (`type != 'chat.message' || …`). Its `emit` events and tool effects
 carry origin `chat:<task>`. Not a sequence step. `tools` lists the tools it may use (default all, `[]` none; an unknown
 name fails validation); `inspect` lists the task name patterns its read tools see

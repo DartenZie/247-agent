@@ -97,8 +97,14 @@ waits on as an approval unless chat may approve.
 For a task in the action's `confirm`, the request is not enough: the daemon posts a
 question in the chat, and only a person's tap on **Start** starts the task
 ([Confirming with a tap](../tasks/chat.md#confirming-with-a-tap)). The question shows
-the task and its payload as the daemon will pass them; the assistant cannot answer it,
-and no event other than the answer to that question counts.
+the task and its payload as the daemon will pass them, and the assistant cannot answer
+it. An answer counts only when it carries the chat connector's name as its source and
+answers that question. The daemon does not check who sets an event's source: whoever can
+run `oa` on the server can publish such an answer, and can start the task with `oa run`
+anyway. The assistant also cannot publish an event that would start the task. `confirm`
+covers what chat does directly: a task that chat may start without a tap, and whose
+events start the confirmed task, opens a path without a question. `chat: false` on a
+task closes every path from chat.
 
 A task with `chat: false` is never started by anything a chat conversation set off,
 however many steps later, and a run of it never resumes on such an event. The daemon

@@ -128,8 +128,11 @@ task or connector names across files, a poller's target connector and op.
 - `checkChatAllowlists`: every exact name in a `chat` action's `tasks` is a task, is no
   `chat` task and has no `chat: false`; it compares the files together, as `oa validate`
   does. `chatAllowlistWarnings` flags a pattern that names no task chat could start, and
-  a `confirm` entry that matches no task chat may start (listed in `tasks`, no chat task,
-  no `chat: false`).
+  a `confirm` entry that matches no task chat may start (by `tasks`, or an `events`
+  pattern overlapping its trigger; no chat task, no `chat: false`).
+  `chatConfirmWarnings` flags an `events` pattern that overlaps the trigger of a task
+  under `confirm` (`emit_event` refuses those events), and a task chat may start without
+  a tap whose `emit` types or outcomes a confirmed task's trigger takes, by types only.
 - `checkConnectorActions`: every `connector` action and sequence step names a process
   `stdio` connector and, when its manifest has `ops`, an op in them. `oa validate` skips
   it and `checkAgentTools` when a manifest failed to load, which is reported under its
