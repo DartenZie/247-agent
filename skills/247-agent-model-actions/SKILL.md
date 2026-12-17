@@ -217,9 +217,14 @@ and behaviour in `docs/tasks/chat.md`; the runner in `docs/internal/chat-action.
   answers what it read.
 - Long conversations are summarised by `context.summary_model` (Haiku by default) once
   a call's input passes `context.compact_at`, or after `context.idle` without a reply;
-  the summary is charged to the turn's run and daily budget, and a failed one never
-  fails the turn. Keep `keep_recent < compact_at < max_tokens`; `oa validate` refuses
-  the rest. `oa chat show|log|input|compact|reset` inspects and steers it.
+  at most one summary call per turn, charged to the turn's run and daily budget, and a
+  failed one never fails the turn. `compact_at` is the whole input the provider reports;
+  `keep_recent` and `max_tokens` are estimates of the messages after the summary. Set
+  `max_tokens` alone and the others follow; if you set `compact_at`, leave room for the
+  system prompt, tools and summary plus `keep_recent` plus a quarter of `max_tokens`
+  (`chat.compaction_insufficient` in the log says it is too low). The summary rolls
+  forward old facts; `oa chat reset` clears it. `oa chat show|log|input|compact|reset`
+  inspects and steers it.
 - Every configured secret's value is replaced by `[secret:<name>]` in what a turn
   records, posts or shows the model.
 - Its `emit` events carry origin `chat:<task>`; mark tasks it must never set off with

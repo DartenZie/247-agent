@@ -322,7 +322,8 @@ The conversations of [`chat`](../tasks/chat.md) tasks. A conversation's id is th
 
 | Flag | Applies to | Meaning | Default |
 |---|---|---|---|
-| `-n, --limit <n>` | `ls`, `log` | how many conversations, or entries | 100, 1000 |
+| `-n, --limit <n>` | `ls`, `log` | how many conversations, or the oldest entries | 100, 1000 |
+| `--last <n>` | `log` | the newest `n` entries instead; not with `--limit` | |
 | `--after <id>` | `log` | only entries after this entry id | all |
 | `--call <name>` | `input` | only this model call (`reply:1`, `summary:size`, …) | all |
 | `--json` | all | JSON output (`log`: one entry per line) | off |
@@ -341,31 +342,39 @@ are none.
 `show` prints one conversation: when it started and was last active, the run that holds
 it, the input size the provider reported for its last model call, a requested
 compaction, the summary and the last entry it covers, and the remembered notes with the
-state namespace they live in.
+state namespace they live in. It prints no open questions: the context note at the end of
+a turn's input lists them (`oa chat input`).
 
-`log` prints every entry of the conversation, oldest first, the ones the summary covers
+`log` prints the entries of the conversation, oldest first, the ones the summary covers
 included: a header line `<time>  #<id>  <who>` and the text indented below it. `who` is
 the person's name, `assistant`, `assistant calls <tool>`, `tool <name> (<outcome>)` or
-`daemon <sender>`.
+`daemon <sender>`; the assistant's entries end with `run=<run>`, the run that wrote them.
+Entries that `retention.conversations` deleted are not shown.
 
 `input <run>` prints what each model call of a turn was sent, in order: for the reply
-calls (`reply:1`, `reply:2`, …) the provider, model, settings, system blocks, tool names
-and messages; for a summary call (`summary:size`, `summary:idle`, `summary:requested`)
-its prompt and input. The values of configured secrets are replaced by
-`[secret:<name>]`. These inputs are kept with the run and deleted with it by
-`retention.runs`.
+calls (`reply:1`, `reply:2`, …) the provider, model, settings, each system block's text
+under a `[block <n>]` line (`, cached` for the end of the cached prefix), tool names and
+messages; for a summary call (`summary:size`, `summary:idle`, `summary:requested`) its
+prompt and input. It is the daemon's request before the provider's adapter turns it into
+the provider's format. A call a budget refused before it was sent is not shown. The
+values of configured secrets are replaced by `[secret:<name>]`. These inputs are deleted
+by the shorter of `retention.runs` and `retention.conversations`.
 
 `compact <id>` asks for a compaction. The conversation's next turn makes it before its
-first model call; the command itself calls no model.
+first model call; the command itself calls no model. The compaction keeps the newest
+`context.keep_recent` tokens, so it may fold nothing.
 
 `reset <id>` starts the window afresh: the next turn has no summary and reads only the
 messages that come after the reset, except a message the assistant has not answered yet.
-Every entry stays stored. The daemon refuses it while a turn holds the conversation
-(`daemon: conversation <id> is held by run <run>, whose turn is not over`); try again
-when the turn has ended.
+Use it when the assistant is confused by what came before. Every entry stays stored, and
+so do the notes. The daemon refuses it while a turn holds the conversation (`daemon:
+conversation <id> is held by run <run>, whose turn is not over`), including a turn that
+waits for an answer: try again when its run has ended, or cancel it with `oa runs
+cancel`.
 
 Exit 0; exit 1 for an unknown conversation or run, a refused reset, or `input --call`
-naming no call of the run; exit 2 for a conversation id that is not a number.
+naming no call of the run; exit 2 for a conversation id that is not a number, or
+`--last` with `--limit`.
 
 ### `oa connector list|restart <name> [options]`
 

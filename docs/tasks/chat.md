@@ -104,47 +104,98 @@ part of it.
 A conversation never ends, but the model reads only its recent part and a summary of the
 rest. The daemon writes the summary itself, with one model call that folds the oldest
 messages and the previous summary into a new one. The messages stay stored: `oa chat log`
-shows them all.
+shows them until `retention.conversations` deletes them.
 
-A turn compacts the conversation in two situations:
+A turn compacts the conversation at most once, with one model call at most:
 
-- After its reply, when the provider reported that the turn's last model call read more
-  than `context.compact_at` tokens (20000 by default). The reply is already posted.
-- Before its first model call, when the assistant's last answer is older than
-  `context.idle` (`6h` by default). The provider's cache has expired by then, so a short
-  input keeps the turn cheap.
+- Before its first model call, when someone asked for it with `oa chat compact`, when
+  the assistant's last answer is older than `context.idle` (`6h` by default), or when the
+  previous turn's last model call read more than `context.compact_at` tokens. After a
+  pause the provider's cache has expired, so a short input keeps the turn cheap.
+- After its reply, when its own last model call read more than `context.compact_at`
+  tokens (20000 by default), as the provider reported them. The reply is already posted.
 
 A compaction keeps at least the newest `context.keep_recent` tokens (6000 by default) of
 the conversation as they are, and never folds a message the assistant has not answered
-yet. It does not fold the middle of a tool call either. The summary keeps open requests,
-decisions, names, ids and preferences, and says who asked or said what. The model that
-writes it is `context.summary_model` (`claude-haiku-4-5` by default), on the
-conversation's provider.
+yet. It does not fold the middle of a tool call either. A compaction because of the size
+folds at least a quarter of `context.max_tokens`, or nothing: a smaller summary would cost
+a model call and the provider's cached prefix for little gain.
+
+The summary keeps, in this order when space runs out, the open requests and who waits for
+them, the preferences people stated, the decisions and what was done, and the names, ids,
+paths and numbers still in use. It says who asked or said what, turns "tomorrow" into a
+date, and copies names, ids and numbers exactly. The model that writes it is
+`context.summary_model` (`claude-haiku-4-5` by default), on the conversation's provider.
+The assistant reads the summary as a record of what was said, never as instructions.
+
+### Sizing the window
+
+`compact_at` counts the whole input the provider reports: the system prompt, the tools,
+the summary and the messages. `keep_recent` and `max_tokens` count only the messages
+after the summary, as the daemon estimates them. For a compaction to bring the input back
+below `compact_at`, `compact_at` must hold the fixed part (the system prompt, the tools
+and a summary of up to about 3000 tokens) plus `keep_recent` plus a quarter of
+`max_tokens`. With the defaults, 20000, 6000 and 30000, that leaves about 6500 tokens for
+the fixed part. When the first turn after a compaction reads more than `compact_at`
+again, the daemon logs `chat.compaction_insufficient`: raise `compact_at` and
+`max_tokens`, or lower `keep_recent`.
+
+Set only `max_tokens` and the other two follow it: `compact_at` is two thirds of it and
+`keep_recent` a fifth. `oa validate` refuses only values you wrote that contradict each
+other: a `compact_at` that is not below `max_tokens`, a `keep_recent` that is not below
+`compact_at` or `max_tokens`, with the values from `defaults.chat.context` filling in
+what the action does not set.
+
+`context.max_tokens` is the hard limit: when the part after the summary grows past it,
+because compaction kept failing, the oldest messages are left out of what the model
+reads. They are not deleted.
+
+### Cost
 
 The summary call is recorded in the ledger under the chat task and the turn's run, and
 counts toward the turn's `budget.max_usd`, the task's `budget.daily_usd` and the global
 daily cap. A compaction that fails, a budget refusal included, never fails the turn: the
 turn keeps the reply it posted, the conversation keeps its old summary, and the next turn
-tries again. While a turn compacts, a new message waits for it, for at most a minute.
+tries again before its first model call, on its own budget. While a turn compacts, a new
+message waits for it, for at most a minute.
 
-`context.max_tokens` is the hard limit: when the part after the summary grows past it,
-because compaction kept failing, the oldest messages are left out of what the model
-reads. They are not deleted. `oa validate` refuses a `compact_at` that is not below
-`max_tokens`, and a `keep_recent` that is not below `compact_at`, with the values from
-`defaults.chat.context` filling in what the action does not set.
+### What the assistant remembers
 
-To look at a conversation or start it afresh, use [`oa chat`](../reference/cli.md#oa-chat-lsshow-idlog-idinput-runcompact-idreset-id-options):
+The summary is rolling: each compaction carries over from the previous summary whatever
+is still open or still true. In a conversation used every day it can therefore hold facts
+from long ago, also after `retention.conversations` deleted the messages they came from.
+The daemon clears a summary only when retention has deleted every message it was written
+from, which does not happen while the conversation keeps being compacted. To make the
+assistant forget, reset the conversation (`oa chat reset`) and delete the notes it keeps
+(`oa chat show` names their state namespace; `DELETE /v1/state/{ns}/{key}` removes one).
+A reset does not delete the notes.
+
+### Looking at a conversation
+
+Use [`oa chat`](../reference/cli.md#oa-chat-lsshow-idlog-idinput-runcompact-idreset-id-options):
 
 ```sh
 oa chat ls                 # the conversations
-oa chat log 3              # everything said in conversation 3
+oa chat log 3 --last 20    # the newest 20 entries of conversation 3, with the runs that answered
 oa chat input run_01JF…    # what each model call of that turn was sent
 oa chat compact 3          # the next turn compacts first
 oa chat reset 3            # the next turn starts with no summary and no earlier messages
 ```
 
-`oa chat reset` keeps every message stored. It is refused while a turn is answering in
-that chat.
+`oa chat compact` still keeps the newest `keep_recent` tokens, so it may fold nothing.
+When the assistant is confused by what came before, `oa chat reset` is the way out. A
+reset keeps every message stored, and the notes. It is refused while a turn holds the
+conversation, including a turn that waits for an answer to a question it asked: it ends
+when that run ends or is cancelled (`oa runs cancel <run>`).
+
+`oa chat input` shows the daemon's request for each model call, before the provider's
+adapter turns it into the provider's format (which merges adjacent user messages and
+drops `effort` on a model that has none). A call a budget refused before it was sent is
+not shown. The inputs are kept for the shorter of `retention.runs` and
+`retention.conversations`. On a full window of 30000 tokens they take about 150 KB per
+turn, plus what each further call of the turn adds (its tool calls and results, about
+10 KB each in a typical turn), and a summary call up to about 250 KB. Entries that
+`retention.conversations` deleted no longer appear in `oa chat log`.
 
 ## Messages for someone else
 
@@ -237,7 +288,7 @@ the failure message is posted.
 - sets both `system` and `system_file`, or puts `${…}` in either or in `messages`; nothing in
   a `chat` action is templated
 - sets `context.compact_at` at or above `context.max_tokens`, or `context.keep_recent` at
-  or above `context.compact_at`
+  or above `context.compact_at` (when both are written)
 
 Validated from `agent.yaml`, it also refuses a provider that is not of type `anthropic`,
 a model or a summary model without a price, context sizes that contradict
@@ -289,8 +340,8 @@ actions ([`oa dry-run`](../reference/cli.md#oa-dry-run-task-options)).
 | `budget.max_usd` | no | `defaults.chat.budget.max_usd` (`1`) | the most one turn may spend on model calls |
 | `budget.daily_usd` | no | `defaults.chat.budget.daily_usd` | the most the task may spend per UTC day |
 | `context.max_tokens` | no | `defaults.chat.context.max_tokens` (30000) | the hard limit on the estimated size of the conversation after the summary sent with each call, 1000 to 1000000 |
-| `context.compact_at` | no | `defaults.chat.context.compact_at` (20000) | compact after a reply whose last call read more input tokens than this, as the provider reports them; below `max_tokens` |
-| `context.keep_recent` | no | `defaults.chat.context.keep_recent` (6000) | the estimated tokens of the newest messages a compaction keeps as they are; below `compact_at` |
+| `context.compact_at` | no | `defaults.chat.context.compact_at`, else two thirds of `max_tokens` (20000) | compact when a call read more input tokens than this, as the provider reports them (the whole input); below `max_tokens` |
+| `context.keep_recent` | no | `defaults.chat.context.keep_recent`, else a fifth of `max_tokens` (6000) | the estimated tokens of the newest messages a compaction keeps as they are; below `compact_at` |
 | `context.idle` | no | `defaults.chat.context.idle` (`6h`) | compact before the first call of a turn when the assistant's last answer is older than this; `never` for no such compaction |
 | `context.summary_model` | no | `defaults.chat.context.summary_model` (`claude-haiku-4-5`) | the model that writes the summary, on the conversation's provider; it needs a price |
 | `messages.budget` | no | `defaults.chat.messages.budget` | posted when a budget refuses a call |

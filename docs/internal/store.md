@@ -255,15 +255,19 @@ so a check and the write that depends on it cannot be split by another turn.
 - `delivered(id, entryId, messageIds)` records the ids a `send` returned for an entry.
 - `undelivered(id, from, upto, runId)` lists the assistant texts in `from..upto` of runs
   other than `runId` that have no message id: what the chat never confirmed.
-- `setSummary(id, summary, upto)` (holder only) writes the summary and the last entry it
-  covers, and clears `input_tokens` (it measured the window before) and
-  `compact_requested_at`. `entries(id, { after, upto })` bounds a read on both sides.
+- `setSummary(id, summary, upto, requested)` (holder only) writes the summary and the last
+  entry it covers, clears `input_tokens` (it measured the window before), and clears
+  `compact_requested_at` only when it still equals `requested`, the value the compaction
+  read when it began. `entries(id, { after, upto })` bounds a read on both sides.
 - The API's two writes are on the store, not the port. `reset(id, upto)` clears the
   summary, `input_tokens` and the request and moves `summary_upto`; it throws
   `ConversationBusyError` while a `queued`, `running` or `waiting` run holds the
   conversation, checked in the transaction of the write, so it never lands inside a
-  turn. `requestCompaction(id, now)` sets `compact_requested_at` (keeping an earlier
-  time); it needs no guard, as the turn that reads it makes the compaction under its hold.
+  turn. `requestCompaction(id, now)` sets `compact_requested_at` to `now`, the newest
+  request, so a compaction that began before it does not clear it; it needs no guard, as
+  the turn that reads it makes the compaction under its hold.
+- `clearOrphanSummaries()` (retention step 3) sets `summary` to null where every entry up
+  to `summary_upto` is deleted, unless an active run holds the conversation.
 - `keyFor(eventId, connector)` resolves an event to the conversation whose chat event is the
   root of its chain (`events.root_id`), for an event turn.
 
@@ -287,17 +291,27 @@ unread until its own run takes the hold.
 `GET /v1/runs/{id}/inputs` and `oa chat input` read them back whole (`forRun()`).
 
 The calls of one turn repeat its history, so a `converse` row stores only the delta on
-`base`, the newest earlier `converse` row of the same run: its first `keep` messages are
+`base`, the newest earlier `converse` row of the same run (never another run's, so a
+run's rows can go on their own): its first `keep` messages are
 the base's, `messages` holds the rest, and `system` or `tools` is null when equal to the
 base's. The prefix is compared message by message, so the rebuild is exact whatever
 changed (a moved cache mark makes one message differ, not the window). A `call` row (a
 summary) is stored whole and is never a base. Recording a name again replaces the row in
-place; a row that used it as base is first rewritten whole.
+place, and `discard(name)` deletes it (a call a budget refused before it was sent); a row
+that used it as base is first rewritten whole. Dependents are looked up by `run_id` and
+`base`, on the `(run_id, name)` index. `forRun(run, name?)` rebuilds one call or all.
 
 The port redacts every string with the chat redaction pairs plus the run's secrets before
-writing, and logs (`chat.input_not_recorded`) instead of throwing. Rows go with their run
-in retention step 1, so they outlive `retention.conversations`: they hold their own text,
-not entry ids.
+writing, and logs (`chat.input_not_recorded`) instead of throwing. Rows hold their own
+text, not entry ids. They go with their run in retention step 1, and, being the
+conversation's text, in step 3 with `retention.conversations` for every finished run
+(`deleteForRunsFinishedBefore`, whole runs at a time): whichever is shorter.
+
+Size: a turn's first call is stored whole, about 5 bytes per token of window, so about
+150 KB on a full 30000-token window; each further call of the turn adds only its new
+messages (its tool calls and results, about 10 KB in a typical turn), and a summary call
+its folded entries (at most `MAX_FOLD_TOKENS`, about 250 KB). A hundred turns a day on a
+full window is about 15 to 25 MB a day, for as long as the shorter retention keeps it.
 
 ## Ids
 
@@ -324,9 +338,11 @@ the write lock for long. The order and the conditions:
    `waiting`.
 3. **Conversation entries** older than `conversations` (default `never`, `ts < cutoff`),
    with their search index rows (the delete trigger), except those of a conversation
-   whose `held_by` run is `queued`, `running` or `waiting`. The conversation row, its
-   summary and its cursor stay. The same text also lives in `events` (`chat.message`,
-   `chat.sent`) and in the model inputs kept with runs, which `events` and `runs` govern.
+   whose `held_by` run is `queued`, `running` or `waiting`. The conversation row and its
+   cursor stay; its summary stays until every entry it covers is gone
+   (`clearOrphanSummaries()`). On the same cutoff go the model inputs of every run
+   finished before it. The same text also lives in `events` (`chat.message`,
+   `chat.sent`), which `events` governs.
 4. **Events** already dispatched (`seq <=` the cursor), older than `events`, referenced
    by no `runs.event_id` and no `waits.event_id`. A kept run therefore keeps its
    trigger event whatever `events` says, and `dedup_key` uniqueness spans only the
