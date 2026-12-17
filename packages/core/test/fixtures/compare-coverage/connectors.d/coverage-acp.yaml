@@ -1,0 +1,11 @@
+# Every sandbox field of an acp manifest.
+name: coverage-acp
+exec: ['claude-agent-acp']
+transport: acp
+sandbox:
+  backend: bwrap
+  extra_args: [--unshare-ipc]
+  rw_binds: [/srv/cover]
+  ro_binds: [/etc/ssl]
+  network:
+    allow: [api.anthropic.com]

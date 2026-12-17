@@ -6,6 +6,8 @@
  * pass for the command's words.
  */
 
+import { escapeText } from '../text-escape.js';
+
 /** Ordered: what may do more comes first. */
 export const CHANGE_LEVELS = ['widened', 'changed', 'narrowed'] as const;
 export type ChangeLevel = (typeof CHANGE_LEVELS)[number];
@@ -44,101 +46,42 @@ export interface ConfigChange {
    * listed first among the changed lines, and the text says it needs reading.
    */
   needs_reading?: true;
+  /**
+   * Internal, never printed: the config paths whose new content this line shows, so the
+   * floor of `compare.ts` does not show them again.
+   */
+  shows?: string[];
 }
 
 /** A change before its subject and section are filled in. */
 export type ChangeDraft = Omit<ConfigChange, 'section' | 'subject'> &
   Partial<Pick<ConfigChange, 'section' | 'subject'>>;
 
-/** Characters of one quoted value; a longer one is cut with `…` inside the quotes. */
-export const QUOTE_CHARS = 120;
-/** Items of one list a message names; the rest are counted. */
-export const LIST_ITEMS = 20;
-/** Characters of a command, an `exec` or a prompt a message shows before it is cut. */
+/**
+ * Characters of a pair of values up to which both are shown whole. A longer pair shows
+ * where the two differ, with the equal stretches between counted (`showPair`). Nothing a
+ * line names is ever cut: the only limit on length is `--max-chars`, in whole lines.
+ */
 export const LONG_CHARS = 300;
+/** Characters of equal text kept on each side of a difference. */
+const CONTEXT_CHARS = 40;
+/** Edits past which a pair is shown whole rather than as its differences. */
+const MAX_EDITS = 2000;
 
-/** Whether a code point must be escaped: C0, DEL, C1, separators, bidi and other format marks. */
-function unsafe(cp: number): boolean {
-  return (
-    cp < 0x20 ||
-    (cp >= 0x7f && cp <= 0x9f) ||
-    cp === 0xad ||
-    cp === 0x061c ||
-    (cp >= 0x200b && cp <= 0x200f) ||
-    (cp >= 0x2028 && cp <= 0x202e) ||
-    (cp >= 0x2060 && cp <= 0x206f) ||
-    cp === 0xfeff ||
-    (cp >= 0xfff9 && cp <= 0xfffb) ||
-    (cp >= 0xd800 && cp <= 0xdfff) ||
-    (cp >= 0xe0000 && cp <= 0xe007f)
-  );
-}
-
-/**
- * `text` on one line: every unsafe character as `\u{…}`, a newline as `\n`, a tab as `\t`;
- * with `quotes`, also `"` and `\` escaped, so the result can stand inside double quotes.
- */
-export function escapeText(text: string, quotes = true): string {
-  let out = '';
-  for (const ch of text) {
-    const cp = ch.codePointAt(0) ?? 0;
-    if (quotes && (ch === '"' || ch === '\\')) {
-      out += `\\${ch}`;
-    } else if (ch === '\n') {
-      out += '\\n';
-    } else if (ch === '\t') {
-      out += '\\t';
-    } else if (unsafe(cp)) {
-      out += `\\u{${cp.toString(16)}}`;
-    } else {
-      out += ch;
-    }
-  }
-  return out;
-}
-
-/**
- * Characters JSON leaves as they are that a terminal or an editor may still act on: C1
- * controls, line and paragraph separators, bidi and other format marks, and every
- * surrogate, so no character outside ASCII-safe text reaches the output raw.
- */
-const JSON_UNSAFE =
-  /[\u007f-\u009f\u00ad\u061c\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff\ufff9-\ufffb\ud800-\udfff]/g;
-
-/** `JSON.stringify` with every `JSON_UNSAFE` character written as a `\uXXXX` escape. */
-export function jsonText(value: unknown, indent = 2): string {
-  return JSON.stringify(value, null, indent).replace(
-    JSON_UNSAFE,
-    (ch) => `\\u${ch.charCodeAt(0).toString(16).padStart(4, '0')}`,
-  );
-}
-
-/** An untrusted value for a message: escaped, cut at `QUOTE_CHARS`, in double quotes. */
+/** An untrusted value for a message: escaped, whole, in double quotes. */
 export function quote(value: unknown): string {
   const text = typeof value === 'string' ? value : canonical(value);
-  const chars = Array.from(text);
-  const cut = chars.length > QUOTE_CHARS ? `${chars.slice(0, QUOTE_CHARS - 1).join('')}…` : text;
-  return `"${escapeText(cut)}"`;
+  return `"${escapeText(text)}"`;
 }
 
-/**
- * A command, an `exec` or a prompt for a message: escaped and in double quotes like `quote`,
- * cut at `LONG_CHARS` with a note after the quotes that says how much is shown.
- */
+/** A command, an `exec` or a prompt for a message: as `quote`, whole. */
 export function quoteLong(value: string): string {
-  const chars = Array.from(value);
-  if (chars.length <= LONG_CHARS) {
-    return `"${escapeText(value)}"`;
-  }
-  return `"${escapeText(chars.slice(0, LONG_CHARS).join(''))}…" (cut: ${String(LONG_CHARS)} of ${String(chars.length)} characters shown)`;
+  return quote(value);
 }
 
-/** Quoted items joined by `, `; past `LIST_ITEMS` the rest are counted (`and 3 more`). */
+/** Quoted items joined by `, `, every one of them. */
 export function quoteList(items: readonly string[]): string {
-  const shown = items.slice(0, LIST_ITEMS).map(quote).join(', ');
-  return items.length > LIST_ITEMS
-    ? `${shown} and ${String(items.length - LIST_ITEMS)} more`
-    : shown;
+  return items.map(quote).join(', ');
 }
 
 /** A value for a message: `unset`, a number, a list of strings, else quoted. */
@@ -153,6 +96,186 @@ export function show(v: unknown): string {
     return v.length === 0 ? '[]' : `[${quoteList(v)}]`;
   }
   return quote(v);
+}
+
+/**
+ * Any value for a line, whole: `unset`, a number or boolean, a string quoted, anything
+ * else as JSON with sorted keys, escaped.
+ */
+export function showLong(v: unknown): string {
+  if (v === undefined) {
+    return 'unset';
+  }
+  if (v === null || typeof v === 'number' || typeof v === 'boolean') {
+    return String(v);
+  }
+  if (typeof v === 'string') {
+    return quote(v);
+  }
+  return escapeText(canonical(v), false);
+}
+
+/** A value as one text: a string as it is, anything else as JSON with sorted keys. */
+function plainText(v: unknown): string {
+  return typeof v === 'string' ? v : canonical(v);
+}
+
+/** One run of a character diff: equal on both sides, only in the old, only in the new. */
+interface DiffRun {
+  op: 'equal' | 'old' | 'new';
+  chars: string[];
+}
+
+/**
+ * The shortest edit script from `a` to `b` (Myers), as runs; undefined past `maxEdits`
+ * edits, where showing both whole says more than the differences would.
+ */
+export function diffChars(
+  a: readonly string[],
+  b: readonly string[],
+  maxEdits: number,
+): DiffRun[] | undefined {
+  const n = a.length;
+  const m = b.length;
+  const limit = Math.min(n + m, maxEdits);
+  const off = limit + 1;
+  const v = new Int32Array(2 * limit + 3);
+  const trace: Int32Array[] = [];
+  let found = false;
+  for (let d = 0; d <= limit && !found; d += 1) {
+    trace.push(v.slice());
+    for (let k = -d; k <= d; k += 2) {
+      let x =
+        k === -d || (k !== d && (v[off + k - 1] ?? 0) < (v[off + k + 1] ?? 0))
+          ? (v[off + k + 1] ?? 0)
+          : (v[off + k - 1] ?? 0) + 1;
+      let y = x - k;
+      while (x < n && y < m && a[x] === b[y]) {
+        x += 1;
+        y += 1;
+      }
+      v[off + k] = x;
+      if (x >= n && y >= m) {
+        found = true;
+        break;
+      }
+    }
+  }
+  if (!found) {
+    return undefined;
+  }
+  const steps: { op: DiffRun['op']; ch: string }[] = [];
+  let x = n;
+  let y = m;
+  for (let d = trace.length - 1; d >= 0; d -= 1) {
+    const t = trace[d] ?? v;
+    const k = x - y;
+    const prevK =
+      k === -d || (k !== d && (t[off + k - 1] ?? 0) < (t[off + k + 1] ?? 0)) ? k + 1 : k - 1;
+    const prevX = d === 0 ? 0 : (t[off + prevK] ?? 0);
+    const prevY = d === 0 ? 0 : prevX - prevK;
+    while (x > prevX && y > prevY) {
+      steps.push({ op: 'equal', ch: a[x - 1] ?? '' });
+      x -= 1;
+      y -= 1;
+    }
+    if (d > 0) {
+      if (x === prevX) {
+        steps.push({ op: 'new', ch: b[y - 1] ?? '' });
+      } else {
+        steps.push({ op: 'old', ch: a[x - 1] ?? '' });
+      }
+    }
+    x = prevX;
+    y = prevY;
+  }
+  const runs: DiffRun[] = [];
+  for (const st of steps.reverse()) {
+    const last = runs.at(-1);
+    if (last?.op === st.op) {
+      last.chars.push(st.ch);
+    } else {
+      runs.push({ op: st.op, chars: [st.ch] });
+    }
+  }
+  return runs;
+}
+
+/** A side of a pair: text shown, and equal stretches left out, by their length. */
+type Piece = { text: string } | { equal: number };
+
+/**
+ * Two values for an `old → new` line. A pair up to `LONG_CHARS` is shown whole. A longer
+ * one shows every place where the two differ, each with `CONTEXT_CHARS` of equal text
+ * around it, and a stretch of equal text between them as `… 700 equal characters …`.
+ * The notes stand outside the quotes, so text in a value cannot pass for one. A pair too
+ * different for that is shown whole.
+ */
+export function showPair(a: unknown, b: unknown): [string, string] {
+  const scalar = (v: unknown): boolean =>
+    v === undefined || v === null || typeof v === 'number' || typeof v === 'boolean';
+  if (scalar(a) || scalar(b) || typeof a !== typeof b) {
+    return [showLong(a), showLong(b)];
+  }
+  const ta = Array.from(plainText(a));
+  const tb = Array.from(plainText(b));
+  if (ta.length <= LONG_CHARS && tb.length <= LONG_CHARS) {
+    return [showLong(a), showLong(b)];
+  }
+  const runs = diffChars(ta, tb, MAX_EDITS);
+  if (runs === undefined) {
+    return [showLong(a), showLong(b)];
+  }
+  const side = (keep: DiffRun['op']): Piece[] => {
+    const out: Piece[] = [];
+    const push = (chars: readonly string[]): void => {
+      const last = out.at(-1);
+      if (last !== undefined && 'text' in last) {
+        last.text += chars.join('');
+      } else if (chars.length > 0) {
+        out.push({ text: chars.join('') });
+      }
+    };
+    runs.forEach((r, i) => {
+      if (r.op !== 'equal') {
+        if (r.op === keep) {
+          push(r.chars);
+        }
+        return;
+      }
+      const head = i === 0 ? 0 : CONTEXT_CHARS;
+      const tail = i === runs.length - 1 ? 0 : CONTEXT_CHARS;
+      // A note only where it leaves out more than it costs.
+      if (r.chars.length <= head + tail + 30) {
+        push(r.chars);
+        return;
+      }
+      push(r.chars.slice(0, head));
+      out.push({ equal: r.chars.length - head - tail });
+      push(r.chars.slice(r.chars.length - tail));
+    });
+    return out;
+  };
+  const render = (pieces: Piece[], isString: boolean): string =>
+    pieces
+      .map((p) =>
+        'text' in p
+          ? isString
+            ? `"${escapeText(p.text)}"`
+            : escapeText(p.text, false)
+          : `… ${String(p.equal)} equal characters …`,
+      )
+      .join(' ');
+  const isString = typeof a === 'string';
+  return [render(side('old'), isString), render(side('new'), isString)];
+}
+
+/**
+ * `old → new` from two texts already masked. Where only masked text differs both read
+ * alike, so the line says that they do differ.
+ */
+export function arrow(before: string, after: string): string {
+  return `${before} → ${after}${before === after ? ' (the difference is in a masked value)' : ''}`;
 }
 
 /** A limit where more, or none (undefined), is wider. */

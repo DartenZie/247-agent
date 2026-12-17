@@ -1,0 +1,74 @@
+# Added to a copy of docs/examples by compare-leaves.test.ts: every task field the
+# reference workflow leaves out, so that each one is changed once and must show.
+tasks:
+  - name: coverage_cron
+    description: Covers the fields the reference workflow leaves out
+    trigger: { kind: cron, schedule: '0 6 * * *', tz: Europe/Prague, missed: run_once }
+    retry: { attempts: 2, backoff: fixed, base: 10s, max: 1m }
+    budget: { max_usd: 0.5 }
+    chat: false
+    action:
+      kind: shell
+      cmd: [sh, scripts/cover.sh]
+      stdin: 'cover the site'
+      sandbox:
+        backend: bwrap
+        extra_args: [--unshare-net]
+        ro_binds: [/etc/ssl]
+        rw_binds: [/srv/cover]
+  - name: coverage_manual
+    trigger:
+      kind: manual
+      params:
+        dir: { type: string, description: The directory, enum: [home, srv, var], default: srv }
+        depth: { type: integer, required: true }
+    action:
+      kind: llm
+      system: Summarise the directory listing.
+      input: '${event.payload.dir}'
+      batch: true
+  - name: coverage_agent
+    trigger: { kind: manual }
+    action:
+      kind: agent
+      connector: claude
+      workspace: { kind: temp }
+      tools: [read, execute]
+      bash_allow: [npm test]
+      unasked_execute: sandboxed
+      mcp_servers: [{ connector: github, ops: [get_issue] }]
+      prompt: Run the tests
+      post:
+        - shell: [npm, test]
+          env: { CI: '1' }
+          when: "result.status == 'done'"
+  - name: coverage_chat
+    trigger: { kind: event, type: chat.message }
+    action:
+      kind: chat
+      connector: chat
+      system: You help with the website.
+      debounce: 2s
+      budget: { max_usd: 0.2, daily_usd: 2 }
+      context:
+        {
+          max_tokens: 50000,
+          compact_at: 40000,
+          keep_recent: 8000,
+          idle: 6h,
+          summary_model: claude-haiku-4-5,
+        }
+      messages:
+        {
+          budget: Over budget.,
+          failure: Something failed.,
+          refusal: I cannot help with that.,
+          cut: '(cut)',
+        }
+      tasks: [coverage_manual]
+      events: [cover.requested]
+      wait: 30s
+      confirm: [coverage_manual]
+      confirm_timeout: 2m
+      skills: [skills/cover]
+      inspect: [coverage_*]

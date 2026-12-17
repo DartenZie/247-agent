@@ -400,13 +400,18 @@ reload refuse such a file.
 of a tree, never follows a symlink while it lists files, never opens the secrets file or
 the credentials directory, masks every value that may be a secret, and quotes and
 escapes every name, path and value it prints, in text and JSON, so text in a tree cannot
-pass for its own lines. A task is compared by what it can do over all its steps, not by
-where a step stands, and permissions by effect on each tree's tasks with the daemon's own
+pass for its own lines. Masking is best effort and never hides what a command does; a
+credential written into a configuration is a mistake `oa diff` cannot be relied on to
+hide. Every changed value is shown, by a line that says what it does or else with its
+old and new value and `needs reading`. A task is compared step by step by what each step
+can do, with steps paired so that one that only moved is silent, and permissions by effect on each tree's tasks with the daemon's own
 decision functions (`commandAllowed` in `actions/agent-policy.ts`, `chatStartVerdict` and
 the type patterns in `actions/chat-allow.ts`), so a new task that an old allowlist pattern
 matches, or a default that loosens an action without its own setting, shows as widened.
-What it cannot order, such as a changed `exec`, extra sandbox arguments or the secrets
-backend, is widened; a changed command, prompt or filter needs reading. A file it cannot
+What it cannot order, such as a changed `exec`, extra sandbox arguments, a `post` gate
+(an unsandboxed command run as the daemon user over what the agent wrote) or the secrets
+backend, is widened; a changed command, prompt or filter needs reading, and so does a
+step, task or secret reference that went away, since it may have been a check. A file it cannot
 read is never counted as unchanged. The rules and where they live are in
 [`config.md`](config.md#comparing-two-configurations).
 
@@ -427,7 +432,8 @@ read is never counted as unchanged. The rules and where they live are in
 - A new permission field of the `chat` action gets a row in `CHAT_PERMISSIONS`
   (`config/compare-chat.ts`), and a new setting that loosens an action becomes a fact in
   `profileTask` (`config/compare-facts.ts`), so `oa diff` reports it as widened rather
-  than as a bare change.
+  than as a bare change. A new field of a task, a manifest or `agent.yaml` is used in the
+  tree of `compare-leaves.test.ts`, which fails until it is.
 - Only the core sets an event's `origin`: no API body, connector message or manifest
   field carries one, and every new way to publish a child event goes through
   `publishEvent`, which inherits it.

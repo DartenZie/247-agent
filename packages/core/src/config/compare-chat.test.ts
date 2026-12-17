@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 
 import { chatReach, chatSide, compareChatTask, CHAT_PERMISSIONS } from './compare-chat.js';
-import { escapeText, quote, quoteList } from './compare-format.js';
+import { escapeText } from '../text-escape.js';
+import { quote, quoteList } from './compare-format.js';
 import { TasksFile, type TaskConfig } from './schema.js';
 
 const shell = { kind: 'shell', cmd: ['true'] };
@@ -33,10 +34,11 @@ const compare = (a: TaskConfig[], b: TaskConfig[]) =>
 describe('compareChatTask', () => {
   it('reports a chat field it does not know as changed, not as nothing', () => {
     expect(compare(side({ answer_mode: 'words' }), side({ answer_mode: 'taps' }))).toEqual([
-      'changed "answer_mode" changed (not classified)',
+      'changed "answer_mode" changed (not classified), needs reading: "words" → "taps"',
     ]);
+    // confirm_timeout is a setting now, with the daemon's default.
     expect(compare(side(), side({ confirm_timeout: '10m' }))).toEqual([
-      'changed "confirm_timeout" changed (not classified)',
+      'changed confirm_timeout: "5m" → "10m"',
     ]);
   });
 
@@ -111,7 +113,8 @@ describe('quoting', () => {
   it('keeps every untrusted value on one line inside its quotes', () => {
     expect(quote('a"b\\c\nd‮e\u0085f')).toBe('"a\\"b\\\\c\\nd\\u{202e}e\\u{85}f"');
     expect(escapeText('say "hi"\r\n', false)).toBe('say "hi"\\u{d}\\n');
-    expect(quote('x'.repeat(200))).toHaveLength(122);
-    expect(quoteList(Array.from({ length: 23 }, (_, i) => String(i)))).toMatch(/"19" and 3 more$/);
+    // Never cut: a value and a list are printed whole.
+    expect(quote('x'.repeat(200))).toHaveLength(202);
+    expect(quoteList(Array.from({ length: 23 }, (_, i) => String(i)))).toMatch(/"21", "22"$/);
   });
 });

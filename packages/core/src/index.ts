@@ -65,11 +65,10 @@ export {
 export { formatIssue, formatLoadResult } from './config/format.js';
 export { loadConfigTree, type ConfigTree, type TreeLoad } from './config/compare-tree.js';
 export { compareConfigTrees, type ConfigComparison } from './config/compare.js';
+export { escapeJson, escapeText } from './text-escape.js';
 export {
   CHANGE_LEVELS,
   CHANGE_SECTIONS,
-  escapeText,
-  jsonText,
   type ChangeLevel,
   type ChangeSection,
   type ConfigChange,

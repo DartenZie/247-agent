@@ -11,9 +11,11 @@ import {
   triggerTypes,
   typePatternsOverlap,
 } from '../actions/chat-allow.js';
+import { CONFIRM_TIMEOUT, confirmsTask } from '../actions/chat-confirm.js';
 import { CHAT_TOOL_NAMES } from '../actions/chat-tool-names.js';
 import type { ChangeDraft } from './compare-format.js';
 import {
+  arrow,
   canonical,
   capLevel,
   quote,
@@ -21,6 +23,7 @@ import {
   quoteLong,
   show,
   showCap,
+  showLong,
 } from './compare-format.js';
 import { maskDeep, maskText } from './compare-mask.js';
 import { patternCovers } from './compare-facts.js';
@@ -93,15 +96,19 @@ function waitTypes(task: TaskConfig): string[] {
  * event of chat origin can match, followed hop by hop through what each such run publishes,
  * and every task whose wait such an event can end (a resumed run publishes with the origin
  * from then on). The seeds are the `events` patterns and the chat task's own `emit` types.
- * A task with `chat: false` and a `chat` task are never reached. Filters are not judged: a
- * task they would turn away still counts.
+ * A task with `chat: false` and a `chat` task are never reached. A task under `confirm` is
+ * not started by an `emit_event` event (the port refuses one that would start it), but is
+ * by what a run publishes. Filters are not judged: a task they would turn away still counts.
  */
 export function chatReach(chat: TaskConfig, side: ChatSide): { runs: string[]; waits: string[] } {
   const action = chatAction(chat);
   if (action === undefined) {
     return { runs: [], waits: [] };
   }
-  const types = [...(action.events ?? []), ...(chat.emit ?? []).map((r) => r.type)];
+  // What `emit_event` publishes directly, and what the routing publishes after it.
+  const direct = [...(action.events ?? [])];
+  const types = [...(chat.emit ?? []).map((r) => r.type)];
+  const confirm = [stringList(action.confirm) ?? []];
   const runs = new Set<string>();
   const waits = new Set<string>();
   const done = new Set<string>();
@@ -121,9 +128,12 @@ export function chatReach(chat: TaskConfig, side: ChatSide): { runs: string[]; w
   for (let grew = true; grew;) {
     grew = false;
     for (const t of candidates) {
-      const hits = (patterns: readonly string[]): boolean =>
-        patterns.some((p) => types.some((x) => typePatternsOverlap(p, x)));
-      if (!runs.has(t.name) && hits(triggerTypes(t))) {
+      const hits = (patterns: readonly string[], seeds = [...types, ...direct]): boolean =>
+        patterns.some((p) => seeds.some((x) => typePatternsOverlap(p, x)));
+      const starts = confirmsTask(confirm, t.name)
+        ? hits(triggerTypes(t), types)
+        : hits(triggerTypes(t));
+      if (!runs.has(t.name) && starts) {
         runs.add(t.name);
         publish(t);
         grew = true;
@@ -212,6 +222,13 @@ export const CHAT_PERMISSIONS: readonly ChatPermission[] = [
       const after = n.action?.events ?? [];
       const added = after.filter((p) => !before.some((q) => patternCovers(q, p))).sort();
       const removed = before.filter((p) => !after.some((q) => patternCovers(q, p))).sort();
+      // The lines show the field when they name every pattern that came or went.
+      const named = new Set([...added, ...removed]);
+      const whole = [
+        ...after.filter((p) => !before.includes(p)),
+        ...before.filter((p) => !after.includes(p)),
+      ].every((p) => named.has(p));
+      const shows = whole ? { shows: ['action.events'] } : {};
       return [
         ...(added.length === 0
           ? []
@@ -221,6 +238,7 @@ export const CHAT_PERMISSIONS: readonly ChatPermission[] = [
                 kind: 'chat.emit',
                 message: `emit_event may now publish ${quoteList(added)}`,
                 items: added,
+                ...shows,
               },
             ]),
         ...(removed.length === 0
@@ -231,6 +249,7 @@ export const CHAT_PERMISSIONS: readonly ChatPermission[] = [
                 kind: 'chat.emit',
                 message: `emit_event no longer publishes ${quoteList(removed)}`,
                 items: removed,
+                ...shows,
               },
             ]),
       ];
@@ -280,7 +299,7 @@ export const CHAT_PERMISSIONS: readonly ChatPermission[] = [
         n.action === undefined ? [] : [...(n.action.tools ?? CHAT_TOOL_NAMES)].sort(),
         'the model is now offered',
         'the model is no longer offered',
-      ),
+      ).map((d) => ({ ...d, shows: ['action.tools'] })),
   },
   {
     // A start that needs a person's tap: fewer such tasks is wider.
@@ -327,16 +346,17 @@ function effective(r: ChatRowSide, path: readonly string[]): unknown {
 }
 
 /** A setting compared by its effective value: shown old → new, masked. */
-function settingRow(path: readonly string[], cap = false): ChatPermission {
+function settingRow(path: readonly string[], cap = false, fallback?: unknown): ChatPermission {
   const name = path.join('.');
+  const shows = [`action.${name}`];
   return {
     fields: [path[0] ?? name],
     compare: (o, n) => {
       if (o.action === undefined || n.action === undefined) {
         return [];
       }
-      const before = effective(o, path);
-      const after = effective(n, path);
+      const before = effective(o, path) ?? fallback;
+      const after = effective(n, path) ?? fallback;
       if (canonical(before) === canonical(after)) {
         return [];
       }
@@ -346,13 +366,15 @@ function settingRow(path: readonly string[], cap = false): ChatPermission {
               level: capLevel(before, after),
               kind: 'chat.limit',
               message: `${name}: ${showCap(before)} → ${showCap(after)}`,
+              shows,
             },
           ]
         : [
             {
               level: 'changed',
               kind: 'chat.setting',
-              message: `${name}: ${show(maskDeep(before))} → ${show(maskDeep(after))}`,
+              message: `${name}: ${arrow(show(maskDeep(before)), show(maskDeep(after)))}`,
+              shows,
             },
           ];
     },
@@ -378,6 +400,7 @@ export const CHAT_SETTINGS: readonly ChatPermission[] = [
               level: 'changed',
               kind: 'chat.setting',
               needs_reading: true,
+              shows: ['action.system'],
               message:
                 n.action.system === undefined
                   ? 'system removed: needs reading'
@@ -397,6 +420,7 @@ export const CHAT_SETTINGS: readonly ChatPermission[] = [
   settingRow(['max_tool_calls'], true),
   settingRow(['budget', 'max_usd'], true),
   settingRow(['budget', 'daily_usd'], true),
+  settingRow(['confirm_timeout'], false, CONFIRM_TIMEOUT),
 ];
 
 /** What changed about chat for one task name, present in either tree. */
@@ -427,6 +451,7 @@ export function compareChatTask(name: string, oldSide: ChatSide, newSide: ChatSi
     out.push({
       level: 'changed',
       kind: 'chat.action',
+      shows: ['action.connector'],
       message: `the conversation moves from connector ${quote(o.action.connector)} to ${quote(n.action.connector)}`,
     });
   }
@@ -441,7 +466,9 @@ export function compareChatTask(name: string, oldSide: ChatSide, newSide: ChatSi
         out.push({
           level: 'changed',
           kind: 'chat.field',
-          message: `${quote(field)} changed (not classified)`,
+          needs_reading: true,
+          shows: [`action.${field}`],
+          message: `${quote(field)} changed (not classified), needs reading: ${arrow(showLong(maskDeep(o.action[field])), showLong(maskDeep(n.action[field])))}`,
         });
       }
     }
@@ -456,13 +483,20 @@ export function compareVeto(o: TaskConfig, n: TaskConfig): ChangeDraft[] {
       {
         level: 'widened',
         kind: 'chat.veto',
-        message:
-          'chat: false removed: events whose chain began in chat may now start it and end its waits',
+        shows: ['chat'],
+        message: `chat: false → ${n.chat === undefined ? 'unset' : String(n.chat)}: events whose chain began in chat may now start it and end its waits`,
       },
     ];
   }
   if (o.chat !== false && n.chat === false) {
-    return [{ level: 'narrowed', kind: 'chat.veto', message: 'chat: false added' }];
+    return [
+      {
+        level: 'narrowed',
+        kind: 'chat.veto',
+        shows: ['chat'],
+        message: `chat: ${o.chat === undefined ? 'unset' : String(o.chat)} → false`,
+      },
+    ];
   }
   return [];
 }
