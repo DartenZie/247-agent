@@ -732,6 +732,27 @@ describe('checkChatTasks and chatTaskWarnings', () => {
     expect(chatTaskWarnings([chat({})], chatManifests)).toEqual([]);
   });
 
+  it('refuses context sizes that contradict defaults.chat, and an unpriced summary model (#316)', () => {
+    const d = ChatDefaults.parse({ context: { max_tokens: 50_000, compact_at: 40_000 } });
+    const issues = checkChatTasks(
+      [
+        chat({ context: { compact_at: 30_000 } }), // under the defaults' max: fine
+        chat({ context: { max_tokens: 30_000 } }), // the default compact_at (40000) is over it
+        chat({ context: { keep_recent: 45_000 } }),
+        chat({ context: { summary_model: 'claude-unknown-9' } }),
+      ],
+      chatCtx({ chatDefaults: d }),
+    );
+    expect(issues.map((i) => i.path)).toEqual([
+      'tasks[1].action.context.compact_at',
+      'tasks[2].action.context.keep_recent',
+      'tasks[3].action.context.summary_model',
+    ]);
+    expect(issues[0]?.message).toMatch(
+      /must be below max_tokens \(30000\).*defaults\.chat\.context/,
+    );
+  });
+
   it('refuses a provider without tool use, an unpriced model and a missing system_file', () => {
     const issues = checkChatTasks(
       [

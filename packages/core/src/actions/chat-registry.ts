@@ -1,4 +1,5 @@
 import { createChatRunner } from './chat.js';
+import { compaction } from './chat-compaction.js';
 import type { ChatExtension } from './chat-extension.js';
 import type { ActionRunner } from './types.js';
 
@@ -7,7 +8,7 @@ import type { ActionRunner } from './types.js';
  * system blocks appear (docs/internal/chat-action.md, "Extensions"). A feature is one module
  * exporting a `ChatExtension` and one line here.
  */
-export const CHAT_EXTENSIONS: readonly ChatExtension[] = [];
+export const CHAT_EXTENSIONS: readonly ChatExtension[] = [compaction];
 
 /** The `chat` runner the daemon registers. */
 export const runChat: ActionRunner = createChatRunner({ extensions: CHAT_EXTENSIONS });

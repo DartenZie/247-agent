@@ -7,6 +7,7 @@ import {
   localTime,
   MAX_ENTRY_CHARS,
   PREAMBLE,
+  SUMMARY_HEADING,
   openQuestions,
   systemBlocks,
   tailText,
@@ -273,7 +274,8 @@ describe('turnMessages', () => {
       ['Be brief.', true],
       ['ext one', false],
       ['ext two', false],
-      [expect.stringMatching(/^What the con/) as string, false],
+      [SUMMARY_HEADING.slice(0, 12), false],
     ]);
+    expect(blocks.at(-1)?.text).toBe(`${SUMMARY_HEADING}\nThey talked about X.`);
   });
 });
