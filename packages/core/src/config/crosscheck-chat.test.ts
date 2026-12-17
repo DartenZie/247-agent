@@ -62,6 +62,43 @@ describe('checkChatAllowlists', () => {
   });
 });
 
+describe('chatAllowlistWarnings: confirm (#320)', () => {
+  it('warns about a confirm entry that names no task chat may start', () => {
+    const t = TasksFile.parse({
+      tasks: [
+        {
+          name: 'assistant',
+          trigger: { kind: 'event', type: 'chat.message' },
+          retry: { attempts: 2 },
+          action: {
+            kind: 'chat',
+            connector: 'tg',
+            tasks: ['deploy', 'report_*'],
+            confirm: ['deploy', 'report_*', 'wipe', 'unlisted', 'nothing_*', 'helper'],
+          },
+        },
+        {
+          name: 'helper',
+          trigger: { kind: 'event', type: 'chat.message' },
+          retry: { attempts: 2 },
+          action: { kind: 'chat', connector: 'tg' },
+        },
+        { name: 'deploy', trigger: { kind: 'manual' }, action: shell },
+        { name: 'report_daily', trigger: { kind: 'manual' }, action: shell },
+        { name: 'unlisted', trigger: { kind: 'manual' }, action: shell },
+        { name: 'wipe', trigger: { kind: 'manual' }, action: shell, chat: false },
+      ],
+    }).tasks;
+    expect(chatAllowlistWarnings(t, t)).toEqual(
+      ['wipe', 'unlisted', 'nothing_*', 'helper'].map((entry, k) => ({
+        path: `tasks[0].action.confirm[${String(k + 2)}]`,
+        task: 'assistant',
+        message: `"${entry}" in confirm names no task chat may start (tasks, not a chat task, no chat: false): it asks nothing`,
+      })),
+    );
+  });
+});
+
 describe('chat-allow', () => {
   it('matches task patterns on whole names', () => {
     expect(listsTask(['report_*'], 'report_daily')).toBe(true);

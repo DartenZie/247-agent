@@ -293,6 +293,16 @@ model:
   the status of a run that already ended: another chat's run's result stays there.
 - An event turn whose chain began in a chat the assistant does not serve opens no turn,
   rather than reporting in the connector's default chat.
+- A task under `confirm` (the pinned or the current list) starts only with the id of a
+  `chat.reply` that `confirmAnswer` (`actions/chat-confirm.ts`) reads as the approval of
+  the question the port wrote for this call: source the action's connector, no chat
+  origin, the question's chat, and in the event and its payload the correlation id
+  `confirmCorrelation(dedup key, task, payload)`. `oa emit` (`manual`), the API's default
+  (`api`), another connector, a task, a chain chat began, another question or call, and
+  another payload therefore never count, and a path that forgets the question gets
+  `not_confirmed`. The trust model still holds: a process on the socket can publish a
+  `chat.reply` with any source (`oa emit --source`), as it can `oa run` the task itself
+  ([chat-action.md](chat-action.md#confirmation)).
 
 The allowlist governs direct starts only. What an allowed task or event causes reaches
 whatever listens to it, except tasks with `chat: false`; an event chat publishes also

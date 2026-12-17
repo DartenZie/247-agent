@@ -251,6 +251,12 @@ and behaviour in `docs/tasks/chat.md`; the runner in `docs/internal/chat-action.
   `params` and the daemon's or chat's own event types are refused in code. `run_task` waits `wait`
   (`10s`, at most `2m`) for the outcome. An emitted event also ends matching waits of
   runs without `chat: false`: list no approval types.
+- `confirm: [restore_db]` (patterns as in `tasks`; the connector needs `ask`): `run_task`
+  posts a tap-only question written by the daemon (task, payload as the task gets it,
+  who asked) and starts the task only on a tap of Start on that question; Cancel or
+  `confirm_timeout` (`5m`, `10s` to `30m`) starts nothing. The port checks the answer and
+  every rule again after the tap; the model cannot answer or skip it. The turn holds the
+  chat while the question is open. Use it for consequential tasks chat may start.
 - Its `emit` events and tool effects carry origin `chat:<task>`; mark tasks it must
   never set off with `chat: false`.
 - Tools: `list_tasks`, `list_runs`, `get_run` read tasks and runs, limited by `inspect`

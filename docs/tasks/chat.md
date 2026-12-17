@@ -274,7 +274,7 @@ task that declares none, so the model never fills what the task's commands read 
 
 | Tool | What it does |
 |---|---|
-| `run_task` | starts a listed task as `oa run` does, with the params the task declares; waits up to `wait` and returns the outcome, or says the run is still going |
+| `run_task` | starts a listed task as `oa run` does, with the params the task declares, after a [tap](#confirming-with-a-tap) for a task in `confirm`; waits up to `wait` and returns the outcome, or says the run is still going |
 | `emit_event` | publishes an event of a listed type as `oa emit` does, and returns the runs it started, the tasks it did not start and why, and the waiting runs it resumed |
 | `cancel_run` | cancels a queued, running or waiting run of a listed task |
 
@@ -321,6 +321,67 @@ not start from it. An event chat publishes also ends the `wait` of any run that 
 it: do not list a type that a run waits on as an approval unless chat may give that
 approval. `oa validate` warns when an `events` pattern matches what a task without
 `chat: false` waits for.
+
+### Confirming with a tap
+
+For tasks whose start should never rest on how the model read a sentence, list them in
+`confirm` as well. `run_task` then starts such a task only after a person taps
+**Start** on a question that the daemon posts in the chat:
+
+```yaml
+action:
+  kind: chat
+  connector: chat
+  tasks: [backup, restore_db]
+  confirm: [restore_db]                 # names or patterns with `*`, like `tasks`
+  confirm_timeout: 5m                   # how long the question waits for a tap, 10s to 30m
+```
+
+The question is written by the daemon, not by the model. It shows the task, the payload
+exactly as the task will receive it (its `params` with their defaults filled in), who
+asked, and how long a tap counts:
+
+```text
+Start the task "restore_db"?
+Payload:
+{
+  "snapshot": "2026-12-16"
+}
+Asked by Miro (@miro) through the assistant.
+Only a tap on Start starts it, within 5m. After that, a tap on this question starts nothing.
+```
+
+- **Start** starts the task once, as `run_task` does without `confirm`. **Cancel**
+  starts nothing, and the assistant is told so.
+- Only the answer to this question counts: a tap on its button (on Matrix, its
+  reaction), or a reply to it that names an option. The connector's `approvers` decide
+  who may answer. The assistant cannot answer or skip the question, and no other event
+  counts as the tap: not a `chat.reply` that `oa emit`, another connector or a task
+  publishes, and not the answer to another question. Someone who can run `oa` on the
+  server can publish an event under any source with `oa emit --source`, and can start
+  the task with `oa run` anyway.
+- Every check runs again after the tap: a task paused, given `chat: false` or taken off
+  `tasks` meanwhile does not start, and neither does one whose `params` defaults a reload
+  changed, since the payload would no longer be the one shown.
+- A payload longer than 1500 characters is cut in the question with a note that says
+  how much is not shown; the task gets all of it. A secret's value that the model wrote
+  into a payload shows as `[secret:<name>]`, and the task gets that text, never the
+  value, since the daemon replaces secret values in the model's requests before any
+  tool runs.
+- When nobody taps within `confirm_timeout`, nothing starts. The bot replies to the
+  question that it expired, and the assistant tells the person. The question stays in
+  the chat with its buttons: a later tap is recorded by the chat connector but starts
+  nothing, and the assistant asks again if the person still wants the task.
+- While the question is open, the turn keeps the conversation: a message written
+  meanwhile is read after the tap or the timeout, and answered in the same turn. The
+  longest wait is `confirm_timeout`, at most `30m`.
+- A restart while the question is open changes nothing: the question is not posted
+  twice, and a tap after the restart, or during it, still counts.
+- A reload that adds a task to `confirm` applies at once, also to a turn in progress. A
+  reload that removes one applies from the next turn.
+
+`list_tasks` and the list of tasks the model may start mark these tasks with
+`needs_confirmation`. The connector needs `ask` in its `ops`.
 
 ## Event turns
 
@@ -593,14 +654,15 @@ the failure message is posted.
   a `chat` action is templated
 - sets `context.compact_at` at or above `context.max_tokens`, or `context.keep_recent` at
   or above `context.compact_at` (when both are written)
-- names a tool in `tools` that does not exist, or one twice, or has an `inspect` pattern
-  that is not a task name with `*`
+- names a tool in `tools` that does not exist, or one twice, or has an `inspect` or
+  `confirm` pattern that is not a task name with `*`
+- sets `confirm_timeout` below `10s` or above `30m`
 
 Validated from `agent.yaml`, it also refuses a provider that is not of type `anthropic`,
 a model or a summary model without a price, context sizes that contradict
 `defaults.chat.context`, a missing `system_file`, and a connector that is not a
-running-process connector with `send`, and a name in `tasks` that is not a task, is a
-`chat` task or has `chat: false`. Of the `skills`, it refuses a directory that does
+running-process connector with `send`, a connector without `ask` when `confirm` is set,
+and a name in `tasks` that is not a task, is a `chat` task or has `chat: false`. Of the `skills`, it refuses a directory that does
 not exist, a file, a directory without a `SKILL.md` that has a `name` and a
 `description` (a `SKILL.md` that links out of the directory does not count), a directory
 that is or holds one of the daemon's own files listed under [Skills](#skills), and two
@@ -612,6 +674,7 @@ reload. It warns when:
 - the connector has no `typing` op (with event types in the trigger, a report whose chain
   did not begin in a chat then fails) or no `emit_sent: true`;
 - a pattern in `tasks` names no task chat could start;
+- an entry in `confirm` names no task chat may start, so it never asks anything;
 - `tasks` is set and the trigger takes none of their outcomes;
 - the trigger's filter fails on one of the daemon's events the trigger names;
 - an `events` pattern matches what a task without `chat: false` waits for.
@@ -672,10 +735,12 @@ actions ([`oa dry-run`](../reference/cli.md#oa-dry-run-task-options)).
 | `tasks` | no | none | the tasks `run_task` may start and `cancel_run` may cancel: names, or patterns with `*` |
 | `events` | no | none | the event types `emit_event` may publish, as trigger patterns |
 | `wait` | no | `defaults.chat.wait` (`10s`) | how long `run_task` waits for the run to end, `0s` to `2m` |
+| `confirm` | no | none | the tasks `run_task` starts only after a person taps the question it posts: names, or patterns with `*` |
+| `confirm_timeout` | no | `5m` | how long that question waits for a tap, `10s` to `30m`; the conversation is held meanwhile |
 | `tools` | no | every tool | the [tools](#tools) the assistant may use, by name; `[]` for none |
 | `inspect` | no | every task | the tasks whose runs the assistant may see: task names, `*` for any run of characters |
 
 `defaults.chat` in [`agent.yaml`](../reference/agent-yaml.md#defaults-for-tasks) holds
 the same fields except `connector`, `system`, `system_file`, `tools`, `inspect`,
-`skills`, `tasks` and `events`, plus `timeout`. A change there applies from the next
+`skills`, `tasks`, `events`, `confirm` and `confirm_timeout`, plus `timeout`. A change there applies from the next
 turn on.

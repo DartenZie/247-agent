@@ -267,7 +267,10 @@ function taskView(
     ...(verdict === undefined
       ? {}
       : verdict.ok
-        ? { chat_may_start: true }
+        ? {
+            chat_may_start: true,
+            ...(verdict.confirm === true ? { needs_confirmation: true } : {}),
+          }
         : { chat_may_start: false, why_not: verdict.message }),
   };
 }
@@ -283,7 +286,7 @@ function readTools(action: ChatActionConfig): ChatTool[] {
     defineChatTool({
       name: 'list_tasks',
       description:
-        "Lists the daemon's tasks (its automations): name, what it does, how it starts (trigger: cron with its schedule and next run, event with the event types it reacts to, or manual), whether it is paused, and, when you may start tasks, whether run_task may start it and why not. Use it when someone asks which tasks exist, what one does or when it runs, and to find a task's exact name. Times are local.",
+        "Lists the daemon's tasks (its automations): name, what it does, how it starts (trigger: cron with its schedule and next run, event with the event types it reacts to, or manual), whether it is paused, and, when you may start tasks, whether run_task may start it, why not, and whether a person must tap a question first (needs_confirmation). Use it when someone asks which tasks exist, what one does or when it runs, and to find a task's exact name. Times are local.",
       input: z.strictObject({}),
       maxResultChars: LIST_TASKS_MAX,
       execute: (_input, t) => {

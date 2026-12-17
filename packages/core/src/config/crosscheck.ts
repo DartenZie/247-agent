@@ -9,7 +9,12 @@ import {
 } from '../actions/sandbox.js';
 import { netProxySocket } from '../actions/sandbox-net.js';
 import type { AgentActionConfig } from '../actions/agent.js';
-import { takenOutcomes, triggerTypes, typePatternsOverlap } from '../actions/chat-allow.js';
+import {
+  listsTask,
+  takenOutcomes,
+  triggerTypes,
+  typePatternsOverlap,
+} from '../actions/chat-allow.js';
 import {
   chatContextSettings,
   contextConflicts,
@@ -290,6 +295,11 @@ export function checkChatTasks(tasks: readonly TaskConfig[], ctx: ChatCheckConte
       issues.push({
         path: at('connector'),
         message: `connector "${m.name}" (${m.file}) does not allow send, which a chat task posts its replies with`,
+      });
+    } else if ((a.confirm ?? []).length > 0 && m.ops.length > 0 && !m.ops.includes('ask')) {
+      issues.push({
+        path: at('confirm'),
+        message: `connector "${m.name}" (${m.file}) does not allow ask, which confirm posts its question with`,
       });
     }
   });
@@ -745,7 +755,9 @@ export function checkChatAllowlists(
 
 /**
  * Warnings about a `chat` action's `tasks`: a pattern that names no task chat could start
- * (every match is a chat task or has `chat: false`, or nothing matches).
+ * (every match is a chat task or has `chat: false`, or nothing matches). And about its
+ * `confirm`: an entry that names no task chat may start (one `tasks` lists, not a chat task,
+ * without `chat: false`), so it never asks anything.
  */
 export function chatAllowlistWarnings(
   tasks: readonly TaskConfig[],
@@ -769,6 +781,24 @@ export function chatAllowlistWarnings(
           path: `tasks[${String(i)}].action.tasks[${String(j)}]`,
           task: task.name,
           message: `"${entry}" names no task chat could start`,
+        });
+      }
+    });
+    const listed = a.tasks ?? [];
+    (a.confirm ?? []).forEach((entry, j) => {
+      const matches = compileNamePattern(entry);
+      const startable = all.some(
+        (t) =>
+          matches(t.name) &&
+          listsTask(listed, t.name) &&
+          t.action.kind !== 'chat' &&
+          t.chat !== false,
+      );
+      if (!startable) {
+        out.push({
+          path: `tasks[${String(i)}].action.confirm[${String(j)}]`,
+          task: task.name,
+          message: `"${entry}" in confirm names no task chat may start (tasks, not a chat task, no chat: false): it asks nothing`,
         });
       }
     });

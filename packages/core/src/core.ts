@@ -440,7 +440,7 @@ export function createCore(opts: CoreOptions): Core {
     configuredSecrets: () => configuredSecretNames(compiled, manifests, llmOptions),
     nextFire: (task) => scheduler.nextRun(task),
     ...(llm === undefined ? {} : { llm }),
-    chatControl: (run, task) =>
+    chatControl: (run, task, hide) =>
       bindChatControl(
         {
           store,
@@ -450,6 +450,7 @@ export function createCore(opts: CoreOptions): Core {
         },
         run,
         task,
+        hide,
       ),
     ...(skills === undefined ? {} : { skills }),
     ...(connectors === undefined ? {} : { connectors }),

@@ -390,3 +390,258 @@ describe('chatLoopReason', () => {
     );
   });
 });
+
+describe('bindChatControl: the confirmation tap (#320)', () => {
+  /** The chat task with `confirm`, a task that declares params, and the base tasks. */
+  const confirming = (action: Record<string, unknown> = {}): CompiledConfig =>
+    config([
+      chat({
+        action: {
+          kind: 'chat',
+          connector: 'tg',
+          tasks: ['m', 'p', 'guarded_*'],
+          confirm: ['m', 'p'],
+          ...action,
+        },
+      }),
+      ...base.slice(1),
+      {
+        name: 'p',
+        trigger: {
+          kind: 'manual',
+          params: {
+            who: { type: 'string' },
+            n: { type: 'number', required: false, default: 1 },
+          },
+        },
+        action: shell,
+      },
+    ]);
+  const SECRET = 'hunter2-the-secret-value';
+
+  /** A port on `trigger` bound with the redaction pairs of one configured secret. */
+  const bound = (trigger: EventRecord): { run: RunRecord; port: ChatControlPort } => {
+    bus.dispatcher.drain();
+    const run = env.store.runs.getByTaskAndEvent('assistant', trigger.id);
+    if (run === undefined) {
+      throw new Error('no run');
+    }
+    const port = bindChatControl(
+      { store: env.store, bus, config: () => active, cancel: () => Promise.resolve(undefined) },
+      run,
+      chatTask(),
+      [[SECRET, '[secret:token]']],
+    );
+    return { run, port };
+  };
+
+  /** What the connector emits when someone answers the question `q` (approved by default). */
+  const tap = (
+    q: { correlation_id: string; chat_id: string },
+    over: Partial<Parameters<EventBus['publish']>[0]> = {},
+    payload: Record<string, unknown> = {},
+  ): EventRecord =>
+    publish({
+      type: 'chat.reply',
+      source: 'tg',
+      correlation_id: q.correlation_id,
+      payload: {
+        correlation_id: q.correlation_id,
+        approved: true,
+        choice: 'Start',
+        text: 'Start',
+        from: { id: 7, name: 'Miro', username: 'miro' },
+        message_id: 99,
+        chat_id: q.chat_id,
+        answer_message_id: null,
+        ...payload,
+      },
+      ...over,
+    });
+
+  const manualRuns = (): EventRecord[] => env.store.events.listOfType('manual.run', 0, 1e9, 100);
+
+  beforeEach(() => {
+    active = confirming();
+    bus.dispatcher.setConfig(active);
+  });
+
+  it('says a tap is needed, and asks the question the code writes, tap-only, under the call', () => {
+    const { port } = bound(message());
+    expect(port.mayStart('m')).toEqual({ ok: true, confirm: true });
+    expect(port.mayStart('guarded_x')).toMatchObject({ ok: false, reason: 'vetoed' });
+    expect(port.startable()).toEqual([
+      { name: 'm', confirm: true },
+      {
+        name: 'p',
+        params: {
+          who: { type: 'string' },
+          n: { type: 'number', required: false, default: 1 },
+        },
+        confirm: true,
+      },
+    ]);
+    const q = port.confirmation('p', { who: 'Ann' }, 'chat:r:1', ['Miro (@miro)']);
+    expect(q).toMatchObject({
+      ref: 'chat:r:1',
+      chat_id: '1',
+      connector: 'tg',
+      options: ['Start', 'Cancel'],
+      tap_only: true,
+      timeout: '5m',
+      timeout_ms: 300_000,
+      correlation_id: expect.stringMatching(/^chat_confirm_/) as string,
+    });
+    // The payload shown is the one the task gets: defaults filled in.
+    expect(q?.text).toContain('"who": "Ann"');
+    expect(q?.text).toContain('"n": 1');
+    expect(q?.text).toContain('Asked by Miro (@miro)');
+    // A task under neither the pinned nor the current confirm needs no question.
+    active = confirming({ confirm: ['p'] });
+    bus.dispatcher.setConfig(active);
+    const { port: plain } = bound(message());
+    expect(plain.mayStart('m')).toEqual({ ok: true });
+    expect(plain.confirmation('m', undefined, 'chat:r:0', [])).toBeUndefined();
+    expect(plain.startTask('m', undefined, 'chat:r:0').run.task).toBe('m');
+  });
+
+  it('refuses before it asks what it would refuse to start', () => {
+    const { port } = bound(message());
+    expect(refusal(() => port.confirmation('unlisted', undefined, 'k:1', []))).toBe('not_allowed');
+    expect(refusal(() => port.confirmation('guarded_x', undefined, 'k:2', []))).toBe('vetoed');
+    expect(refusal(() => port.confirmation('m', { x: 1 }, 'k:3', []))).toBe('invalid_params');
+    expect(refusal(() => port.confirmation('p', { who: 3 }, 'k:4', []))).toBe('invalid_params');
+    env.store.pauses.pause('m', env.clock.now().toISOString());
+    expect(refusal(() => port.confirmation('m', undefined, 'k:5', []))).toBe('paused');
+    // A payload that holds a secret's value: the question could not show what would start.
+    expect(refusal(() => port.confirmation('p', { who: `x${SECRET}x` }, 'k:6', []))).toBe(
+      'invalid_params',
+    );
+    // An event turn asks nothing.
+    const { port: ev } = bound(publish({ type: 'ops.alert', source: 'api', payload: {} }));
+    expect(refusal(() => ev.confirmation('m', undefined, 'k:7', []))).toBe('not_user_turn');
+  });
+
+  it('starts a task under confirm only with the approving answer to exactly its question', () => {
+    const trigger = message();
+    const { port } = bound(trigger);
+    const q = port.confirmation('p', { who: 'Ann' }, 'chat:r:1', []);
+    if (q === undefined) {
+      throw new Error('no question');
+    }
+    const other = port.confirmation('p', { who: 'Ann' }, 'chat:r:2', []);
+    const forged = [
+      undefined, // no answer at all: a path that forgot the question
+      'evt_ghost',
+      tap(q, { source: 'manual' }).id, // oa emit
+      tap(q, { source: 'api' }).id, // the API without a source
+      tap(q, { source: 'other_chat' }).id, // another connector
+      tap(q, { source: 'task:m' }).id, // a task's emit
+      tap(q, { parent_id: trigger.id, origin: 'chat:assistant' }).id, // a chain chat began
+      tap(q, {}, { chat_id: '2' }).id, // another chat
+      tap(q, {}, { approved: false, choice: 'Cancel' }).id, // the rejection
+      tap({ correlation_id: other?.correlation_id ?? '', chat_id: '1' }).id, // another question
+      tap(q, { correlation_id: 'cor_x' }).id,
+      publish({
+        type: 'chat.message',
+        source: 'tg',
+        correlation_id: q.correlation_id,
+        payload: { chat_id: '1', text: 'Start', correlation_id: q.correlation_id, approved: true },
+      }).id,
+    ];
+    for (const proof of forged) {
+      expect([
+        proof,
+        refusal(() => port.startTask('p', { who: 'Ann' }, 'chat:r:1', proof)),
+      ]).toEqual([proof, 'not_confirmed']);
+    }
+    expect(manualRuns()).toEqual([]);
+    const yes = tap(q);
+    // The answer binds the payload: another one is not what was approved.
+    expect(refusal(() => port.startTask('p', { who: 'Bob' }, 'chat:r:1', yes.id))).toBe(
+      'not_confirmed',
+    );
+    expect(refusal(() => port.startTask('m', undefined, 'chat:r:1', yes.id))).toBe('not_confirmed');
+    const started = port.startTask('p', { who: 'Ann' }, 'chat:r:1', yes.id);
+    expect(started.run.task).toBe('p');
+    expect(env.store.events.getById(started.event_id)?.payload).toMatchObject({
+      event: { payload: { who: 'Ann', n: 1 } },
+    });
+    // Once: a repeat returns the same run, and the call asks nothing more.
+    expect(port.startTask('p', { who: 'Ann' }, 'chat:r:1').run.id).toBe(started.run.id);
+    expect(port.confirmation('p', { who: 'Ann' }, 'chat:r:1', [])).toBeUndefined();
+    expect(manualRuns()).toHaveLength(1);
+  });
+
+  it('checks again after the tap: a pause, the veto or a narrowed list starts nothing', () => {
+    const { port } = bound(message());
+    const ask = (key: string) => {
+      const q = port.confirmation('m', undefined, key, []);
+      if (q === undefined) {
+        throw new Error('no question');
+      }
+      return tap(q).id;
+    };
+    const paused = ask('a:1');
+    const vetoed = ask('a:2');
+    const removed = ask('a:3');
+    env.store.pauses.pause('m', env.clock.now().toISOString());
+    expect(refusal(() => port.startTask('m', undefined, 'a:1', paused))).toBe('paused');
+    env.store.pauses.resume('m');
+    active = config([
+      ...confirming()
+        .tasks.filter((t) => t.name !== 'm')
+        .map((t) => t.config),
+      { name: 'm', trigger: { kind: 'manual' }, action: shell, chat: false },
+    ]);
+    bus.dispatcher.setConfig(active);
+    expect(refusal(() => port.startTask('m', undefined, 'a:2', vetoed))).toBe('vetoed');
+    active = confirming({ tasks: ['p'] });
+    bus.dispatcher.setConfig(active);
+    expect(refusal(() => port.startTask('m', undefined, 'a:3', removed))).toBe('not_allowed');
+    expect(manualRuns()).toEqual([]);
+  });
+
+  it('takes the pinned and the current confirm together', () => {
+    // Pinned with confirm, current without: still a question.
+    const { port } = bound(message());
+    active = confirming({ confirm: [] });
+    bus.dispatcher.setConfig(active);
+    expect(port.mayStart('m')).toEqual({ ok: true, confirm: true });
+    expect(refusal(() => port.startTask('m', undefined, 'b:1'))).toBe('not_confirmed');
+    // Pinned without, current with: a reload that adds a task to confirm applies at once.
+    active = confirming({ confirm: [] });
+    bus.dispatcher.setConfig(active);
+    const { port: later } = bound(message());
+    expect(later.mayStart('m')).toEqual({ ok: true });
+    active = confirming({ confirm: ['m*'] });
+    bus.dispatcher.setConfig(active);
+    expect(later.mayStart('m')).toEqual({ ok: true, confirm: true });
+    expect(refusal(() => later.startTask('m', undefined, 'b:2'))).toBe('not_confirmed');
+    expect(later.confirmation('m', undefined, 'b:2', [])).toMatchObject({ tap_only: true });
+    expect(manualRuns()).toEqual([]);
+  });
+
+  it('refuses an answer the task would now receive differently than it was shown', () => {
+    const { port } = bound(message());
+    const q = port.confirmation('p', { who: 'Ann' }, 'd:1', []);
+    const yes = tap(q ?? { correlation_id: '', chat_id: '1' });
+    // A reload changes the default the person saw.
+    active = config([
+      ...confirming()
+        .tasks.filter((t) => t.name !== 'p')
+        .map((t) => t.config),
+      {
+        name: 'p',
+        trigger: {
+          kind: 'manual',
+          params: { who: { type: 'string' }, n: { type: 'number', required: false, default: 2 } },
+        },
+        action: shell,
+      },
+    ]);
+    bus.dispatcher.setConfig(active);
+    expect(refusal(() => port.startTask('p', { who: 'Ann' }, 'd:1', yes.id))).toBe('not_confirmed');
+    expect(manualRuns()).toEqual([]);
+  });
+});

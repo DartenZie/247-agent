@@ -92,6 +92,10 @@ event:
 
 A `manual.run` from a chat assistant's `run_task` also has `origin: chat:<task>`, so a
 task with `chat: false` never starts from it ([`chat`](../tasks/chat.md#starting-things-from-chat)).
+For a task in the action's `confirm`, it is published only after a person tapped **Start**
+on the question `run_task` posted; that question's `chat.sent` and its `chat.reply`
+carry the correlation id `chat_confirm_<hash>`
+([Confirming with a tap](../tasks/chat.md#confirming-with-a-tap)).
 The action of the started run sees `payload.event` as its trigger event, under the
 `manual.run` event's id and correlation id. The type defaults to `manual.input` and the
 payload to `null`. For a manual task that declares

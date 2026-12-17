@@ -1,14 +1,22 @@
 import { z } from 'zod';
 
-import { ChatActError, type ChatControlPort } from '../bus/chat-control.js';
+import { ChatActError, type ChatControlPort, type ConfirmQuestion } from '../bus/chat-control.js';
 import { parseDuration } from '../config/duration.js';
+import { errorMessage } from '../errors.js';
 import type { ConversationEntry } from '../store/conversations.js';
 import { RUN_OUTCOMES, type RunOutcome } from './chat-allow.js';
+import {
+  CONFIRM_OPTIONS,
+  confirmAnswer,
+  confirmWait,
+  type ConfirmBinding,
+} from './chat-confirm.js';
 import { ACTING_TOOLS } from './chat-tool-names.js';
 import type { JsonValue, RunRecord } from '../store/types.js';
 import type { ChatActionConfig } from './chat.js';
 import type { ChatExtension, ChatTurn } from './chat-extension.js';
 import {
+  callConnector,
   capText,
   ChatToolError,
   defineChatTool,
@@ -16,7 +24,7 @@ import {
   type ChatToolContext,
   type ToolOutput,
 } from './chat-tools.js';
-import type { ActionContext } from './types.js';
+import { OutcomeUnknownError, type ActionContext } from './types.js';
 
 /**
  * The acting tools of a `chat` turn (docs/internal/chat-action.md, "Acting"): `run_task`,
@@ -30,6 +38,9 @@ const TERMINAL: readonly string[] = ['succeeded', 'failed', 'cancelled'];
 
 /** How long one park of `run_task` lasts: between two, it looks whether the run waits for a person. */
 export const RUN_WAIT_SLICE_MS = 2000;
+
+/** How long the connector may take to post a confirmation question or its expiry note. */
+const CONFIRM_SEND_MS = 60_000;
 
 /** Characters of a finished run's result `run_task` hands back; the rest is cut. */
 const RUN_RESULT_CHARS = 3000;
@@ -156,6 +167,177 @@ async function report(
   );
 }
 
+/** The people the turn answers, as the confirmation question names them. */
+function askers(turn: ChatTurn): string[] {
+  return turn.people().map((p) => {
+    const handle =
+      p.username === null ? null : p.username.startsWith('@') ? p.username : `@${p.username}`;
+    if (p.name !== null) {
+      return handle === null ? p.name : `${p.name} (${handle})`;
+    }
+    return handle ?? (p.id === null ? 'someone' : `user ${p.id}`);
+  });
+}
+
+/** What `run_task` keeps while it waits for the tap: the question, never the answer. */
+interface ParkedQuestion extends ConfirmBinding {
+  task: string;
+  message_id: JsonValue;
+  timeout: string;
+  until: number;
+}
+
+function parkedQuestion(value: JsonValue | undefined): ParkedQuestion | undefined {
+  const q = obj(value);
+  if (
+    q === undefined ||
+    typeof q.task !== 'string' ||
+    typeof q.connector !== 'string' ||
+    typeof q.chat_id !== 'string' ||
+    typeof q.correlation_id !== 'string' ||
+    typeof q.timeout !== 'string' ||
+    typeof q.until !== 'number'
+  ) {
+    return undefined;
+  }
+  return {
+    task: q.task,
+    connector: q.connector,
+    chat_id: q.chat_id,
+    correlation_id: q.correlation_id,
+    message_id: q.message_id ?? null,
+    timeout: q.timeout,
+    until: q.until,
+  };
+}
+
+/** A connector op of the confirmation; an op that may have happened is retried under its ref. */
+async function chatOp(
+  t: ChatToolContext,
+  connector: string,
+  op: 'ask' | 'send',
+  args: Record<string, JsonValue>,
+): Promise<Record<string, JsonValue> | undefined> {
+  const clients = t.action.connectors;
+  if (clients === undefined) {
+    throw new ChatToolError('the chat connector is not available in this daemon');
+  }
+  try {
+    return obj(
+      await callConnector(clients, connector, op, args, {
+        signal: t.action.signal,
+        timeoutMs: CONFIRM_SEND_MS,
+      }),
+    );
+  } catch (err) {
+    if (err instanceof OutcomeUnknownError) {
+      // The ref makes a repeat safe: the connector finds the first message.
+      throw new Error(`${op} got no answer; repeated with its ref: ${err.message}`, { cause: err });
+    }
+    throw err;
+  }
+}
+
+/**
+ * Posts the question the port wrote, tap-only and under the call's dedup key (a repeat
+ * posts nothing), then parks the turn on its answer for `confirm_timeout`. An answer given
+ * before the park is stored is found by the park itself (the executor checks the events
+ * since the turn's trigger).
+ */
+async function askToStart(t: ChatToolContext, q: ConfirmQuestion, task: string): Promise<never> {
+  const out = await chatOp(t, q.connector, 'ask', {
+    text: q.text,
+    options: q.options,
+    tap_only: true,
+    ref: q.ref,
+    correlation_id: q.correlation_id,
+    chat_id: q.chat_id,
+  });
+  const parked: ParkedQuestion = {
+    task,
+    connector: q.connector,
+    chat_id: q.chat_id,
+    correlation_id: q.correlation_id,
+    message_id: out?.message_id ?? null,
+    timeout: q.timeout,
+    until: Date.now() + q.timeout_ms,
+  };
+  t.action.log.info('chat.confirm_asked', { tool: 'run_task', target: task });
+  return t.park(confirmWait(parked, q.timeout_ms), {
+    confirm: parked as unknown as JsonValue,
+  });
+}
+
+/**
+ * After a timeout: a reply to the question saying that it expired and nothing started, so
+ * a tap on it later is explained. Under its own ref, so a repeat posts nothing new; a
+ * failure is logged, never the turn's.
+ */
+async function expire(t: ChatToolContext, q: ParkedQuestion): Promise<void> {
+  try {
+    await chatOp(t, q.connector, 'send', {
+      text: `No one tapped ${CONFIRM_OPTIONS[0]} within ${q.timeout}: the task ${JSON.stringify(q.task)} was not started. A tap on the question now does nothing; ask the assistant again to start it.`,
+      chat_id: q.chat_id,
+      ref: `${t.dedupKey}:expired`,
+      correlation_id: q.correlation_id,
+      ...(typeof q.message_id === 'string' || typeof q.message_id === 'number'
+        ? { reply_to: q.message_id }
+        : {}),
+    });
+  } catch (err) {
+    if (t.action.signal.aborted) {
+      throw err;
+    }
+    t.action.log.warn('chat.confirm_expiry_not_sent', { error: errorMessage(err) });
+  }
+}
+
+/**
+ * The turn resumed from the question: a timeout or a rejection starts nothing and says
+ * which; an approval goes to the port with the answer's event, which checks it and every
+ * other rule again, and then `run_task` waits for the run as usual.
+ */
+async function afterQuestion(
+  t: ChatToolContext,
+  port: ChatControlPort,
+  input: { task: string; payload?: Record<string, JsonValue> | undefined },
+  q: ParkedQuestion,
+  waitMs: number,
+): Promise<ToolOutput> {
+  const event = t.resumed?.outcome === 'matched' ? t.resumed.event : undefined;
+  const answer = confirmAnswer(event, q);
+  if (answer === undefined) {
+    const left = q.until - Date.now();
+    if (t.resumed?.outcome === 'matched' && left > 0) {
+      // Not this question's answer (the wait's filter lets none through): wait out the rest.
+      return t.park(confirmWait(q, left), { confirm: q as unknown as JsonValue });
+    }
+    await expire(t, q);
+    t.action.log.info('chat.confirm_timed_out', { tool: 'run_task', target: q.task });
+    return {
+      task: q.task,
+      started: false,
+      confirmation: 'timed_out',
+      note: `No one tapped ${CONFIRM_OPTIONS[0]} within ${q.timeout}: nothing was started, and the chat was told. Say so; if the person still wants it, call run_task again, which asks again.`,
+    };
+  }
+  const p = obj(event?.payload);
+  if (answer === 'rejected') {
+    t.action.log.info('chat.confirm_rejected', { tool: 'run_task', target: q.task });
+    return {
+      task: q.task,
+      started: false,
+      confirmation: 'rejected',
+      choice: typeof p?.choice === 'string' ? p.choice : CONFIRM_OPTIONS[1],
+      note: 'The person did not tap Start: nothing was started. Do not start it again unless they ask.',
+    };
+  }
+  const { run } = await act(t, 'run_task', () =>
+    port.startTask(input.task, input.payload as JsonValue | undefined, t.dedupKey, event?.id),
+  );
+  return report(t, port, run.id, Date.now() + waitMs);
+}
+
 /** The acting tools for one turn of `action`; none for a list the action leaves empty. */
 function actingTools(action: ChatActionConfig, ctx: ActionContext): ChatTool[] {
   const tools: ChatTool[] = [];
@@ -165,7 +347,7 @@ function actingTools(action: ChatActionConfig, ctx: ActionContext): ChatTool[] {
       defineChatTool({
         name: 'run_task',
         description:
-          'Start a task listed under "Tasks you may start", the way `oa run` does, when a person in the chat asks for it. `payload` holds its params as a JSON object; leave it out for a task that lists no params. Waits briefly for the run to end and returns its outcome, or says it is still going; a later turn reports its end only for the outcomes the task\'s `reports_end` lists. A refusal says why: tell the person.',
+          'Start a task listed under "Tasks you may start", the way `oa run` does, when a person in the chat asks for it. `payload` holds its params as a JSON object; leave it out for a task that lists no params. For a task with `needs_confirmation`, it first posts a question that a person must tap, and waits for the tap: it returns `confirmation: rejected` or `timed_out` when nothing started. Waits briefly for the run to end and returns its outcome, or says it is still going; a later turn reports its end only for the outcomes the task\'s `reports_end` lists. A refusal says why: tell the person.',
         input: z.strictObject({
           task: z.string().min(1).max(100),
           payload: z.record(z.string(), z.json()).optional(),
@@ -173,12 +355,24 @@ function actingTools(action: ChatActionConfig, ctx: ActionContext): ChatTool[] {
         execute: async (input, t) => {
           const port = control(t);
           const parked = obj(t.resumed?.data);
+          // Two kinds of park: on the run it started, and before that on the question.
           if (typeof parked?.run_id === 'string') {
             const until = typeof parked.until === 'number' ? parked.until : 0;
             return report(t, port, parked.run_id, until);
           }
+          const question = parkedQuestion(parked?.confirm);
+          if (question !== undefined) {
+            return afterQuestion(t, port, input, question, waitMs);
+          }
+          const payload = input.payload as JsonValue | undefined;
+          const ask = await act(t, 'run_task', () =>
+            port.confirmation(input.task, payload, t.dedupKey, askers(t.turn)),
+          );
+          if (ask !== undefined) {
+            return askToStart(t, ask, input.task);
+          }
           const { run } = await act(t, 'run_task', () =>
-            port.startTask(input.task, input.payload as JsonValue | undefined, t.dedupKey),
+            port.startTask(input.task, payload, t.dedupKey),
           );
           return report(t, port, run.id, Date.now() + waitMs);
         },
@@ -246,8 +440,19 @@ function systemText(action: ChatActionConfig, port: ChatControlPort): string[] {
   if (tasks.length > 0) {
     lines.push(
       'Tasks you may start with run_task, and whose runs you may cancel with cancel_run, with the params each takes and the outcomes a later turn reports (reports_end):',
-      ...tasks.map((t) => JSON.stringify({ ...t, reports_end: port.reportedOutcomes(t.name) })),
+      ...tasks.map(({ confirm, ...t }) =>
+        JSON.stringify({
+          ...t,
+          reports_end: port.reportedOutcomes(t.name),
+          ...(confirm === true ? { needs_confirmation: true } : {}),
+        }),
+      ),
     );
+    if (tasks.some((t) => t.confirm === true)) {
+      lines.push(
+        `A task with needs_confirmation starts only after a person taps ${CONFIRM_OPTIONS[0]} on a question that run_task posts in the chat, showing the task and its payload. You cannot answer or skip that question, and nothing else counts as the tap: call run_task once, then tell the person what it returned.`,
+      );
+    }
   }
   if (events.length > 0) {
     lines.push(

@@ -94,6 +94,12 @@ reports an event; it never starts a `chat` task, a paused task or one with
 it publishes also ends the waits of runs that wait for it, so do not list a type a task
 waits on as an approval unless chat may approve.
 
+For a task in the action's `confirm`, the request is not enough: the daemon posts a
+question in the chat, and only a person's tap on **Start** starts the task
+([Confirming with a tap](../tasks/chat.md#confirming-with-a-tap)). The question shows
+the task and its payload as the daemon will pass them; the assistant cannot answer it,
+and no event other than the answer to that question counts.
+
 A task with `chat: false` is never started by anything a chat conversation set off,
 however many steps later, and a run of it never resumes on such an event. The daemon
 tracks this with the event's `origin` and enforces it in code, whatever the model was
