@@ -1,4 +1,3 @@
-import { readFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 
 import { parse as parseYaml } from 'yaml';
@@ -27,6 +26,7 @@ import {
 import { formatIssue } from './format.js';
 import { lintIssues } from './lint.js';
 import { loadConnectors, loadTasks, parseTasks, type ConfigIssue } from './load.js';
+import { readConfigText } from './read-file.js';
 
 export type FileKind = 'tasks' | 'agent' | 'connector' | 'unknown';
 
@@ -48,7 +48,7 @@ export type FileCheck =
 export function checkConfigFile(path: string): FileCheck[] {
   let text: string;
   try {
-    text = readFileSync(path, 'utf8');
+    text = readConfigText(path);
   } catch (err) {
     const message = errorMessage(err);
     return [fail(path, 'unknown', [{ path: '', message: `cannot read file: ${message}` }])];

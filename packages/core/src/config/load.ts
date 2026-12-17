@@ -1,4 +1,4 @@
-import { readdirSync, readFileSync, statSync } from 'node:fs';
+import { readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { parse as parseYaml } from 'yaml';
@@ -8,6 +8,7 @@ import { errorMessage } from '../errors.js';
 import { loadManifestFile, type ConnectorConfig } from './connector.js';
 import { locateIssues } from './locate.js';
 import { TasksFile, type TaskConfig, type TasksFileConfig } from './schema.js';
+import { readConfigText } from './read-file.js';
 
 export interface ConfigIssue {
   /** Dotted/indexed path like `tasks[1].trigger.filter`; empty for file-level problems. */
@@ -66,7 +67,7 @@ export function parseTasks(text: string, file: string): LoadResult {
 export function loadTasksFile(path: string): LoadResult {
   let text: string;
   try {
-    text = readFileSync(path, 'utf8');
+    text = readConfigText(path);
   } catch (err) {
     const message = errorMessage(err);
     return {

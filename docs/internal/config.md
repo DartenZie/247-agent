@@ -19,7 +19,11 @@ tasks files in file order and refuses a task name defined twice (`duplicate task
 "<n>" (also defined in <file>)`, on the later file) and a connector name defined twice
 (inline manifests first). At least one tasks file must be found (`no tasks files
 found`). Pollers are checked against their target connector here too (unknown, serves
-no ops, op not in `ops`).
+no ops, op not in `ops`). Every configuration file (`agent.yaml`, a tasks file, a
+manifest) is read by `readConfigText` (`config/read-file.ts`): opened without blocking
+and refused unread when it is not a regular file (`not a regular file (a FIFO): not
+read`), so a FIFO or a device named as configuration cannot hang a start, a reload or
+`oa validate`.
 
 Relative paths resolve against the directory of `agent.yaml`: `db`, `socket`, every
 `tasks` and string `connectors` entry, `defaults.agent.work_dir`, `secrets.path` and

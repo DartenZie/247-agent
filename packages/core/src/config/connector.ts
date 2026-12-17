@@ -1,4 +1,3 @@
-import { readFileSync } from 'node:fs';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 
 import { parse as parseYaml } from 'yaml';
@@ -12,6 +11,7 @@ import { collectTemplateRefs } from '../expr/template.js';
 import { timerDuration } from './duration.js';
 import { issuesFromZod, type ConfigIssue } from './load.js';
 import { validateEventType } from './validators.js';
+import { readConfigText } from './read-file.js';
 
 const NAME = /^[a-z][a-z0-9_-]*$/;
 
@@ -346,7 +346,7 @@ export function parseManifest(doc: unknown, file: string): ConnectorLoadResult {
 export function loadManifestFile(path: string): ConnectorLoadResult {
   let doc: unknown;
   try {
-    doc = parseYaml(readFileSync(path, 'utf8'));
+    doc = parseYaml(readConfigText(path));
   } catch (err) {
     const message = errorMessage(err);
     return {

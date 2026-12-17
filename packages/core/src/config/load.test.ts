@@ -1,7 +1,13 @@
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
 import { describe, expect, it } from 'vitest';
 
+import { checkConfigFile } from './check.js';
 import { formatLoadResult } from './format.js';
-import { loadTasksFile, parseTasks } from './load.js';
+import { loadConnectors, loadTasks, loadTasksFile, parseTasks } from './load.js';
 
 const EXAMPLE = new URL('../../../../docs/examples/website-updates.yaml', import.meta.url).pathname;
 
@@ -29,6 +35,34 @@ describe('loadTasksFile', () => {
     expect(r.ok).toBe(false);
     expect(formatLoadResult(r)).toEqual([expect.stringMatching(/cannot read file/)]);
   });
+});
+
+describe('special files', () => {
+  it('refuses a FIFO as a tasks file, a manifest or agent.yaml, and never opens it to read', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'oa-load-fifo-'));
+    try {
+      mkdirSync(join(dir, 'tasks.d'));
+      mkdirSync(join(dir, 'connectors.d'));
+      execFileSync('mkfifo', [join(dir, 'tasks.d', 'pipe.yaml')]);
+      execFileSync('mkfifo', [join(dir, 'connectors.d', 'pipe.yaml')]);
+      execFileSync('mkfifo', [join(dir, 'agent.yaml')]);
+      const notRegular = /not a regular file/;
+      // Reading a FIFO without a writer would block: each call returning is the test.
+      const tasks = loadTasks([join(dir, 'tasks.d')]);
+      expect(formatLoadResult(tasks.files[0] ?? loadTasksFile(''))).toEqual([
+        expect.stringMatching(notRegular),
+      ]);
+      const manifests = loadConnectors([join(dir, 'connectors.d')]);
+      expect(JSON.stringify(manifests.files)).toMatch(notRegular);
+      expect(JSON.stringify(checkConfigFile(join(dir, 'agent.yaml')))).toMatch(notRegular);
+      writeFileSync(join(dir, 'tasks.yaml'), 'tasks: []\n');
+      expect(formatLoadResult(loadTasksFile(join(dir, 'tasks.yaml')))).not.toEqual([
+        expect.stringMatching(notRegular),
+      ]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 5000);
 });
 
 describe('parseTasks', () => {
