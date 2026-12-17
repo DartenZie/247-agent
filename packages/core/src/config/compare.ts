@@ -13,11 +13,12 @@ import type { AgentFileConfig } from './agent.js';
 import { triggerTypes, typePatternsOverlap } from '../actions/chat-allow.js';
 import { chatReach, chatSide, compareChatTask, compareVeto, startable } from './compare-chat.js';
 import {
+  argsText,
   compareFacts,
+  narrowingArg,
   profileTask,
-  READING_FIELDS,
-  type Fact,
-  type StepRest,
+  type FactChange,
+  type StepProfile,
   type TaskProfile,
 } from './compare-facts.js';
 import {
@@ -31,6 +32,8 @@ import {
   quoteLong,
   show,
   showCap,
+  showLong,
+  showPair,
   sortChanges,
   type ChangeDraft,
   type ChangeLevel,
@@ -112,25 +115,99 @@ function pathList(paths: readonly string[]): string {
     : shown;
 }
 
-/** The leaves of `a` and `b` that differ, objects descended (arrays are leaves), with values. */
+/** One leaf of a configuration that differs between two trees, with both values. */
+interface Leaf {
+  segs: (string | number)[];
+  old: unknown;
+  new: unknown;
+}
+
+/**
+ * The leaves of `a` and `b` that differ, with values: two objects are descended, and two
+ * lists of objects of one length item by item; anything else (a list of strings, a value
+ * set or unset) is one leaf. `stop` keeps a path whole.
+ */
 function diffLeaves(
   a: unknown,
   b: unknown,
-  stop: (path: string) => boolean,
+  stop: (path: string) => boolean = () => false,
   segs: (string | number)[] = [],
-  out: { segs: (string | number)[]; old: unknown; new: unknown }[] = [],
-): typeof out {
+  out: Leaf[] = [],
+): Leaf[] {
   if (canonical(a) === canonical(b)) {
     return out;
   }
   const path = configPath(segs);
-  if (!stop(path) && (isRecord(a) || a === undefined) && (isRecord(b) || b === undefined)) {
-    const keys = new Set([...Object.keys(a ?? {}), ...Object.keys(b ?? {})]);
+  if (!stop(path) && isRecord(a) && isRecord(b)) {
+    const keys = new Set([...Object.keys(a), ...Object.keys(b)]);
     for (const k of [...keys].sort()) {
-      diffLeaves(a?.[k], b?.[k], stop, [...segs, k], out);
+      diffLeaves(a[k], b[k], stop, [...segs, k], out);
     }
+  } else if (
+    !stop(path) &&
+    Array.isArray(a) &&
+    Array.isArray(b) &&
+    a.length === b.length &&
+    a.every(isRecord) &&
+    b.every(isRecord)
+  ) {
+    a.forEach((x, i) => diffLeaves(x, b[i], stop, [...segs, i], out));
   } else {
     out.push({ segs, old: a, new: b });
+  }
+  return out;
+}
+
+/** Whether config path `path` is `prefix` or lies under it. */
+function under(path: string, prefix: string): boolean {
+  return (
+    path === prefix ||
+    path.startsWith(`${prefix}.`) ||
+    path.startsWith(`${prefix}[`) ||
+    prefix === ''
+  );
+}
+
+/** A value of a leaf, masked: under a credential-named key a literal is hidden. */
+function masked(segs: readonly (string | number)[], v: unknown): unknown {
+  const named = segs.some((x) => typeof x === 'string' && secretName(x));
+  return typeof v === 'string' && named ? maskValue(v) : maskDeep(v);
+}
+
+/** The two values of a leaf for an `old → new` line, masked, from where they differ. */
+function pairValue(segs: readonly (string | number)[], a: unknown, b: unknown): [string, string] {
+  return showPair(masked(segs, a), masked(segs, b));
+}
+
+/**
+ * The floor: a line with the old and the new value for every leaf no other line shows, so
+ * nothing that changed is left out or named only by its path. `at` prefixes each path.
+ */
+function floorLines(
+  leaves: readonly Leaf[],
+  at: string,
+  shown: readonly string[],
+  unshown: readonly string[],
+  kind: string,
+): ChangeDraft[] {
+  const out: ChangeDraft[] = [];
+  for (const leaf of leaves) {
+    const rel = configPath(leaf.segs);
+    const path = at === '' ? rel : rel === '' ? at : `${at}.${rel}`;
+    const claimed =
+      shown.some((s) => under(path, s)) && !unshown.some((s) => under(path, s) || under(s, path));
+    if (claimed) {
+      continue;
+    }
+    const [was, now] = pairValue(leaf.segs, leaf.old, leaf.new);
+    out.push({
+      level: 'changed',
+      kind,
+      path,
+      needs_reading: true,
+      shows: [path],
+      message: `${path}: ${was} → ${now}; needs reading`,
+    });
   }
   return out;
 }
@@ -149,11 +226,6 @@ interface SandboxLike {
   network?: { allow: string[] } | undefined;
 }
 
-/** An argument list for a message, masked: `none` when empty. */
-function argsText(args: readonly string[]): string {
-  return args.length === 0 ? 'none' : quoteLong(maskArgv(args).join(' '));
-}
-
 /** What a sandbox change opens or closes; `at` prefixes each message. */
 function compareSandbox(at: string, o: SandboxLike, n: SandboxLike, kind: string): ChangeDraft[] {
   const out: ChangeDraft[] = [];
@@ -162,6 +234,7 @@ function compareSandbox(at: string, o: SandboxLike, n: SandboxLike, kind: string
       level,
       kind,
       path: at,
+      shows: [at],
       message: `${at}: ${message}`,
       ...(items === undefined ? {} : { items }),
     });
@@ -192,8 +265,17 @@ function compareSandbox(at: string, o: SandboxLike, n: SandboxLike, kind: string
     }
   }
   if (canonical(o.extra_args) !== canonical(n.extra_args)) {
-    // Arguments to bwrap itself can undo any other setting: every change widens.
-    add('widened', `extra_args ${argsText(o.extra_args)} → ${argsText(n.extra_args)}`);
+    // Arguments to bwrap itself can undo any other setting: every change widens, except
+    // one that only adds `--unshare-*`, which takes something away.
+    const rest = (a: readonly string[]): string => canonical(a.filter((x) => !narrowingArg(x)));
+    const unshares = (a: readonly string[]): string[] => a.filter(narrowingArg);
+    const onlyAdded =
+      rest(o.extra_args) === rest(n.extra_args) &&
+      unshares(o.extra_args).every((x) => unshares(n.extra_args).includes(x));
+    add(
+      onlyAdded ? 'narrowed' : 'widened',
+      `extra_args ${argsText(o.extra_args)} → ${argsText(n.extra_args)}`,
+    );
   }
   if (o.network !== undefined && n.network === undefined) {
     add('widened', 'network allowlist removed: the program has the host network');
@@ -247,88 +329,6 @@ const TASK_ENVELOPE: readonly Envelope[] = [
   },
 ];
 
-/** The fields of a task the facts, the envelope and the chat rows cover. */
-const TASK_COVERED = new Set(['name', 'action', 'trigger', 'budget', 'timeout', 'retry', 'chat']);
-
-/** Task fields whose change is routing or templating a person must read. */
-const TASK_READING = /^(emit|state_updates)\b/;
-
-/** A fact change as a message. */
-function factMessage(gained: boolean, f: Fact, was: Fact | undefined): string {
-  const head =
-    was !== undefined
-      ? `now ${f.text} (was: ${was.text})`
-      : `${gained ? 'now' : 'no longer'} ${f.text}`;
-  return f.reading === true && gained ? `${head}; needs reading` : head;
-}
-
-/** Steps whose rest differs, paired by kind: a changed step, or one added or removed. */
-/** `a shell step`, `an agent step`. */
-function stepNoun(kind: string): string {
-  return `${/^[aeiou]/.test(kind) ? 'an' : 'a'} ${kind} step`;
-}
-
-function compareRests(before: readonly StepRest[], after: readonly StepRest[]): ChangeDraft[] {
-  const left = [...before];
-  const gained: StepRest[] = [];
-  for (const r of after) {
-    const i = left.findIndex((x) => x.key === r.key);
-    if (i === -1) {
-      gained.push(r);
-    } else {
-      left.splice(i, 1);
-    }
-  }
-  const out: ChangeDraft[] = [];
-  for (const g of gained) {
-    const i =
-      left.findIndex((l) => l.kind === g.kind && l.at === g.at) === -1
-        ? left.findIndex((l) => l.kind === g.kind)
-        : left.findIndex((l) => l.kind === g.kind && l.at === g.at);
-    const was = i === -1 ? undefined : left.splice(i, 1)[0];
-    if (was === undefined) {
-      const reading = g.kind !== 'wait';
-      out.push({
-        level: 'changed',
-        kind: 'task.step',
-        path: g.at,
-        ...(reading ? { needs_reading: true as const } : {}),
-        message: `${g.at}: ${stepNoun(g.kind)} added${reading ? ', needs reading' : ''}: ${g.text}`,
-      });
-      continue;
-    }
-    const fields = [...new Set([...Object.keys(was.fields), ...Object.keys(g.fields)])]
-      .filter((k) => canonical(was.fields[k]) !== canonical(g.fields[k]))
-      .sort();
-    const reading = fields.some((f) => READING_FIELDS.has(f));
-    const details = fields.map((f) => {
-      const a = was.fields[f];
-      const b = g.fields[f];
-      const scalar = (v: unknown): boolean =>
-        v === undefined || typeof v === 'number' || typeof v === 'boolean' || typeof v === 'string';
-      return !READING_FIELDS.has(f) && !secretName(f) && scalar(a) && scalar(b)
-        ? `${f} ${show(maskDeep(a))} → ${show(maskDeep(b))}`
-        : f;
-    });
-    out.push({
-      level: 'changed',
-      kind: 'task.step',
-      path: g.at,
-      ...(reading ? { needs_reading: true as const } : {}),
-      message: `${g.at}: ${stepNoun(g.kind)} changed: ${details.join(', ')}${reading ? '; needs reading' : ''}: ${g.text}`,
-    });
-  }
-  for (const l of left) {
-    out.push({
-      level: 'changed',
-      kind: 'task.step',
-      path: l.at,
-      message: `${l.at}: ${stepNoun(l.kind)} removed: ${l.text}`,
-    });
-  }
-  return out;
-}
-
 /** What the chat connector publishes for what people write and tap. */
 const CHAT_EVENT_TYPES = ['chat.message', 'chat.reply'];
 
@@ -376,8 +376,8 @@ function describeNewTask(
       : t.kind === 'event'
         ? `event ${quoteList(t.type_any ?? (t.type === undefined ? [] : [t.type]))}${t.filter === undefined ? '' : ` filtered by ${quoteLong(t.filter)}`}`
         : 'manual';
-  const can = p.facts.filter((f) => f.kind !== 'task.trigger').map((f) => f.text);
-  const runs = p.rests.map((r) => r.text);
+  const can = [...new Set(p.steps.flatMap((x) => x.facts.map((f) => f.text)))];
+  const runs = p.steps.filter((x) => x.kind !== 'sequence' && x.kind !== 'chat').map((x) => x.text);
   return [`trigger ${trigger}`, ...can, ...runs, chatReachOf(task.name, tree, defaults)].join('; ');
 }
 
@@ -395,8 +395,10 @@ function secretRefs(
     }
   };
   for (const [name, p] of profiles) {
-    for (const s of p.secrets) {
-      add([s.name], `task ${quote(name)} (${s.dest})`);
+    for (const step of p.steps) {
+      for (const s of step.secrets) {
+        add([s.name], `task ${quote(name)} (${s.dest})`);
+      }
     }
   }
   for (const c of tree.connectors) {
@@ -508,7 +510,7 @@ function compareAgentFile(o: ConfigTree, n: ConfigTree): ChangeDraft[] {
       path,
       message: cap
         ? `${path}: ${showCap(leaf.old)} → ${showCap(leaf.new)}`
-        : `${path}: ${showMasked(leaf.segs, leaf.old)} → ${showMasked(leaf.segs, leaf.new)}`,
+        : `${path}: ${pairValue(leaf.segs, leaf.old, leaf.new).join(' → ')}`,
     });
   }
   return out;
@@ -538,7 +540,85 @@ function describeConnector(c: ConnectorConfig): string {
   const env = Object.keys(c.env)
     .sort()
     .map((k) => `${quote(k)}=${showMasked([k], c.env[k])}`);
-  return `added: transport ${c.transport}, ${runs}${ops}${sandbox}${env.length > 0 ? `; env ${env.join(', ')}` : ''}`;
+  const config = Object.keys(c.config).length > 0 ? `; config ${showLong(maskDeep(c.config))}` : '';
+  return `added: transport ${c.transport}, ${runs}${ops}${sandbox}${env.length > 0 ? `; env ${env.join(', ')}` : ''}${config}`;
+}
+
+/** Whether a manifest runs a bundled connector, by its launcher. */
+function bundled(c: ConnectorConfig, name: string): boolean {
+  const first = c.exec?.[0] ?? '';
+  return first.slice(first.lastIndexOf('/') + 1) === `247-agent-connector-${name}`;
+}
+
+/** How hard a webhook route's `verify` is to pass: a signature over a token over nothing. */
+const VERIFY_STRENGTH: Readonly<Record<string, number>> = {
+  none: 0,
+  token: 1,
+  gitlab: 1,
+  hmac: 2,
+  github: 2,
+  slack: 2,
+  stripe: 2,
+};
+
+/**
+ * What opens the bundled webhook connector: a listener beyond the loopback address, and a
+ * route whose requests are checked less, or a new route. Paths relative to the manifest.
+ */
+function compareWebhook(a: ConnectorConfig, b: ConnectorConfig): ChangeDraft[] {
+  const out: ChangeDraft[] = [];
+  const host = (c: ConnectorConfig): string | undefined => {
+    const l = c.config.listen;
+    if (isRecord(l) && l.path !== undefined) {
+      return undefined;
+    }
+    return isRecord(l) && typeof l.host === 'string' ? l.host : '127.0.0.1';
+  };
+  const ha = host(a);
+  const hb = host(b);
+  if (hb !== undefined && !LOOPBACK.test(hb) && (ha === undefined || LOOPBACK.test(ha))) {
+    out.push({
+      level: 'widened',
+      kind: 'connector.listen',
+      shows: ['config.listen.host'],
+      message: `config.listen.host: ${ha === undefined ? 'a socket' : quote(ha)} → ${quote(hb)}: listens beyond the loopback address`,
+    });
+  }
+  const routes = (c: ConnectorConfig): Values[] =>
+    Array.isArray(c.config.routes) ? c.config.routes.filter(isRecord) : [];
+  const ra = routes(a);
+  const kind = (r: Values | undefined): string =>
+    isRecord(r?.verify) && typeof r.verify.kind === 'string' ? r.verify.kind : 'none';
+  routes(b).forEach((r, i) => {
+    const was = ra.find((x) => x.path === r.path);
+    const path = `config.routes[${String(i)}].verify`;
+    if (was === undefined) {
+      out.push({
+        level: 'widened',
+        kind: 'connector.route',
+        message: `route ${quote(r.path)} added: requests to it become events ${quote(r.event)}, checked by ${quote(kind(r))}`,
+      });
+      return;
+    }
+    const sa = VERIFY_STRENGTH[kind(was)] ?? 0;
+    const sb = VERIFY_STRENGTH[kind(r)] ?? 0;
+    if (sb !== sa) {
+      out.push({
+        level: sb < sa ? 'widened' : 'narrowed',
+        kind: 'connector.route',
+        ...(ra.indexOf(was) === i ? { shows: [path] } : {}),
+        message: `${path}: route ${quote(r.path)} checks requests by ${kind(r)} now (was ${kind(was)})`,
+      });
+    }
+  });
+  for (const r of ra.filter((x) => !routes(b).some((y) => y.path === x.path))) {
+    out.push({
+      level: 'narrowed',
+      kind: 'connector.route',
+      message: `route ${quote(r.path)} removed`,
+    });
+  }
+  return out;
 }
 
 /** Who may answer a chat connector's questions and which chats it relays: by id, as sets. */
@@ -607,11 +687,15 @@ function compareChatAccess(a: ConnectorConfig, b: ConnectorConfig): ChangeDraft[
       items: removed,
     });
   }
-  return out;
+  return out.map((d) => ({
+    ...d,
+    shows: [
+      d.message.startsWith('config.allowed_chat_ids')
+        ? 'config.allowed_chat_ids'
+        : 'config.approvers',
+    ],
+  }));
 }
-
-/** Manifest fields compared by their own rules, left out of the `changed:` path list. */
-const CONNECTOR_OWN = /^(exec|sandbox|ops|env|config\.(approvers|allowed_chat_ids))\b/;
 
 function compareConnectors(
   o: ConfigTree,
@@ -639,23 +723,17 @@ function compareConnectors(
     }
     const { file: _a, ...a } = ca;
     const { file: _b, ...b } = cb;
-    const paths = diffPaths(a, b, 2);
-    if (paths.length === 0) {
+    const leaves = diffLeaves(a, b);
+    if (leaves.length === 0) {
       continue;
     }
     report.changed.push(name);
-    const rest = paths.filter((p) => !CONNECTOR_OWN.test(p));
-    if (rest.length > 0) {
-      put(name, {
-        level: 'changed',
-        kind: 'connector.changed',
-        message: `changed: ${pathList(rest)}`,
-      });
-    }
+    const lines: ChangeDraft[] = [];
     if (canonical(ca.exec) !== canonical(cb.exec) || ca.builtin !== cb.builtin) {
-      put(name, {
+      lines.push({
         level: 'widened',
         kind: 'connector.exec',
+        shows: ['exec', 'builtin'],
         message: `runs another program: ${execText(ca)} → ${execText(cb)}`,
       });
     }
@@ -663,47 +741,59 @@ function compareConnectors(
       const keys = [...new Set([...Object.keys(ca.env), ...Object.keys(cb.env)])]
         .filter((k) => ca.env[k] !== cb.env[k])
         .sort();
-      put(name, {
+      lines.push({
         level: 'changed',
         kind: 'connector.env',
         needs_reading: true,
-        message: `env changed, needs reading: ${keys.map((k) => `${quote(k)} ${showMasked([k], ca.env[k])} → ${showMasked([k], cb.env[k])}`).join(', ')}`,
+        shows: ['env'],
+        message: `env changed, needs reading: ${keys.map((k) => `${quote(k)} ${pairValue([k], ca.env[k], cb.env[k]).join(' → ')}`).join(', ')}`,
         items: keys,
       });
     }
-    for (const d of compareChatAccess(ca, cb)) {
-      put(name, d);
+    lines.push(...compareChatAccess(ca, cb));
+    if (bundled(ca, 'webhook') || bundled(cb, 'webhook')) {
+      lines.push(...compareWebhook(ca, cb));
+    }
+    const emitsAdded = cb.emits.filter((t) => !ca.emits.includes(t));
+    const emitsGone = ca.emits.filter((t) => !cb.emits.includes(t));
+    if (emitsAdded.length > 0) {
+      lines.push({
+        level: 'widened',
+        kind: 'connector.emits',
+        shows: ['emits'],
+        message: `emits now also ${quoteList(emitsAdded)}`,
+        items: emitsAdded,
+      });
+    }
+    if (emitsGone.length > 0) {
+      // `emits` documents what it sends; fewer listed is not known to send less.
+      lines.push({
+        level: 'changed',
+        kind: 'connector.emits',
+        shows: ['emits'],
+        message: `emits no longer lists ${quoteList(emitsGone)}`,
+        items: emitsGone,
+      });
     }
     const opsA = opsOf(ca);
     const opsB = opsOf(cb);
     if (canonical(opsA) !== canonical(opsB)) {
+      const ops = (d: Omit<ChangeDraft, 'kind' | 'shows'>): void => {
+        lines.push({ ...d, kind: 'connector.ops', shows: ['ops'] });
+      };
       if (opsB.includes('*')) {
-        put(name, {
-          level: 'widened',
-          kind: 'connector.ops',
-          message: 'now serves every op its server lists',
-        });
+        ops({ level: 'widened', message: 'now serves every op its server lists' });
       } else if (opsA.includes('*')) {
-        put(name, {
-          level: 'narrowed',
-          kind: 'connector.ops',
-          message: `now serves only ${quoteList(opsB)}`,
-        });
+        ops({ level: 'narrowed', message: `now serves only ${quoteList(opsB)}` });
       } else {
         const added = opsB.filter((x) => !opsA.includes(x));
         const removed = opsA.filter((x) => !opsB.includes(x));
         if (added.length > 0) {
-          put(name, {
-            level: 'widened',
-            kind: 'connector.ops',
-            message: `now serves ${quoteList(added)}`,
-            items: added,
-          });
+          ops({ level: 'widened', message: `now serves ${quoteList(added)}`, items: added });
         }
         if (removed.length > 0) {
-          put(name, {
+          ops({
             level: 'narrowed',
-            kind: 'connector.ops',
             message: `no longer serves ${quoteList(removed)}`,
             items: removed,
           });
@@ -711,12 +801,19 @@ function compareConnectors(
       }
     }
     const none: SandboxLike = { backend: 'none', extra_args: [], ro_binds: [], rw_binds: [] };
-    for (const d of compareSandbox(
-      'sandbox',
-      ca.sandbox ?? none,
-      cb.sandbox ?? none,
-      'connector.sandbox',
-    )) {
+    lines.push(
+      ...compareSandbox('sandbox', ca.sandbox ?? none, cb.sandbox ?? none, 'connector.sandbox'),
+    );
+    lines.push(
+      ...floorLines(
+        leaves,
+        '',
+        lines.flatMap((d) => d.shows ?? []),
+        [],
+        'connector.value',
+      ),
+    );
+    for (const d of lines) {
       put(name, d);
     }
   }
@@ -910,15 +1007,17 @@ function compareFiles(
       continue;
     }
     if (b.state === 'runtime') {
-      put(
-        written,
-        {
-          level: 'widened',
-          kind: 'file.runtime',
-          message: `${b.exact ? 'is' : 'lies in'} ${b.why}: not read (${who})`,
-        },
-        'tree',
-      );
+      const what = `${b.exact ? 'is' : 'lies in'} ${b.why}${b.why.endsWith('never read') ? '' : ': not read'}`;
+      if (ro.length > 0 && a.state === 'runtime' && a.why === b.why) {
+        // The old tree referred to it as well: nothing new, but still not compared.
+        notCompared.push({ file: written, reason: `${what} (${who})` });
+      } else {
+        put(
+          written,
+          { level: 'widened', kind: 'file.runtime', message: `${what} (${who})` },
+          'tree',
+        );
+      }
       continue;
     }
     if (a.state === 'unreadable' || b.state === 'unreadable') {
@@ -1079,6 +1178,322 @@ function compareFiles(
   return out;
 }
 
+/** `a shell step`, `an agent step`. */
+function stepNoun(kind: string): string {
+  return `${/^[aeiou]/.test(kind) ? 'an' : 'a'} ${kind} step`;
+}
+
+/** The steps of two profiles paired: equal steps first, then by kind, place and connector. */
+function pairSteps(
+  before: readonly StepProfile[],
+  after: readonly StepProfile[],
+): {
+  pairs: { x: StepProfile; y: StepProfile }[];
+  added: StepProfile[];
+  removed: StepProfile[];
+  reordered: boolean;
+} {
+  const left = before.map((s, i) => ({ s, i }));
+  const pairs: { x: StepProfile; y: StepProfile; i: number; j: number }[] = [];
+  const rest: { y: StepProfile; j: number }[] = [];
+  after.forEach((y, j) => {
+    let k = left.findIndex(({ s }) => s.whole === y.whole && s.at === y.at);
+    if (k === -1) {
+      k = left.findIndex(({ s }) => s.whole === y.whole);
+    }
+    const hit = k === -1 ? undefined : left.splice(k, 1)[0];
+    if (hit === undefined) {
+      rest.push({ y, j });
+    } else {
+      pairs.push({ x: hit.s, y, i: hit.i, j });
+    }
+  });
+  const added: StepProfile[] = [];
+  for (const { y, j } of rest) {
+    const same = left.filter(({ s }) => s.kind === y.kind);
+    const pick =
+      same.find(({ s }) => s.at === y.at) ??
+      same.find(
+        ({ s }) =>
+          canonical([s.fields.connector, s.fields.op]) ===
+          canonical([y.fields.connector, y.fields.op]),
+      ) ??
+      same[0];
+    if (pick === undefined) {
+      added.push(y);
+    } else {
+      left.splice(left.indexOf(pick), 1);
+      pairs.push({ x: pick.s, y, i: pick.i, j });
+    }
+  }
+  pairs.sort((p, q) => p.j - q.j);
+  const reordered = pairs.some((p, k) => k > 0 && p.i < (pairs[k - 1]?.i ?? -1));
+  return {
+    pairs: pairs.map(({ x, y }) => ({ x, y })),
+    added,
+    removed: left.map(({ s }) => s),
+    reordered,
+  };
+}
+
+/** A fact change of a step at `at` (or of the task, at `''`) as a draft. */
+function factDraft(c: FactChange, at: string): ChangeDraft {
+  return {
+    level: c.level,
+    kind: c.fact.kind,
+    message: `${at === '' || at === 'action' ? '' : `${at}: `}${c.message}`,
+    shows: c.fact.src.map((x) => (at === '' ? x : `${at}.${x}`)),
+    ...(c.fact.reading === true && c.level === 'changed' ? { needs_reading: true as const } : {}),
+    ...(c.fact.items === undefined ? {} : { items: c.fact.items }),
+  };
+}
+
+/** An agent step that moves to another connector: one line, widened when it is less confined. */
+function agentMove(
+  from: string,
+  to: string,
+  o: ConfigTree,
+  n: ConfigTree,
+  at: string,
+): ChangeDraft {
+  const none: SandboxLike = { backend: 'none', extra_args: [], ro_binds: [], rw_binds: [] };
+  const ma = o.connectors.find((c) => c.name === from);
+  const mb = n.connectors.find((c) => c.name === to);
+  const wider = compareSandbox('sandbox', ma?.sandbox ?? none, mb?.sandbox ?? none, 'x').filter(
+    (d) => d.level === 'widened',
+  );
+  const head = `${at === 'action' ? '' : `${at}: `}the agent moves from connector ${quote(from)} to ${quote(to)}`;
+  return {
+    level: wider.length > 0 ? 'widened' : 'changed',
+    kind: 'task.agent',
+    shows: [`${at}.connector`],
+    message:
+      wider.length > 0
+        ? `${head}, which is less confined: ${wider.map((d) => d.message.replace(/^sandbox: /, '')).join('; ')}`
+        : head,
+  };
+}
+
+/** Whether a manual param's new definition takes more than the old one, or is new. */
+function looserParam(old: unknown, now: unknown): boolean {
+  if (!isRecord(now)) {
+    return false;
+  }
+  if (!isRecord(old)) {
+    return true;
+  }
+  const { description: _a, ...a } = old;
+  const { description: _b, ...b } = now;
+  if (canonical(a) === canonical(b)) {
+    return false;
+  }
+  const tighter =
+    Object.entries(a).every(([k, v]) => canonical(b[k]) === canonical(v)) &&
+    Object.keys(b).every((k) => k in a || k === 'enum' || (k === 'required' && b[k] === true));
+  return !tighter;
+}
+
+/** Whether a chat task of `tree` may start task `name` with `run_task`. */
+function chatStarts(name: string, tree: ConfigTree, defaults: Values): boolean {
+  const side = chatSide(tree.tasks, defaults);
+  return tree.tasks.some(
+    (t) => t.action.kind === 'chat' && startable(t.action, side).includes(name),
+  );
+}
+
+interface TaskSides {
+  name: string;
+  a: TaskConfig;
+  b: TaskConfig;
+  pa: TaskProfile;
+  pb: TaskProfile;
+  o: ConfigTree;
+  n: ConfigTree;
+  normO: <T>(v: T) => T;
+  normN: <T>(v: T) => T;
+  /** What the chat section's lines for this task show. */
+  chatShows: readonly string[];
+  secretMove(gained: boolean, secret: string, dest: string): void;
+}
+
+/** Whatever the comparison's caller files a draft under. */
+interface TaskLine {
+  d: ChangeDraft;
+  section: ChangeSection;
+  /** A line of the chat action: its subject is the chat task. */
+  chat?: true;
+}
+
+/**
+ * One task in both trees: its trigger, its steps pair by pair, its limits and envelope,
+ * then the floor, a line with both values for every leaf no other line shows.
+ */
+function compareTask(t: TaskSides): TaskLine[] {
+  const out: TaskLine[] = [];
+  const push = (d: ChangeDraft, section: ChangeSection = 'tasks', chat = false): void => {
+    out.push({ d, section, ...(chat ? { chat: true as const } : {}) });
+  };
+  const unshown: string[] = [];
+  const who = (dest: string): string => `task ${quote(t.name)} (${dest})`;
+  for (const d of compareVeto(t.a, t.b)) {
+    push(d, 'chat');
+  }
+  const trigger = compareFacts(t.pa.trigger, t.pb.trigger);
+  unshown.push(...trigger.unshown);
+  for (const c of trigger.changes) {
+    push(factDraft(c, ''));
+  }
+  const { pairs, added, removed, reordered } = pairSteps(t.pa.steps, t.pb.steps);
+  const changed = pairs.filter(({ x, y }) => x.whole !== y.whole);
+  for (const { x, y } of changed) {
+    const facts = compareFacts(x.facts, y.facts);
+    unshown.push(...facts.unshown.map((p) => `${y.at}.${p}`));
+    for (const c of facts.changes) {
+      push(factDraft(c, y.at), c.fact.kind.startsWith('chat.') ? 'chat' : 'tasks');
+    }
+    if (x.connector !== undefined && y.connector !== undefined && x.connector !== y.connector) {
+      push(agentMove(x.connector, y.connector, t.o, t.n, y.at));
+    }
+    const plain = (s: { name: string; dest: string }): string =>
+      `${s.name}\0${s.dest.replace(/ at \S+$/, '')}`;
+    const had = new Set(x.secrets.map(plain));
+    const has = new Set(y.secrets.map(plain));
+    for (const s of y.secrets.filter((z) => !had.has(plain(z)))) {
+      t.secretMove(true, s.name, who(s.dest));
+    }
+    for (const s of x.secrets.filter((z) => !has.has(plain(z)))) {
+      t.secretMove(false, s.name, who(s.dest));
+    }
+  }
+  for (const y of added) {
+    const reading = y.kind !== 'wait';
+    push({
+      level: 'changed',
+      kind: 'task.step',
+      path: y.at,
+      shows: [y.at],
+      ...(reading ? { needs_reading: true as const } : {}),
+      message: `${y.at}: ${stepNoun(y.kind)} added${reading ? ', needs reading' : ''}: ${y.text}; in full: ${showLong(maskDeep(y.fields))}`,
+    });
+    for (const c of compareFacts([], y.facts).changes) {
+      push(factDraft(c, y.at), c.fact.kind.startsWith('chat.') ? 'chat' : 'tasks');
+    }
+    for (const s of y.secrets) {
+      t.secretMove(true, s.name, who(s.dest));
+    }
+  }
+  for (const x of removed) {
+    // A step that went away may have been a check: not known to narrow.
+    push({
+      level: 'changed',
+      kind: 'task.step',
+      path: x.at,
+      needs_reading: true,
+      message: `${x.at}: ${stepNoun(x.kind)} removed, needs reading: ${x.text}`,
+    });
+    for (const c of compareFacts(x.facts, []).changes) {
+      push(factDraft(c, x.at), c.fact.kind.startsWith('chat.') ? 'chat' : 'tasks');
+    }
+    for (const s of x.secrets) {
+      t.secretMove(false, s.name, who(s.dest));
+    }
+  }
+  for (const [key, lb] of t.pb.limits) {
+    const la = t.pa.limits.get(key);
+    if (la !== undefined && la.value !== lb.value) {
+      push({
+        level: capLevel(la.value, lb.value),
+        kind: 'task.limit',
+        shows: t.pb.steps.map((s) => `${s.at}.${lb.field}`),
+        message: `${key}: ${showCap(la.value)} → ${showCap(lb.value)}${lb.from === undefined ? '' : ` (from ${lb.from})`}`,
+      });
+    }
+  }
+  for (const row of TASK_ENVELOPE) {
+    const x = row.own(t.a) ?? row.fallback(t.o.raw, t.a);
+    const y = row.own(t.b) ?? row.fallback(t.n.raw, t.b);
+    if (canonical(x) !== canonical(y)) {
+      const source =
+        row.from !== undefined && row.own(t.b) === undefined ? ` (from ${row.from})` : '';
+      push({
+        level: row.cap ? capLevel(x, y) : 'changed',
+        kind: row.cap ? 'task.limit' : 'task.setting',
+        path: row.field,
+        shows: [row.field],
+        message: `${row.field}: ${row.cap ? showCap(x) : show(x)} → ${row.cap ? showCap(y) : show(y)}${source}`,
+      });
+    }
+  }
+  // The floor: every leaf of the task and of each changed step that no line above shows.
+  const shown = [...out.flatMap(({ d }) => d.shows ?? []), ...t.chatShows];
+  const top = (task: TaskConfig, norm: <T>(v: T) => T): Values => {
+    const { action: _x, name: _n, ...rest } = norm(task);
+    return rest;
+  };
+  const chatCan = chatStarts(t.name, t.n, t.normN(t.n.raw.defaults.chat));
+  const paramsLooser = (): boolean => {
+    const pa = t.a.trigger.kind === 'manual' ? t.a.trigger.params : undefined;
+    const pb = t.b.trigger.kind === 'manual' ? t.b.trigger.params : undefined;
+    return Object.entries(pb ?? {}).some(([k, v]) => looserParam(pa?.[k], v));
+  };
+  for (const d of floorLines(
+    diffLeaves(top(t.a, t.normO), top(t.b, t.normN)),
+    '',
+    shown,
+    unshown,
+    'task.value',
+  )) {
+    if (d.path !== undefined && under(d.path, 'trigger.params') && chatCan && paramsLooser()) {
+      push({
+        ...d,
+        level: 'widened',
+        message: `${d.message}: chat can start this task, so chat now supplies this input`,
+      });
+    } else {
+      push(d);
+    }
+  }
+  for (const { x, y } of changed) {
+    const chat = y.kind === 'chat';
+    for (const d of floorLines(
+      diffLeaves(x.fields, y.fields),
+      y.at,
+      shown,
+      unshown,
+      chat ? 'chat.value' : 'task.value',
+    )) {
+      push(d, chat ? 'chat' : 'tasks', chat);
+    }
+  }
+  if (out.length === 0 && t.chatShows.length === 0) {
+    if (reordered) {
+      push({
+        level: 'changed',
+        kind: 'task.changed',
+        message: 'the order of its steps changed; no change in what it can do',
+      });
+    } else {
+      const paths = diffPaths(t.normO(t.a), t.normN(t.b), 4);
+      if (paths.length > 0) {
+        push({
+          level: 'changed',
+          kind: 'task.changed',
+          needs_reading: true,
+          message: `changed, not classified, needs reading: ${pathList(paths)}`,
+        });
+      }
+    }
+  } else if (reordered) {
+    push({
+      level: 'changed',
+      kind: 'task.step',
+      needs_reading: true,
+      message: 'the order of its steps changed; needs reading',
+    });
+  }
+  return out;
+}
+
 /** The secret variable prefixes of the `env` backend either tree might use. */
 function secretPrefixes(o: ConfigTree, n: ConfigTree): string[] {
   const out = new Set([DEFAULT_SECRET_PREFIX]);
@@ -1118,6 +1533,33 @@ export function compareConfigTrees(o: ConfigTree, n: ConfigTree): ConfigComparis
   const putTask = (name: string, d: ChangeDraft, section: ChangeSection = 'tasks'): void => {
     changes.push({ ...d, section, subject: `task ${quote(name)}`, task: name });
   };
+  // Chat first, by effect, for every task that is a chat task in either tree: what its lines
+  // show, the floor of the task does not show again.
+  const sideO = chatSide(o.tasks, chatDefaultsO);
+  const sideN = chatSide(n.tasks, chatDefaultsN);
+  const chatShows = new Map<string, string[]>();
+  const chatNames = [...oldTasks.values(), ...newTasks.values()]
+    .filter((t) => t.action.kind === 'chat')
+    .map((t) => t.name);
+  for (const name of [...new Set(chatNames)].sort()) {
+    const drafts = compareChatTask(name, sideO, sideN);
+    chatShows.set(
+      name,
+      drafts.flatMap((d) => d.shows ?? []),
+    );
+    for (const d of drafts) {
+      changes.push({ ...d, section: 'chat', subject: `chat task ${quote(name)}`, task: name });
+    }
+  }
+  // Where each secret goes that it did not, or no longer goes: task steps, then the rest.
+  const secretGained = new Map<string, Set<string>>();
+  const secretLost = new Map<string, Set<string>>();
+  const secretMove = (gained: boolean, secret: string, dest: string): void => {
+    const map = gained ? secretGained : secretLost;
+    const set = map.get(secret) ?? new Set<string>();
+    set.add(dest);
+    map.set(secret, set);
+  };
   for (const name of [...new Set([...oldTasks.keys(), ...newTasks.keys()])].sort()) {
     const a = oldTasks.get(name);
     const b = newTasks.get(name);
@@ -1128,97 +1570,82 @@ export function compareConfigTrees(o: ConfigTree, n: ConfigTree): ConfigComparis
       putTask(name, {
         level: 'widened',
         kind: 'task.added',
-        message: `added: ${describeNewTask(b, pb, n, chatDefaultsN)}`,
+        message: `added: ${describeNewTask(b, pb, n, chatDefaultsN)}; in full: ${showLong(maskDeep(normN(b)))}`,
       });
+      for (const step of pb.steps) {
+        for (const sec of step.secrets) {
+          secretMove(true, sec.name, `task ${quote(name)} (${sec.dest})`);
+        }
+      }
       continue;
     }
     if (b === undefined || a === undefined || pa === undefined || pb === undefined) {
       report.tasks.removed.push(name);
-      putTask(name, { level: 'narrowed', kind: 'task.removed', message: 'removed' });
-      continue;
-    }
-    for (const d of compareVeto(a, b)) {
-      putTask(name, d, 'chat');
-    }
-    for (const c of compareFacts(pa.facts, pb.facts)) {
-      putTask(
-        name,
-        {
-          level: c.level,
-          kind: c.fact.kind,
-          message: factMessage(c.gained, c.fact, c.was),
-          ...(c.fact.reading === true && c.gained ? { needs_reading: true as const } : {}),
-          ...(c.fact.items === undefined ? {} : { items: c.fact.items }),
-        },
-        c.fact.kind.startsWith('chat.') ? 'chat' : 'tasks',
-      );
-    }
-    for (const d of compareRests(pa.rests, pb.rests)) {
-      putTask(name, d);
-    }
-    for (const [key, lb] of pb.limits) {
-      const la = pa.limits.get(key);
-      if (la !== undefined && la.value !== lb.value) {
-        putTask(name, {
-          level: capLevel(la.value, lb.value),
-          kind: 'task.limit',
-          message: `${key}: ${showCap(la.value)} → ${showCap(lb.value)}${lb.from === undefined ? '' : ` (from ${lb.from})`}`,
-        });
-      }
-    }
-    for (const row of TASK_ENVELOPE) {
-      const own = (t: TaskConfig): unknown => row.own(t);
-      const x = own(a) ?? row.fallback(o.raw, a);
-      const y = own(b) ?? row.fallback(n.raw, b);
-      if (canonical(x) !== canonical(y)) {
-        const source = row.from !== undefined && own(b) === undefined ? ` (from ${row.from})` : '';
-        putTask(name, {
-          level: row.cap ? capLevel(x, y) : 'changed',
-          kind: row.cap ? 'task.limit' : 'task.setting',
-          path: row.field,
-          message: `${row.field}: ${row.cap ? showCap(x) : show(x)} → ${row.cap ? showCap(y) : show(y)}${source}`,
-        });
-      }
-    }
-    const envelope = (t: TaskConfig, norm: <T>(v: T) => T): Values =>
-      Object.fromEntries(Object.entries(norm(t)).filter(([k]) => !TASK_COVERED.has(k)));
-    const rest = diffPaths(envelope(a, normO), envelope(b, normN), 3);
-    if (rest.length > 0) {
-      const reading = rest.some((p) => TASK_READING.test(p));
+      // A task that went away may have been a check or a notice: not known to narrow.
       putTask(name, {
         level: 'changed',
-        kind: 'task.changed',
-        ...(reading ? { needs_reading: true as const } : {}),
-        message: `changed: ${pathList(rest)}${reading ? '; needs reading' : ''}`,
+        kind: 'task.removed',
+        needs_reading: true,
+        message: 'removed: what it did no longer happens; needs reading',
       });
+      for (const step of pa?.steps ?? []) {
+        for (const sec of step.secrets) {
+          secretMove(false, sec.name, `task ${quote(name)} (${sec.dest})`);
+        }
+      }
+      continue;
+    }
+    const lines = compareTask({
+      name,
+      a,
+      b,
+      pa,
+      pb,
+      o,
+      n,
+      normO,
+      normN,
+      chatShows: chatShows.get(name) ?? [],
+      secretMove,
+    });
+    for (const { d, section, chat } of lines) {
+      if (chat === true) {
+        changes.push({ ...d, section, subject: `chat task ${quote(name)}`, task: name });
+      } else {
+        putTask(name, d, section);
+      }
     }
   }
-  // Chat, by effect, for every task that is a chat task in either tree.
-  const sideO = chatSide(o.tasks, chatDefaultsO);
-  const sideN = chatSide(n.tasks, chatDefaultsN);
-  const chatNames = [...oldTasks.values(), ...newTasks.values()]
-    .filter((t) => t.action.kind === 'chat')
-    .map((t) => t.name);
-  for (const name of [...new Set(chatNames)].sort()) {
-    for (const d of compareChatTask(name, sideO, sideN)) {
-      changes.push({ ...d, section: 'chat', subject: `chat task ${quote(name)}`, task: name });
-    }
-  }
-  // Secrets, by name and by where they go.
+  // Secrets: by name, and by each place the value goes.
   const refsO = secretRefs(o, profilesO);
   const refsN = secretRefs(n, profilesN);
-  for (const s of [...new Set([...refsO.keys(), ...refsN.keys()])].sort()) {
+  for (const s of [...new Set([...refsO.keys(), ...refsN.keys()])]) {
     const was = refsO.get(s) ?? new Set<string>();
     const now = refsN.get(s) ?? new Set<string>();
-    const gained = [...now].filter((x) => !was.has(x)).sort();
-    const lost = [...was].filter((x) => !now.has(x)).sort();
+    // Task steps are compared pair by pair above; connectors and providers here.
+    for (const x of now) {
+      if (!was.has(x) && !x.startsWith('task ')) {
+        secretMove(true, s, x);
+      }
+    }
+    for (const x of was) {
+      if (!now.has(x) && !x.startsWith('task ')) {
+        secretMove(false, s, x);
+      }
+    }
+  }
+  for (const s of [...new Set([...refsO.keys(), ...refsN.keys()])].sort()) {
+    const inO = (refsO.get(s)?.size ?? 0) > 0;
+    const inN = (refsN.get(s)?.size ?? 0) > 0;
     const subject = `secret ${quote(s)}`;
-    if (was.size === 0) {
+    if (!inO) {
       report.secrets.added.push(s);
     }
-    if (now.size === 0) {
+    if (!inN) {
       report.secrets.removed.push(s);
     }
+    const gained = [...(secretGained.get(s) ?? [])].sort();
+    const lost = [...(secretLost.get(s) ?? [])].sort();
     if (gained.length > 0) {
       changes.push({
         level: 'widened',
@@ -1226,33 +1653,18 @@ export function compareConfigTrees(o: ConfigTree, n: ConfigTree): ConfigComparis
         kind: 'secret.reference',
         subject,
         secret: s,
-        message: `${was.size === 0 ? 'newly referenced, by' : 'now also reaches'} ${gained.join(', ')}`,
+        message: `${inO ? 'now also reaches' : 'newly referenced, by'} ${gained.join(', ')}`,
       });
     }
     if (lost.length > 0) {
+      // A secret no longer used may mean a check went away: not good news by itself.
       changes.push({
-        level: 'narrowed',
+        level: 'changed',
         section: 'secrets',
         kind: 'secret.reference',
         subject,
         secret: s,
-        message: `${now.size === 0 ? 'no longer referenced; was used by' : 'no longer reaches'} ${lost.join(', ')}`,
-      });
-    }
-  }
-  // A task that differs and has no line yet still gets one: nothing that changed is left out.
-  for (const name of [...oldTasks.keys()].filter((x) => newTasks.has(x)).sort()) {
-    const a = oldTasks.get(name);
-    const b = newTasks.get(name);
-    if (a === undefined || b === undefined || changes.some((c) => c.task === name)) {
-      continue;
-    }
-    const paths = diffPaths(normO(a), normN(b), 4);
-    if (paths.length > 0) {
-      putTask(name, {
-        level: 'changed',
-        kind: 'task.changed',
-        message: `changed: ${pathList(paths)}; no change in what it can do`,
+        message: `${inN ? 'no longer reaches' : 'no longer referenced; was used by'} ${lost.join(', ')}`,
       });
     }
   }

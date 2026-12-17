@@ -34,10 +34,11 @@ const compare = (a: TaskConfig[], b: TaskConfig[]) =>
 describe('compareChatTask', () => {
   it('reports a chat field it does not know as changed, not as nothing', () => {
     expect(compare(side({ answer_mode: 'words' }), side({ answer_mode: 'taps' }))).toEqual([
-      'changed "answer_mode" changed (not classified)',
+      'changed "answer_mode" changed (not classified), needs reading: "words" → "taps"',
     ]);
+    // confirm_timeout is a setting now, with the daemon's default.
     expect(compare(side(), side({ confirm_timeout: '10m' }))).toEqual([
-      'changed "confirm_timeout" changed (not classified)',
+      'changed confirm_timeout: "5m" → "10m"',
     ]);
   });
 

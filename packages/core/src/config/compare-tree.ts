@@ -18,7 +18,7 @@ import {
   statSync,
   constants as fsConstants,
 } from 'node:fs';
-import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { dirname, isAbsolute, join, posix, relative, resolve, sep } from 'node:path';
 
 import { parse as parseYaml } from 'yaml';
 
@@ -94,20 +94,47 @@ export type TreeLoad =
   | { ok: false; usage: boolean; lines: string[] };
 
 /** A deep copy of `value` with the tree's own directory replaced by `<tree>` in every string. */
+/** Keys whose string values (or list items) are file paths: `./a` and `a/` are `a`. */
+const PATH_KEYS = new Set([
+  'path',
+  'db',
+  'socket',
+  'work_dir',
+  'system_file',
+  'cwd',
+  'schema',
+  'repo',
+  'tasks',
+  'connectors',
+  'skills',
+  'rw_binds',
+  'ro_binds',
+]);
+
+/** A path spelled one way: `./a/../b/` is `b`. A template or pattern is left as written. */
+function samePath(p: string): string {
+  if (p === '' || p.includes('${')) {
+    return p;
+  }
+  const n = posix.normalize(p);
+  return n.length > 1 && n.endsWith('/') ? n.slice(0, -1) : n;
+}
+
 export function normalizer(tree: Pick<ConfigTree, 'root' | 'realRoot'>): <T>(value: T) => T {
   const roots = [...new Set([tree.root, tree.realRoot])]
     .filter((r) => r !== sep)
     .sort((a, b) => b.length - a.length)
     .map((r) => new RegExp(`${r.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?=/|$)`, 'g'));
-  const walk = (v: unknown): unknown => {
+  const walk = (v: unknown, key = ''): unknown => {
     if (typeof v === 'string') {
-      return roots.reduce((s, re) => s.replace(re, '<tree>'), v);
+      const s = roots.reduce((x, re) => x.replace(re, '<tree>'), v);
+      return PATH_KEYS.has(key) ? samePath(s) : s;
     }
     if (Array.isArray(v)) {
-      return v.map(walk);
+      return v.map((x) => walk(x, key));
     }
     if (v !== null && typeof v === 'object') {
-      return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, walk(x)]));
+      return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, walk(x, k)]));
     }
     return v;
   };
@@ -206,7 +233,10 @@ export function modelFiles(a: TaskAction): { path: string; kind: 'prompt' | 'sch
 function namedFiles(argv: readonly string[], base: string, root: string): string[] {
   const out = new Set<string>();
   for (const arg of argv) {
-    for (const word of [arg, ...arg.split(/[\s;&|()<>'"`]+/)]) {
+    // Each shell word, with templates and `${VAR}` cut out and `@file`, `--opt=file` split.
+    const words = arg.replace(/\$\{[^}]*\}/g, ' ').split(/[\s;&|()<>'"`$=,]+/);
+    for (const raw of [arg, ...words]) {
+      const word = raw.replace(/^@/, '');
       if (word === '' || word.includes('${') || word.startsWith('-')) {
         continue;
       }

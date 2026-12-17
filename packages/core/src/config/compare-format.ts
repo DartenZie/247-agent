@@ -46,6 +46,11 @@ export interface ConfigChange {
    * listed first among the changed lines, and the text says it needs reading.
    */
   needs_reading?: true;
+  /**
+   * Internal, never printed: the config paths whose new content this line shows, so the
+   * floor of `compare.ts` does not show them again.
+   */
+  shows?: string[];
 }
 
 /** A change before its subject and section are filled in. */
@@ -99,6 +104,69 @@ export function show(v: unknown): string {
     return v.length === 0 ? '[]' : `[${quoteList(v)}]`;
   }
   return quote(v);
+}
+
+/**
+ * Any value for a line of the floor: `unset`, a number or boolean, a string quoted and cut
+ * at `LONG_CHARS`, anything else as JSON with sorted keys, escaped and cut, with a note.
+ */
+export function showLong(v: unknown): string {
+  if (v === undefined) {
+    return 'unset';
+  }
+  if (v === null || typeof v === 'number' || typeof v === 'boolean') {
+    return String(v);
+  }
+  if (typeof v === 'string') {
+    return quoteLong(v);
+  }
+  const chars = Array.from(canonical(v));
+  const text = escapeText(chars.slice(0, LONG_CHARS).join(''), false);
+  return chars.length > LONG_CHARS
+    ? `${text}… (cut: ${String(LONG_CHARS)} of ${String(chars.length)} characters shown)`
+    : text;
+}
+
+/** A value as one text: a string as it is, anything else as JSON with sorted keys. */
+function plainText(v: unknown): string {
+  return typeof v === 'string' ? v : canonical(v);
+}
+
+/** Characters shown before the first difference of a long pair. */
+const LEAD_CHARS = 60;
+
+/**
+ * Two values for an `old → new` line. A long pair is shown from just before where the two
+ * first differ, so a change at the end of a long prompt is not cut away; `…` marks text
+ * left out, and a value cut at the end says how much it shows.
+ */
+export function showPair(a: unknown, b: unknown): [string, string] {
+  const scalar = (v: unknown): boolean =>
+    v === undefined || v === null || typeof v === 'number' || typeof v === 'boolean';
+  if (scalar(a) || scalar(b)) {
+    return [showLong(a), showLong(b)];
+  }
+  const ta = Array.from(plainText(a));
+  const tb = Array.from(plainText(b));
+  if (ta.length <= LONG_CHARS && tb.length <= LONG_CHARS) {
+    return [showLong(a), showLong(b)];
+  }
+  let i = 0;
+  while (i < ta.length && i < tb.length && ta[i] === tb[i]) {
+    i += 1;
+  }
+  const start = Math.max(0, i - LEAD_CHARS);
+  const one = (v: unknown, chars: string[]): string => {
+    const part = chars.slice(start, start + LONG_CHARS).join('');
+    const cut = start + LONG_CHARS < chars.length;
+    const text = typeof v === 'string' ? escapeText(part) : escapeText(part, false);
+    const body = `${start > 0 ? '…' : ''}${text}${cut ? '…' : ''}`;
+    const shown = typeof v === 'string' ? `"${body}"` : body;
+    return start > 0 || cut
+      ? `${shown} (${String(Math.min(LONG_CHARS, chars.length - start))} of ${String(chars.length)} characters shown)`
+      : shown;
+  };
+  return [one(a, ta), one(b, tb)];
 }
 
 /** A limit where more, or none (undefined), is wider. */
