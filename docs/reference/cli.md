@@ -123,14 +123,19 @@ What it compares:
 | `secret` | each place a secret name goes: a step of a task, with its position in the task, a `post` gate (`post gate, unsandboxed`), a connector, a provider; never a value |
 | `agent.yaml` | each setting that changed, with its old and new value, masked. A raised or removed budget or limit is `widened`, and so are `defaults.sandbox` loosened, `metrics.listen` opened beyond the loopback address, a provider's `base_url` on another host, and any change of `secrets` |
 | `connector` | added with what it runs and its `config`, removed, or changed: its `exec`, `env`, `ops`, `emits`, sandbox, and each value of `config` that changed. `widened` also: for a chat connector `approvers` and `allowed_chat_ids` loosened; for the webhook connector a listen address beyond the loopback address, a route added or checked by a weaker `verify` kind; more `emits` |
-| `file` | each file that the configuration refers to, compared by the content the daemon reads: a prompt, a result schema, a skill directory, a script that a `shell` step names, a program that a manifest runs; every other file in the directory that was added, removed or changed, its executable bit included; a symlink |
+| `file` | each file that the configuration refers to, compared by the content the daemon reads: a prompt, a result schema, a skill directory, a script that a `shell` step names, a program that a manifest runs; every other file in the directory that was added, removed or changed, its executable bit included; a symlink. A changed file is named, not printed: read the file, or its `git diff`, to see what changed |
 
 What you can rely on:
 
 - Every value of a task, a manifest or `agent.yaml` that changed is shown with its old
   and new value, unless a line above says what it does. Such a line says `needs reading`.
-  A value longer than 300 characters is shown from just before where the two differ, and
-  says how much of it is shown.
+  Nothing is cut: every value, command, name and list is printed whole, in text and in
+  JSON. When the old or the new value is longer than 300 characters, the line
+  shows every place where the two differ, each with 40 characters around it, and
+  replaces the equal text between them with a note of its length, such as
+  `… 700 equal characters …`, outside the quotes. A new task or step is printed whole
+  after `in full:`, and the line does not repeat a long command before it. The only limit
+  on length is `--max-chars`, which leaves out whole lines and says so.
 - Masking is best effort. A value that may be a secret is masked as `***`: the user name
   and password, every query value and a token in the path of a URL, the value of a flag,
   variable or header whose name looks like a key, token, secret, password, PAT or

@@ -342,12 +342,17 @@ or makes look harmless; every rule below serves that.
   neither is reported as `chat.field`, changed and not classified, with its old and new
   value, so a field this build does not know is never left out.
 - **Output.** Every name, path or value from a tree goes through `quote`
-  (`config/compare-format.ts`): double quotes, at most 120 characters (300 with a note
-  for commands, prompts and floor values, shown from where the two differ: `showPair`),
-  and every control, line-separator, bidi or other format character escaped
+  (`config/compare-format.ts`): double quotes, never cut, and every control, line-separator, bidi or other format character escaped
   (`escapeText` in `text-escape.ts`), so no tree content can start a line or pass for the
   command's words. `--json` goes through `escapeJson`, which writes the same characters
-  as `\u` escapes. Validator lines on stderr pass `escapeText` without quoting.
+  as `\u` escapes. Validator lines on stderr pass `escapeText` without quoting. Nothing
+  is cut: no value, list or command, so a change at the end of a long value cannot fall
+  off. A pair with a side longer than `LONG_CHARS` goes through `showPair`: a Myers diff over
+  code points (`diffChars`) shows each differing stretch with 40 characters of context
+  and counts the equal text between as `… N equal characters …`, outside the quotes;
+  past 2000 edits both values are shown whole. A new task or step is printed whole after
+  `in full:`, and a step text over 200 characters before it becomes a pointer. The one
+  limit on length is `--max-chars`.
   `sortChanges` orders by level (widened, changed, narrowed), `needs_reading`, section,
   subject and `KIND_ORDER`, and fixes the key order of each change, so the same trees
   give the same output. `--max-chars` keeps the summary and whole lines in that order
@@ -357,7 +362,8 @@ Tests: `packages/cli/src/commands/diff.test.ts` (two temporary trees per case, o
 per kind of change, and a list of mutations of one tree, none of which may print `no
 changes`), `packages/core/src/config/compare-chat.test.ts` (fields the schema does not
 know yet, `confirm`, the reach, quoting), `compare-mask.test.ts` and
-`compare-leaves.test.ts` (the floor, above).
+`compare-leaves.test.ts` (the floor, above, and each free-text leaf changed at both ends
+of a value over 2000 characters).
 
 ## Reload
 
