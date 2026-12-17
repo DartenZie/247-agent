@@ -54,18 +54,48 @@ export interface ChatContextSettings {
   summary_model: string;
 }
 
-/** The three sizes, any of them unset. */
-interface ContextSizes {
+/** The three sizes as someone wrote them: unset where nobody did. */
+export interface ContextSizes {
   max_tokens?: number | undefined;
   compact_at?: number | undefined;
   keep_recent?: number | undefined;
 }
 
+/** `compact_at` unset: this share of `max_tokens` (20000 of the default 30000). */
+export const COMPACT_AT_SHARE = 2 / 3;
+/** `keep_recent` unset: this share of `max_tokens` (6000 of 30000)... */
+export const KEEP_RECENT_SHARE = 1 / 5;
+/** ...and at most this share of `compact_at` (6000 of 20000). */
+const KEEP_OF_COMPACT = 0.3;
+
 /**
- * Why the three sizes contradict each other, or undefined. `compact_at` measures the whole
- * input of the last call and `max_tokens` the window alone, so a `compact_at` at or above
- * `max_tokens` lets the window reach its hard limit, where its start moves every turn and the
- * cached prefix is lost, before a compaction is due. A `keep_recent` at or above `compact_at`
+ * `compact_at` and `keep_recent` for a window of `maxTokens`, each the written value when
+ * there is one, else derived in the proportions of the defaults, so that a derived value
+ * never contradicts one someone wrote: `keep_recent < compact_at < max_tokens` holds unless
+ * two written values break it (`contextConflicts`).
+ */
+export function deriveContextSizes(
+  maxTokens: number,
+  written: { compact_at?: number | undefined; keep_recent?: number | undefined },
+): { compact_at: number; keep_recent: number } {
+  const share = Math.round(maxTokens * COMPACT_AT_SHARE);
+  const keepW = written.keep_recent;
+  const compactAt =
+    written.compact_at ??
+    (keepW !== undefined && keepW >= share && keepW < maxTokens
+      ? Math.round((keepW + maxTokens) / 2)
+      : share);
+  const keep =
+    keepW ?? Math.round(Math.min(maxTokens * KEEP_RECENT_SHARE, compactAt * KEEP_OF_COMPACT));
+  return { compact_at: compactAt, keep_recent: keep };
+}
+
+/**
+ * How the written sizes contradict each other. Only values someone wrote are compared (a
+ * derived one is made to fit): `compact_at` measures the whole input of the last call and
+ * `max_tokens` the window alone, so a `compact_at` at or above `max_tokens` lets the window
+ * reach its hard limit, where its start moves every turn and the cached prefix is lost,
+ * before a compaction is due; a `keep_recent` at or above `compact_at` (or `max_tokens`)
  * leaves an input past the threshold after a compaction, so the next turn compacts again.
  */
 export function contextConflicts(c: ContextSizes): { path: string; message: string }[] {
@@ -80,6 +110,15 @@ export function contextConflicts(c: ContextSizes): { path: string; message: stri
     out.push({
       path: 'keep_recent',
       message: `keep_recent (${String(c.keep_recent)}) must be below compact_at (${String(c.compact_at)}): a compaction would leave the input past the threshold`,
+    });
+  } else if (
+    c.keep_recent !== undefined &&
+    c.max_tokens !== undefined &&
+    c.keep_recent >= c.max_tokens
+  ) {
+    out.push({
+      path: 'keep_recent',
+      message: `keep_recent (${String(c.keep_recent)}) must be below max_tokens (${String(c.max_tokens)}): a compaction would keep more than the window holds`,
     });
   }
   return out;
@@ -135,8 +174,9 @@ export const ChatDefaults = z
     context: z
       .strictObject({
         max_tokens: windowTokens.default(30_000),
-        compact_at: windowTokens.default(20_000),
-        keep_recent: keepTokens.default(6000),
+        /** Unset: derived from `max_tokens` (`deriveContextSizes`). */
+        compact_at: windowTokens.optional(),
+        keep_recent: keepTokens.optional(),
         idle: idleDuration.default('6h'),
         summary_model: z.string().min(1).default(DEFAULT_SUMMARY_MODEL),
       })
@@ -157,15 +197,31 @@ export const ChatDefaults = z
 
 export type ChatDefaultsConfig = z.infer<typeof ChatDefaults>;
 
-/** The context settings of an action: each field its own, else `defaults.chat.context`. */
-export function chatContextSettings(
-  own: { [K in keyof ChatContextSettings]?: ChatContextSettings[K] | undefined } | undefined,
+/** The sizes someone wrote for an action: its own, else `defaults.chat.context`'s. */
+export function writtenContextSizes(
+  own: ContextSizes | undefined,
   d: ChatDefaultsConfig['context'],
-): ChatContextSettings {
+): ContextSizes & { max_tokens: number } {
   return {
     max_tokens: own?.max_tokens ?? d.max_tokens,
     compact_at: own?.compact_at ?? d.compact_at,
     keep_recent: own?.keep_recent ?? d.keep_recent,
+  };
+}
+
+/**
+ * The context settings of an action: each field its own, else `defaults.chat.context`;
+ * `compact_at` and `keep_recent` that neither sets are derived from `max_tokens`.
+ */
+export function chatContextSettings(
+  own:
+    (ContextSizes & { idle?: string | undefined; summary_model?: string | undefined }) | undefined,
+  d: ChatDefaultsConfig['context'],
+): ChatContextSettings {
+  const w = writtenContextSizes(own, d);
+  return {
+    max_tokens: w.max_tokens,
+    ...deriveContextSizes(w.max_tokens, w),
     idle: own?.idle ?? d.idle,
     summary_model: own?.summary_model ?? d.summary_model,
   };

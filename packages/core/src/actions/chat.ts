@@ -816,7 +816,8 @@ class Turn {
       },
     });
     this.ctx.log.info('chat.tool_call', { tool: call.name, outcome: outcome.kind });
-    this.ctx.chatMetrics?.toolCall(call.name, outcome.kind);
+    // A label is a tool this turn offers, whatever the outcome: never a name the model made up.
+    this.ctx.chatMetrics?.toolCall(this.tools.has(call.name) ? call.name : 'other', outcome.kind);
     if (outcome.kind === 'refused') {
       this.ctx.chatMetrics?.refusal(started ? 'tool' : 'limit');
     }

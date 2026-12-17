@@ -12,6 +12,7 @@ import type { AgentActionConfig } from '../actions/agent.js';
 import {
   chatContextSettings,
   contextConflicts,
+  writtenContextSizes,
   type ChatDefaultsConfig,
 } from '../actions/chat-config.js';
 import type { ShellActionConfig } from '../actions/shell.js';
@@ -187,7 +188,9 @@ function contextIssues(
   at: (field: string) => string,
 ): ConfigIssue[] {
   const c = chatContextSettings(own, ctx.chatDefaults.context);
-  const issues: ConfigIssue[] = contextConflicts(c).map((i) => ({
+  const issues: ConfigIssue[] = contextConflicts(
+    writtenContextSizes(own, ctx.chatDefaults.context),
+  ).map((i) => ({
     path: at(`context.${i.path}`),
     message: `${i.message} (with defaults.chat.context for what the action leaves out)`,
   }));

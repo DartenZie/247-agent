@@ -532,4 +532,44 @@ describe('chat metrics', () => {
     expect(metrics).not.toContain(`conversation="${String(conv?.id)}"`);
     expect(metrics).not.toContain('chat_id');
   });
+
+  it('labels a name the turn does not offer as other, also when refused past max_tool_calls', async () => {
+    const ok = defineChatTool({
+      name: 'ok',
+      description: 'Answers.',
+      input: z.object({}),
+      execute: () => Promise.resolve('ok'),
+    });
+    let n = 0;
+    rig = new Rig({
+      action: 'max_tool_calls: 1',
+      converse: () => {
+        n += 1;
+        return n === 1
+          ? fakeConverseResponse({
+              toolCalls: [
+                { id: 'c1', name: 'ok', input: {} },
+                { id: 'c2', name: 'attacker_chosen_label_value_1', input: {} },
+                { id: 'c3', name: 'ok', input: {} },
+              ],
+            })
+          : reply('done', 100);
+      },
+      extensions: [{ name: 'tools', tools: () => [ok] }],
+    });
+    await rig.boot();
+    await rig.turn('hello', 1);
+    const metrics = await rig.api.metrics();
+    expect(metrics).not.toContain('attacker_chosen_label_value_1');
+    expect(metrics).toContain(
+      'oa_chat_tool_calls_total{task="assistant",tool="other",outcome="refused"} 1',
+    );
+    expect(metrics).toContain(
+      'oa_chat_tool_calls_total{task="assistant",tool="ok",outcome="refused"} 1',
+    );
+    expect(metrics).toContain(
+      'oa_chat_tool_calls_total{task="assistant",tool="ok",outcome="ok"} 1',
+    );
+    expect(metrics).toContain('oa_chat_refusals_total{task="assistant",reason="limit"} 2');
+  });
 });

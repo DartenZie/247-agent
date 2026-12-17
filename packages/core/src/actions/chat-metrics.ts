@@ -19,7 +19,8 @@ export interface ChatMetricsPort {
   turn(kind: string): void;
   /**
    * One tool call's outcome. `tool` must be a tool the turn offered: the runner passes
-   * `other` for one the model named that was not offered (`unknown`).
+   * `other` for any name the model wrote that the turn did not offer, whatever the outcome
+   * (an `unknown` call, or one refused past `max_tool_calls` before it was looked up).
    */
   toolCall(tool: string, outcome: ToolOutcomeKind): void;
   refusal(reason: ChatRefusalReason): void;
@@ -33,7 +34,7 @@ export function bindChatMetrics(metrics: Metrics, task: string): ChatMetricsPort
       metrics.chatTurns.inc({ task, kind });
     },
     toolCall: (tool, outcome) => {
-      metrics.chatToolCalls.inc({ task, tool: outcome === 'unknown' ? 'other' : tool, outcome });
+      metrics.chatToolCalls.inc({ task, tool, outcome });
     },
     refusal: (reason) => {
       metrics.chatRefusals.inc({ task, reason });
