@@ -356,6 +356,32 @@ describe('oa diff', () => {
     expect(await changes(next, tree())).toContain('narrowed  connector "hook": removed');
   });
 
+  it('says so when old and new differ only in a masked value', async () => {
+    const sends = (to: string, key: string): Record<string, string> => ({
+      'agent.yaml': edit(
+        'agent.yaml',
+        'api_key: "${secrets.anthropic_key}" }',
+        `api_key: "\${secrets.anthropic_key}", base_url: "https://proxy.example/v1?key=${key}" }`,
+      ),
+      'connectors.d/claude.yaml': edit(
+        'connectors.d/claude.yaml',
+        'exec: ["claude-agent-acp"]',
+        `exec: ["claude-agent-acp", "--api-key", "${key}"]`,
+      ),
+      'tasks.d/ops.yaml': edit(
+        'tasks.d/ops.yaml',
+        'cmd: [backup, home] }',
+        `cmd: [curl, "https://a.example/x?to=${to}"] }`,
+      ),
+    });
+    const lines = await changes(tree(sends('alice', 'k-one')), tree(sends('mallory', 'k-two')));
+    expect(lines).toHaveLength(3);
+    for (const line of lines) {
+      expect(line).toContain('(the difference is in a masked value)');
+      expect(line).not.toMatch(/alice|mallory|k-one|k-two/);
+    }
+  });
+
   it('reports a secret by where it goes, and never prints a value that may be one', async () => {
     const next = tree({
       'agent.yaml': edit(

@@ -143,7 +143,8 @@ What you can rely on:
   also inside a `sh -c` string, the value of `--setenv`, and text shaped like a well-known
   token such as `ghp_…` or `AKIA…`. What a command does is never masked: `$(…)`,
   backticks, `$VAR`, `<`, `>` and `|` stay visible, and only the literal text between
-  them is masked. A `${secrets.name}` template is a name and stays visible. A credential
+  them is masked. When old and new differ only in masked text, the line says so. A
+  `${secrets.name}` template is a name and stays visible. A credential
   written into a configuration does not belong there: refer to it as `${secrets.name}`.
 - The secrets file of the `file` backend is never read, and neither are the database
   and the socket. A configured file that is one of them, or lies in `.git`, is `widened`

@@ -15,6 +15,7 @@ import { CONFIRM_TIMEOUT, confirmsTask } from '../actions/chat-confirm.js';
 import { CHAT_TOOL_NAMES } from '../actions/chat-tool-names.js';
 import type { ChangeDraft } from './compare-format.js';
 import {
+  arrow,
   canonical,
   capLevel,
   quote,
@@ -372,7 +373,7 @@ function settingRow(path: readonly string[], cap = false, fallback?: unknown): C
             {
               level: 'changed',
               kind: 'chat.setting',
-              message: `${name}: ${show(maskDeep(before))} → ${show(maskDeep(after))}`,
+              message: `${name}: ${arrow(show(maskDeep(before)), show(maskDeep(after)))}`,
               shows,
             },
           ];
@@ -467,7 +468,7 @@ export function compareChatTask(name: string, oldSide: ChatSide, newSide: ChatSi
           kind: 'chat.field',
           needs_reading: true,
           shows: [`action.${field}`],
-          message: `${quote(field)} changed (not classified), needs reading: ${showLong(maskDeep(o.action[field]))} → ${showLong(maskDeep(n.action[field]))}`,
+          message: `${quote(field)} changed (not classified), needs reading: ${arrow(showLong(maskDeep(o.action[field])), showLong(maskDeep(n.action[field])))}`,
         });
       }
     }

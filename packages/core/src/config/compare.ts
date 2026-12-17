@@ -25,6 +25,7 @@ import {
 } from './compare-facts.js';
 import {
   canonical,
+  arrow,
   capLevel,
   CHANGE_LEVELS,
   configPath,
@@ -172,9 +173,9 @@ function masked(segs: readonly (string | number)[], v: unknown): unknown {
   return typeof v === 'string' && named ? maskValue(v) : maskDeep(v);
 }
 
-/** The two values of a leaf for an `old → new` line, masked, from where they differ. */
-function pairValue(segs: readonly (string | number)[], a: unknown, b: unknown): [string, string] {
-  return showPair(masked(segs, a), masked(segs, b));
+/** A leaf's `old → new`, masked: whole, or every place where the two differ. */
+function pairValue(segs: readonly (string | number)[], a: unknown, b: unknown): string {
+  return arrow(...showPair(masked(segs, a), masked(segs, b)));
 }
 
 /**
@@ -197,14 +198,13 @@ function floorLines(
     if (claimed) {
       continue;
     }
-    const [was, now] = pairValue(leaf.segs, leaf.old, leaf.new);
     out.push({
       level: 'changed',
       kind,
       path,
       needs_reading: true,
       shows: [path],
-      message: `${path}: ${was} → ${now}; needs reading`,
+      message: `${path}: ${pairValue(leaf.segs, leaf.old, leaf.new)}; needs reading`,
     });
   }
   return out;
@@ -272,7 +272,7 @@ function compareSandbox(at: string, o: SandboxLike, n: SandboxLike, kind: string
       unshares(o.extra_args).every((x) => unshares(n.extra_args).includes(x));
     add(
       onlyAdded ? 'narrowed' : 'widened',
-      `extra_args ${argsText(o.extra_args)} → ${argsText(n.extra_args)}`,
+      `extra_args ${arrow(argsText(o.extra_args), argsText(n.extra_args))}`,
     );
   }
   if (o.network !== undefined && n.network === undefined) {
@@ -497,7 +497,7 @@ function compareAgentFile(o: ConfigTree, n: ConfigTree): ChangeDraft[] {
         level: moved ? 'widened' : 'changed',
         kind: 'agent.provider',
         path,
-        message: `${path}: ${show(maskDeep(leaf.old))} → ${show(maskDeep(leaf.new))}${moved ? `: the API key of provider ${quote(leaf.segs[1])} goes to ${leaf.new === undefined ? "the provider's own host" : quote(hostOf(leaf.new) ?? '')} now` : ''}`,
+        message: `${path}: ${arrow(show(maskDeep(leaf.old)), show(maskDeep(leaf.new)))}${moved ? `: the API key of provider ${quote(leaf.segs[1])} goes to ${leaf.new === undefined ? "the provider's own host" : quote(hostOf(leaf.new) ?? '')} now` : ''}`,
       });
       continue;
     }
@@ -508,7 +508,7 @@ function compareAgentFile(o: ConfigTree, n: ConfigTree): ChangeDraft[] {
       path,
       message: cap
         ? `${path}: ${showCap(leaf.old)} → ${showCap(leaf.new)}`
-        : `${path}: ${pairValue(leaf.segs, leaf.old, leaf.new).join(' → ')}`,
+        : `${path}: ${pairValue(leaf.segs, leaf.old, leaf.new)}`,
     });
   }
   return out;
@@ -732,7 +732,7 @@ function compareConnectors(
         level: 'widened',
         kind: 'connector.exec',
         shows: ['exec', 'builtin'],
-        message: `runs another program: ${execText(ca)} → ${execText(cb)}`,
+        message: `runs another program: ${arrow(execText(ca), execText(cb))}`,
       });
     }
     if (canonical(ca.env) !== canonical(cb.env)) {
@@ -744,7 +744,7 @@ function compareConnectors(
         kind: 'connector.env',
         needs_reading: true,
         shows: ['env'],
-        message: `env changed, needs reading: ${keys.map((k) => `${quote(k)} ${pairValue([k], ca.env[k], cb.env[k]).join(' → ')}`).join(', ')}`,
+        message: `env changed, needs reading: ${keys.map((k) => `${quote(k)} ${pairValue([k], ca.env[k], cb.env[k])}`).join(', ')}`,
         items: keys,
       });
     }

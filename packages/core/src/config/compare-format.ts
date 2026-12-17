@@ -270,6 +270,14 @@ export function showPair(a: unknown, b: unknown): [string, string] {
   return [render(side('old'), isString), render(side('new'), isString)];
 }
 
+/**
+ * `old → new` from two texts already masked. Where only masked text differs both read
+ * alike, so the line says that they do differ.
+ */
+export function arrow(before: string, after: string): string {
+  return `${before} → ${after}${before === after ? ' (the difference is in a masked value)' : ''}`;
+}
+
 /** A limit where more, or none (undefined), is wider. */
 export function capLevel(o: unknown, n: unknown): ChangeLevel {
   const num = (v: unknown): number => (typeof v === 'number' ? v : Number.POSITIVE_INFINITY);
