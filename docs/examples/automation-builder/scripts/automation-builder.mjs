@@ -430,7 +430,7 @@ function proposal(repo, run) {
 
 /** How a person reads the change on the server, as the daemon's user. */
 function readOnServer(repo, base, commit) {
-  return `sudo -u ${userInfo().username} git -C ${repo} diff ${short(base)} ${short(commit)}`;
+  return `sudo -u ${userInfo().username} -H git -C ${repo} diff ${short(base)} ${short(commit)}`;
 }
 
 function propose(o) {

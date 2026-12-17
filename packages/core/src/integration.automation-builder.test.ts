@@ -604,7 +604,7 @@ describe('the automation builder example', () => {
     const { run, commit } = await rig.proposal();
     expect(await rig.asks()).toEqual([]);
     expect((await rig.posted()).at(-1)).toMatch(
-      /is not offered: it takes \d+ characters, more than the 600 this chat is given for one change\. Nothing was applied\.\nIt stays on branch agent\/run_\S+\. To read it on the server: sudo -u \S+ git -C .* diff /,
+      /is not offered: it takes \d+ characters, more than the 600 this chat is given for one change\. Nothing was applied\.\nIt stays on branch agent\/run_\S+\. To read it on the server: sudo -u \S+ -H git -C .* diff /,
     );
     expect(rig.git('rev-parse', `agent/${run}`)).toBe(commit);
     expect(rig.head()).toBe(base);

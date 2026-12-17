@@ -320,7 +320,8 @@ Commit: 5ed9bb01ec9f2d8d1e73fc7bb716553dc7d9824e
 Made on: main at ac33eb31f4e3
 
 What it changes, by oa diff:
-1 widened, 0 changed, 0 narrowed
+2 widened, 0 changed, 0 narrowed
+widened   chat task "assistant": the read tools now show "photos"
 widened   task "photos": added: trigger cron "0 3 * * *"; runs shell commands without a sandbox; runs "rsync -a /srv/photos /backup"; chat cannot start it; in full: {"action":{"cmd":["rsync","-a","/srv/photos","/backup"],"kind":"shell","result":"text_stdout"},"concurrency":1,"description":"Backs up photos.","name":"photos","trigger":{"kind":"cron","missed":"skip","overlap":"skip","schedule":"0 3 * * *"}}
 
 The change, line by line:
@@ -408,8 +409,9 @@ Run these as root on the server, in this order.
 2. Let the daemon's group write the configuration. The installer gives it to root and
    lets the `247-agent` group only read it, so that nothing running as the daemon can
    change what it runs. The builder needs exactly that, so open it on purpose. An upgrade
-   sets the modes of `/etc/247-agent`, `tasks.d` and `connectors.d` back, so **run this
-   block again after every upgrade**:
+   with the installer script sets the modes of `/etc/247-agent`, `tasks.d` and
+   `connectors.d` back, and an upgrade of the package gives the files the daemon wrote
+   back to root, so **run this block again after every upgrade**:
 
    ```sh
    chgrp -R 247-agent /etc/247-agent
