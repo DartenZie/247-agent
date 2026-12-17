@@ -1,6 +1,15 @@
-import { constants, realpathSync, statSync, type BigIntStats } from 'node:fs';
+import {
+  closeSync,
+  constants,
+  fstatSync,
+  openSync,
+  readSync,
+  realpathSync,
+  statSync,
+  type BigIntStats,
+} from 'node:fs';
 import { open, opendir, readlink, realpath, stat } from 'node:fs/promises';
-import { dirname, join, relative, sep } from 'node:path';
+import { dirname, join, relative, resolve, sep } from 'node:path';
 
 import { canonicalPath, isInsidePath, type ProtectedPath } from '../actions/sandbox.js';
 
@@ -23,6 +32,9 @@ const OPEN_FLAGS =
 const CHUNK = 64 * 1024;
 
 const idOf = (s: BigIntStats): string => `${String(s.dev)}:${String(s.ino)}`;
+/** The identity and the version of a file: what a cache of its parse is keyed by. */
+const stampOf = (s: BigIntStats): string =>
+  `${idOf(s)}:${String(s.size)}:${String(s.mtimeNs)}:${String(s.ctimeNs)}`;
 
 async function idAt(path: string): Promise<string | undefined> {
   try {
@@ -51,10 +63,16 @@ export async function guardFor(paths: readonly ProtectedPath[]): Promise<Guard> 
   return { files: new Set(ids.filter((x) => x !== undefined)) };
 }
 
-/** `path` and each directory above it, as far as they exist. */
+/** `guardFor` for `oa validate`. */
+export function guardForSync(paths: readonly ProtectedPath[]): Guard {
+  const ids = paths.filter((p) => p.dir !== true).map((p) => idAtSync(p.path));
+  return { files: new Set(ids.filter((x) => x !== undefined)) };
+}
+
+/** `path` and each directory above it. */
 function upwards(path: string): string[] {
   const out: string[] = [];
-  let p = canonicalPath(path);
+  let p = path;
   for (;;) {
     out.push(p);
     const parent = dirname(p);
@@ -63,6 +81,17 @@ function upwards(path: string): string[] {
     }
     p = parent;
   }
+}
+
+/**
+ * A protected path as written and as its target, when a link makes them differ: an
+ * `agent.yaml` that links into a checkout protects the directory of the link, with the
+ * files beside it, as much as the checkout.
+ */
+function spellings(p: ProtectedPath): string[] {
+  const written = resolve(p.path);
+  const real = canonicalPath(p.path);
+  return written === real ? [real] : [written, real];
 }
 
 /** What `rootProblem` compares: the paths and identities of a root and the protected paths. */
@@ -107,11 +136,12 @@ export async function rootProblem(
 ): Promise<string | undefined> {
   const up = async (path: string): Promise<(string | undefined)[]> =>
     Promise.all(upwards(path).map(idAt));
+  const real = canonicalPath(root);
   return judge({
-    root: canonicalPath(root),
-    rootIds: await up(root),
+    root: real,
+    rootIds: await up(real),
     protected: await Promise.all(
-      paths.map(async (p) => ({ p, path: canonicalPath(p.path), ids: await up(p.path) })),
+      paths.flatMap((p) => spellings(p).map(async (path) => ({ p, path, ids: await up(path) }))),
     ),
   });
 }
@@ -119,16 +149,26 @@ export async function rootProblem(
 /** `rootProblem` for `oa validate`, which checks synchronously. */
 export function rootProblemSync(root: string, paths: readonly ProtectedPath[]): string | undefined {
   const up = (path: string): (string | undefined)[] => upwards(path).map(idAtSync);
+  const real = canonicalPath(root);
   return judge({
-    root: canonicalPath(root),
-    rootIds: up(root),
-    protected: paths.map((p) => ({ p, path: canonicalPath(p.path), ids: up(p.path) })),
+    root: real,
+    rootIds: up(real),
+    protected: paths.flatMap((p) => spellings(p).map((path) => ({ p, path, ids: up(path) }))),
   });
 }
 
 export type ReadResult =
-  /** `bytes` holds at most the limit; `size` is what the file claimed when opened. */
-  | { readonly kind: 'file'; readonly bytes: Buffer; readonly size: number }
+  /**
+   * `bytes` holds at most the limit; `size` is what the file claimed when opened; `stamp`
+   * its identity and version. `skipped`: `skip` accepted the stamp, so nothing was read.
+   */
+  | {
+      readonly kind: 'file';
+      readonly bytes: Buffer;
+      readonly size: number;
+      readonly stamp: string;
+      readonly skipped?: boolean;
+    }
   | { readonly kind: 'directory' }
   /** Missing, outside the root, not a regular file, or protected: never told apart. */
   | { readonly kind: 'none' };
@@ -140,6 +180,8 @@ export interface ReadOptions {
   signal: AbortSignal;
   /** A test seam: called between the check and the open. */
   beforeOpen?: (() => void | Promise<void>) | undefined;
+  /** Called with the checked file's stamp: true leaves it unread (the caller has it). */
+  skip?: ((stamp: string) => boolean) | undefined;
 }
 
 async function realInside(root: string, path: string): Promise<string | undefined> {
@@ -214,6 +256,11 @@ export async function readInside(
     if (again === undefined || (await idAt(again)) !== idOf(st)) {
       return NONE;
     }
+    const size = Number(st.size);
+    const stamp = stampOf(st);
+    if (opts.skip?.(stamp) === true) {
+      return { kind: 'file', bytes: Buffer.alloc(0), size, stamp, skipped: true };
+    }
     const buf = Buffer.alloc(max);
     let n = 0;
     while (n < max) {
@@ -224,9 +271,52 @@ export async function readInside(
       }
       n += bytesRead;
     }
-    return { kind: 'file', bytes: buf.subarray(0, n), size: Number(st.size) };
+    return { kind: 'file', bytes: buf.subarray(0, n), size, stamp };
   } finally {
     await fh.close();
+  }
+}
+
+/**
+ * `readInside` for `oa validate`: the same rules (a real path inside the root, a regular
+ * file, the descriptor the file checked, not a protected file), read synchronously.
+ */
+export function readInsideSync(root: string, rel: string, max: number, guard: Guard): ReadResult {
+  let real: string;
+  let checked: BigIntStats;
+  try {
+    real = realpathSync(join(root, rel));
+    checked = statSync(real, { bigint: true });
+  } catch {
+    return NONE;
+  }
+  if (!isInsidePath(root, real)) {
+    return NONE;
+  }
+  if (checked.isDirectory()) {
+    return { kind: 'directory' };
+  }
+  if (!checked.isFile()) {
+    return NONE;
+  }
+  let fd: number;
+  try {
+    fd = openSync(real, OPEN_FLAGS);
+  } catch {
+    return NONE;
+  }
+  try {
+    const st = fstatSync(fd, { bigint: true });
+    if (!st.isFile() || idOf(st) !== idOf(checked) || guard.files.has(idOf(st))) {
+      return NONE;
+    }
+    const buf = Buffer.alloc(max);
+    const n = readSync(fd, buf, 0, max, 0);
+    return { kind: 'file', bytes: buf.subarray(0, n), size: Number(st.size), stamp: stampOf(st) };
+  } catch {
+    return NONE;
+  } finally {
+    closeSync(fd);
   }
 }
 

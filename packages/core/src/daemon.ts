@@ -225,7 +225,7 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
     dbPath: config.db,
     configFile: config.file,
     sandboxHost: host,
-    skillsProtected: skillProtectedPaths(protectedPaths(config), config.secrets, env),
+    skillsProtected: skillProtectedPaths(protectedPaths(config), config, env),
     clock,
     log,
     metrics,

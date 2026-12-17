@@ -11,6 +11,7 @@ import { parseAgent, protectedPaths } from './agent.js';
 import { loadManifestFile, looksLikeManifest } from './connector.js';
 import {
   agentToolWarnings,
+  chatSkillWarnings,
   chatTaskWarnings,
   checkAgentTools,
   checkChatTasks,
@@ -150,7 +151,7 @@ export function checkConfigFile(path: string): FileCheck[] {
         chatDefaults: r.config.defaults.chat,
         defaultRetry: r.config.defaults.retry,
         manifests: connectors.ok ? sandboxes.manifests : undefined,
-        protected: skillProtectedPaths(sandboxes.protected, r.config.secrets, process.env),
+        protected: skillProtectedPaths(sandboxes.protected, r.config, process.env),
       }),
     );
     issues.push(...checkSandboxes(f.config.tasks, sandboxes).tasks);
@@ -161,6 +162,12 @@ export function checkConfigFile(path: string): FileCheck[] {
       issues.push(...checkConnectorActions(f.config.tasks, sandboxes.manifests));
     }
     const warnings = lintIssues(f.config.tasks, allTasks);
+    warnings.push(
+      ...chatSkillWarnings(f.config.tasks, {
+        configDir: dirname(r.config.file),
+        protected: skillProtectedPaths(sandboxes.protected, r.config, process.env),
+      }),
+    );
     if (connectors.ok) {
       warnings.push(...agentToolWarnings(f.config.tasks, sandboxes.manifests));
       warnings.push(...sentEventWarnings(f.config.tasks, sandboxes.manifests));

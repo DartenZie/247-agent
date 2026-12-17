@@ -20,7 +20,7 @@ import {
   type ProviderConfigParsed,
 } from '../llm/config.js';
 import type { PricingTable } from '../llm/pricing.js';
-import { checkSkillDirs } from '../skills/skills.js';
+import { checkSkillDirs, skillDirWarnings } from '../skills/skills.js';
 import type { ConnectorConfig } from './connector.js';
 import type { ConfigIssue } from './load.js';
 import type { RetryConfig, TaskConfig } from './schema.js';
@@ -260,6 +260,23 @@ export function checkChatTasks(tasks: readonly TaskConfig[], ctx: ChatCheckConte
     }
   });
   return issues;
+}
+
+/**
+ * Warnings, not errors, about a `chat` task's `skills`: a description longer than the
+ * index shows (`skillDirWarnings`). Run by `oa validate agent.yaml` and logged by the core.
+ */
+export function chatSkillWarnings(
+  tasks: readonly TaskConfig[],
+  ctx: { configDir: string; protected: readonly ProtectedPath[] },
+): ConfigIssue[] {
+  return tasks.flatMap((task, i) =>
+    task.action.kind === 'chat' && task.action.skills !== undefined
+      ? skillDirWarnings(task.action.skills, ctx, `tasks[${String(i)}].action.skills`).map(
+          (w) => ({ ...w, task: task.name }),
+        )
+      : [],
+  );
 }
 
 /**

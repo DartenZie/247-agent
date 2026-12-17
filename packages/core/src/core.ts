@@ -24,6 +24,7 @@ import { systemClock, type Clock } from './clock.js';
 import type { ConnectorConfig } from './config/connector.js';
 import {
   agentToolWarnings,
+  chatSkillWarnings,
   chatTaskWarnings,
   checkAgentTools,
   checkChatTasks,
@@ -594,6 +595,12 @@ export function createCore(opts: CoreOptions): Core {
         ...agentToolWarnings(f.config.tasks, manifests),
         ...sentEventWarnings(f.config.tasks, manifests),
         ...chatTaskWarnings(f.config.tasks, manifests),
+        ...(llmOptions === undefined
+          ? []
+          : chatSkillWarnings(f.config.tasks, {
+              configDir: llmOptions.configDir,
+              protected: skillsProtected,
+            })),
       ];
       for (const w of f.locate(warnings)) {
         log.warn('core.config_warning', {

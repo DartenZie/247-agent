@@ -1,4 +1,5 @@
 import {
+  linkSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -11,7 +12,7 @@ import {
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
   checkSkillDirs,
@@ -19,6 +20,7 @@ import {
   parseSkill,
   SkillError,
   skillPath,
+  skillDirWarnings,
   skillProtectedPaths,
   type SkillsPort,
 } from './skills.js';
@@ -65,7 +67,13 @@ function protectedOf(d: string) {
       { path: join(d, 'agent.yaml'), what: 'config file' },
       { path: join(d, 'keys.yaml'), what: 'secrets file' },
     ],
-    { backend: 'file' },
+    {
+      file: join(d, 'agent.yaml'),
+      tasks: [join(d, 'tasks.yaml')],
+      connectorPaths: [join(d, 'connectors.d')],
+      workDir: join(d, 'work'),
+      secrets: { backend: 'file' },
+    },
     {},
   );
 }
@@ -96,6 +104,26 @@ describe('parseSkill', () => {
       description: 'd',
       body: 'Body\n',
     });
+  });
+});
+
+describe('parseSkill on hostile front matter', () => {
+  it('ends the front matter within 16 KiB', () => {
+    const big = `---\nname: a\ndescription: d\npad: "${'x'.repeat(17 * 1024)}"\n---\nbody\n`;
+    expect(parseSkill(big)).toMatchObject({ ok: false, message: /within the first 16 KiB/ });
+  });
+
+  it('parses without the unique-key check, whose cost is quadratic, and prints no warning of its own', () => {
+    const warn = vi.spyOn(process, 'emitWarning').mockImplementation(() => undefined);
+    const log = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    // A repeated key is what that check refuses: here it parses.
+    expect(parseSkill('---\nname: a\ndescription: !unknown d\nname: a\n---\n')).toMatchObject({
+      ok: true,
+    });
+    expect(warn).not.toHaveBeenCalled();
+    expect(log).not.toHaveBeenCalled();
+    warn.mockRestore();
+    log.mockRestore();
   });
 });
 
@@ -174,6 +202,15 @@ describe('the skills port: what it never shows', () => {
     }
   });
 
+  it('refuses a hard link to a tasks file', async () => {
+    const d = skill('ops');
+    writeFileSync(join(dir, 'tasks.yaml'), 'tasks: []\n');
+    linkSync(join(dir, 'tasks.yaml'), join(d, 'tasks.md'));
+    await expect(port.readFile(['skills/ops'], 'ops', 'tasks.md', signal)).rejects.toThrow(
+      'no readable file "tasks.md"',
+    );
+  });
+
   it('answers a link out of the skill exactly as a missing file', async () => {
     const d = skill('ops');
     symlinkSync(join(dir, 'keys.yaml'), join(d, 'keys.md'));
@@ -244,6 +281,99 @@ describe('checkSkillDirs', () => {
   const check = (dirs: string[]) =>
     checkSkillDirs(dirs, { configDir: dir, protected: protectedOf(dir) }, 'tasks[0].action.skills');
 
+  it('reads SKILL.md by the rules of the daemon: a link out of the skill, or to agent.yaml, is none', async () => {
+    const out = join(dir, 'skills', 'out');
+    mkdirSync(out, { recursive: true });
+    writeFileSync(join(dir, 'fake.md'), '---\nname: fake\ndescription: Outside.\n---\n');
+    symlinkSync(join(dir, 'fake.md'), join(out, 'SKILL.md'));
+    const cfg = join(dir, 'skills', 'cfg');
+    mkdirSync(cfg);
+    writeFileSync(join(dir, 'agent.yaml'), '---\nname: cfg\ndescription: d\n---\n');
+    symlinkSync(join(dir, 'agent.yaml'), join(cfg, 'SKILL.md'));
+    expect(check(['skills/out', 'skills/cfg']).map((i) => i.message)).toEqual([
+      `no SKILL.md in ${out} (a link out of the skill directory does not count)`,
+      `no SKILL.md in ${cfg} (a link out of the skill directory does not count)`,
+    ]);
+    // What validate refuses is what the daemon drops.
+    expect((await port.index(['skills/out', 'skills/cfg'], signal)).skills).toEqual([]);
+  });
+
+  it('shows the bad name', () => {
+    mkdirSync(join(dir, 'bad'));
+    writeFileSync(join(dir, 'bad', 'SKILL.md'), '---\nname: Bad_Name\ndescription: d\n---\n');
+    expect(check(['bad'])[0]?.message).toContain('it has "Bad_Name"');
+  });
+
+  it('refuses the configuration directory, but not a directory inside it', () => {
+    writeFileSync(join(dir, 'SKILL.md'), '---\nname: all\ndescription: d\n---\n');
+    skill('ops');
+    expect(check(['skills/ops'])).toEqual([]);
+    expect(check(['.'])[0]?.message).toMatch(
+      /contains the (database|socket|config file|secrets file|configuration directory)/,
+    );
+  });
+
+  it('refuses the directory of a linked agent.yaml, with what lies beside the link', async () => {
+    // /etc/247-agent/agent.yaml links into a checkout; an environment file sits beside it.
+    const etc = join(dir, 'etc');
+    const repo = join(dir, 'repo');
+    mkdirSync(etc);
+    mkdirSync(repo);
+    writeFileSync(join(repo, 'agent.yaml'), 'db: state.db\n');
+    symlinkSync(join(repo, 'agent.yaml'), join(etc, 'agent.yaml'));
+    writeFileSync(join(etc, 'agent.env'), 'OA_SECRET_TOKEN=canary\n');
+    writeFileSync(join(etc, 'SKILL.md'), '---\nname: etc\ndescription: d\n---\n');
+    const prot = skillProtectedPaths(
+      [{ path: join(etc, 'agent.yaml'), what: 'config file' }],
+      {
+        file: join(etc, 'agent.yaml'),
+        tasks: [],
+        connectorPaths: [],
+        workDir: join(dir, 'work'),
+        secrets: { backend: 'env' },
+      },
+      {},
+    );
+    expect(checkSkillDirs([etc], { configDir: dir, protected: prot }, 's')[0]?.message).toContain(
+      'contains the config file',
+    );
+    // Without the configuration directory in the set, the written path alone still holds.
+    const linkOnly = [{ path: join(etc, 'agent.yaml'), what: 'config file' }];
+    expect(checkSkillDirs([etc], { configDir: dir, protected: linkOnly }, 's')).toHaveLength(1);
+    const p = createSkillsPort({ configDir: dir, protected: linkOnly });
+    expect((await p.index([etc], signal)).skills).toEqual([]);
+    await expect(p.readFile([etc], 'etc', 'agent.env', signal)).rejects.toThrow('no skill named');
+  });
+
+  it('refuses a skill inside work_dir, which agents write', () => {
+    const w = join(dir, 'work', 'run1');
+    mkdirSync(w, { recursive: true });
+    writeFileSync(join(w, 'SKILL.md'), '---\nname: w\ndescription: d\n---\n');
+    expect(check([w])[0]?.message).toContain('lies inside the agent work directory');
+  });
+
+  it('warns about a description longer than the index shows', () => {
+    skill('ops', 'b\n');
+    writeFileSync(
+      join(dir, 'skills', 'ops', 'SKILL.md'),
+      `---\nname: ops\ndescription: ${'x'.repeat(1100)}\n---\n`,
+    );
+    expect(skillDirWarnings(['skills/ops'], { configDir: dir, protected: [] }, 'skills')).toEqual([
+      {
+        path: 'skills[0]',
+        message:
+          'the description of skill "ops" has 1100 characters; the model sees the first 1024',
+      },
+    ]);
+    expect(
+      skillDirWarnings(
+        REPO_NAMES.map((n) => join(REPO_SKILLS, n)),
+        { configDir: dir, protected: [] },
+        's',
+      ),
+    ).toEqual([]);
+  });
+
   it('accepts the repository skills', () => {
     expect(check(REPO_NAMES.map((n) => join(REPO_SKILLS, n)))).toEqual([]);
   });
@@ -257,9 +387,12 @@ describe('checkSkillDirs', () => {
       },
       {
         path: 'tasks[0].action.skills[1]',
-        message: `skill directory not found: ${join(dir, 'agent.yaml')}`,
+        message: `${join(dir, 'agent.yaml')} is a file, not a skill directory`,
       },
-      { path: 'tasks[0].action.skills[2]', message: `no SKILL.md in ${join(dir, 'empty')}` },
+      {
+        path: 'tasks[0].action.skills[2]',
+        message: `no SKILL.md in ${join(dir, 'empty')} (a link out of the skill directory does not count)`,
+      },
     ]);
   });
 
@@ -270,7 +403,10 @@ describe('checkSkillDirs', () => {
     mkdirSync(join(dir, 'y'));
     writeFileSync(join(dir, 'y', 'SKILL.md'), '---\nname: ops\ndescription: Again.\n---\n');
     expect(check(['skills/ops', 'x', 'y']).map((i) => [i.path, i.message])).toEqual([
-      ['tasks[0].action.skills[1]', `SKILL.md needs a description in ${join(dir, 'x')}`],
+      [
+        'tasks[0].action.skills[1]',
+        `SKILL.md of skill "x" needs a description (${join(dir, 'x')})`,
+      ],
       [
         'tasks[0].action.skills[2]',
         'skill name "ops" is also the name of tasks[0].action.skills[0]',
@@ -298,18 +434,28 @@ describe('checkSkillDirs', () => {
 });
 
 describe('skillProtectedPaths', () => {
-  it('adds the database journals and the credentials directory', () => {
+  it('adds the journals, the configuration, the tasks, the manifests, work_dir and the credentials', () => {
     const out = skillProtectedPaths(
       [{ path: '/var/lib/247-agent/state.db', what: 'database' }],
-      { backend: 'systemd-credentials' },
+      {
+        file: '/etc/247-agent/agent.yaml',
+        tasks: ['/etc/247-agent/tasks.d'],
+        connectorPaths: ['/etc/247-agent/connectors.d'],
+        workDir: '/var/lib/247-agent/work',
+        secrets: { backend: 'systemd-credentials' },
+      },
       { CREDENTIALS_DIRECTORY: '/run/credentials/247-agent.service' },
     );
-    expect(out.map((p) => p.path)).toEqual([
-      '/var/lib/247-agent/state.db',
-      '/var/lib/247-agent/state.db-wal',
-      '/var/lib/247-agent/state.db-shm',
-      '/var/lib/247-agent/state.db-journal',
-      '/run/credentials/247-agent.service',
+    expect(out.map((p) => [p.path, p.dir === true])).toEqual([
+      ['/var/lib/247-agent/state.db', false],
+      ['/var/lib/247-agent/state.db-wal', false],
+      ['/var/lib/247-agent/state.db-shm', false],
+      ['/var/lib/247-agent/state.db-journal', false],
+      ['/etc/247-agent', false],
+      ['/etc/247-agent/tasks.d', false],
+      ['/etc/247-agent/connectors.d', false],
+      ['/var/lib/247-agent/work', true],
+      ['/run/credentials/247-agent.service', true],
     ]);
   });
 });

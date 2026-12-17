@@ -1,5 +1,5 @@
-import { closeSync, constants, fstatSync, openSync, readSync } from 'node:fs';
-import { isAbsolute, join, resolve } from 'node:path';
+import { existsSync } from 'node:fs';
+import { dirname, isAbsolute, resolve } from 'node:path';
 
 import { parse as parseYaml } from 'yaml';
 
@@ -9,8 +9,10 @@ import { errorMessage } from '../errors.js';
 import {
   decodeText,
   guardFor,
+  guardForSync,
   listFiles,
   readInside,
+  readInsideSync,
   realDir,
   realDirSync,
   rootProblem,
@@ -96,20 +98,29 @@ export type ParsedSkill =
 
 /**
  * A `SKILL.md`: `---`, YAML with a `name` (the Agent Skills rule) and a non-empty
- * `description`, `---`, then the instructions. Other front matter keys are ignored.
+ * `description`, `---` within the first `HEAD_BYTES`, then the instructions. Other front
+ * matter keys are ignored. The YAML is parsed without the unique-key check, whose cost
+ * grows with the square of the keys, and without the library's own warnings on stderr.
  */
 export function parseSkill(text: string): ParsedSkill {
   const lines = text.split('\n');
-  if (lines[0]?.trimEnd() !== '---') {
+  if (lines[0]?.replace(/^\uFEFF/, '').trimEnd() !== '---') {
     return { ok: false, message: `${SKILL_FILE} must start with a --- front matter line` };
   }
   const end = lines.findIndex((l, i) => i > 0 && l.trimEnd() === '---');
+  const head = end < 0 ? text : lines.slice(0, end + 1).join('\n');
+  if (Buffer.byteLength(head, 'utf8') > HEAD_BYTES) {
+    return {
+      ok: false,
+      message: `${SKILL_FILE} front matter must end with a --- line within the first ${String(HEAD_BYTES / 1024)} KiB`,
+    };
+  }
   if (end < 0) {
     return { ok: false, message: `${SKILL_FILE} front matter has no closing --- line` };
   }
   let meta: unknown;
   try {
-    meta = parseYaml(lines.slice(1, end).join('\n'));
+    meta = parseYaml(lines.slice(1, end).join('\n'), { uniqueKeys: false, logLevel: 'silent' });
   } catch (err) {
     return { ok: false, message: `${SKILL_FILE} front matter: ${errorMessage(err)}` };
   }
@@ -117,13 +128,19 @@ export function parseSkill(text: string): ParsedSkill {
   const name = (m as Record<string, unknown>).name;
   const description = (m as Record<string, unknown>).description;
   if (typeof name !== 'string' || !NAME.test(name) || name.length > NAME_MAX) {
+    const shown =
+      typeof name === 'string'
+        ? `"${name.slice(0, 80)}"`
+        : name === undefined
+          ? 'none'
+          : 'not text';
     return {
       ok: false,
-      message: `${SKILL_FILE} needs a name of lowercase letters, digits and single hyphens, at most ${String(NAME_MAX)} characters`,
+      message: `${SKILL_FILE} needs a name of lowercase letters, digits and single hyphens, at most ${String(NAME_MAX)} characters; it has ${shown}`,
     };
   }
   if (typeof description !== 'string' || description.trim() === '') {
-    return { ok: false, message: `${SKILL_FILE} needs a description` };
+    return { ok: false, message: `${SKILL_FILE} of skill "${name}" needs a description` };
   }
   return {
     ok: true,
@@ -171,12 +188,24 @@ interface Found {
   description: string;
 }
 
+/** Front matters kept by the stamp of their `SKILL.md`; cleared whole when full. */
+const CACHE_MAX = 256;
+
 export function createSkillsPort(o: SkillsPortOptions): SkillsPort {
-  const read = async (root: string, rel: string, max: number, signal: AbortSignal) =>
+  /** What each `SKILL.md` said, by its identity and version: unchanged files are not parsed again. */
+  const parsed = new Map<string, ParsedSkill>();
+  const read = async (
+    root: string,
+    rel: string,
+    max: number,
+    signal: AbortSignal,
+    skip?: (stamp: string) => boolean,
+  ) =>
     readInside(root, rel, max, {
       guard: await guardFor(o.protected),
       signal,
       beforeOpen: o.beforeOpen === undefined ? undefined : () => o.beforeOpen?.(rel),
+      skip,
     });
 
   /** The skill a listed directory holds, or why it holds none. */
@@ -189,18 +218,21 @@ export function createSkillsPort(o: SkillsPortOptions): SkillsPort {
     if (problem !== undefined) {
       return problem;
     }
-    const head = await read(root, SKILL_FILE, HEAD_BYTES, signal);
+    const head = await read(root, SKILL_FILE, HEAD_BYTES, signal, (stamp) => parsed.has(stamp));
     if (head.kind !== 'file') {
       return `no readable ${SKILL_FILE}`;
     }
-    const text = decodeText(head.bytes, head.size > head.bytes.length);
-    if (text === undefined) {
-      return `${SKILL_FILE} is not text`;
+    let skill = parsed.get(head.stamp);
+    if (skill === undefined || head.skipped !== true) {
+      const text = decodeText(head.bytes, head.size > head.bytes.length);
+      skill =
+        text === undefined ? { ok: false, message: `${SKILL_FILE} is not text` } : parseSkill(text);
+      if (parsed.size >= CACHE_MAX) {
+        parsed.clear();
+      }
+      parsed.set(head.stamp, skill.ok ? { ...skill, body: '' } : skill);
     }
-    const parsed = parseSkill(text);
-    return parsed.ok
-      ? { root, name: parsed.name, description: parsed.description }
-      : parsed.message;
+    return skill.ok ? { root, name: skill.name, description: skill.description } : skill.message;
   };
 
   const find = async (dirs: readonly string[], name: string, signal: AbortSignal) => {
@@ -276,15 +308,31 @@ export function createSkillsPort(o: SkillsPortOptions): SkillsPort {
   };
 }
 
+/** What `skillProtectedPaths` reads of agent.yaml (`AgentConfig`, resolved paths). */
+export interface SkillHostConfig {
+  /** `agent.yaml` itself; its directory is the configuration directory. */
+  file: string;
+  /** Tasks files and directories. */
+  tasks: readonly string[];
+  /** Connector manifest files and directories. */
+  connectorPaths: readonly string[];
+  /** `defaults.agent.work_dir`, resolved. */
+  workDir: string;
+  secrets: { backend: string; dir?: string | undefined };
+}
+
 /**
- * What no skill may hold or reach: the daemon's protected paths (`protectedPaths`: the
- * database, the socket, the proxy sockets, `agent.yaml`, a `file` secrets file), the
- * database's journal files, and the systemd credentials directory of a
- * `systemd-credentials` backend.
+ * What no skill directory may be, hold or reach: the daemon's protected paths
+ * (`protectedPaths`: the database, the socket, the proxy sockets, `agent.yaml`, a `file`
+ * secrets file), the database's journal files, the configuration directory, the tasks
+ * files and the manifests, `work_dir` (which agents write, so not even a skill inside it),
+ * and the credentials directory of a `systemd-credentials` backend when it is known: its
+ * `dir`, else `$CREDENTIALS_DIRECTORY`, which only the daemon under its unit has. A skill
+ * may lie inside the configuration directory (`skills/<name>`).
  */
 export function skillProtectedPaths(
   base: readonly ProtectedPath[],
-  secrets: { backend: string; dir?: string | undefined },
+  config: SkillHostConfig,
   env: NodeJS.ProcessEnv,
 ): ProtectedPath[] {
   const out = [...base];
@@ -295,9 +343,13 @@ export function skillProtectedPaths(
       }
     }
   }
+  out.push({ path: dirname(config.file), what: 'configuration directory' });
+  out.push(...config.tasks.map((path) => ({ path, what: 'tasks file' })));
+  out.push(...config.connectorPaths.map((path) => ({ path, what: 'connector manifests' })));
+  out.push({ path: config.workDir, what: 'agent work directory', dir: true });
   const creds =
-    secrets.backend === 'systemd-credentials'
-      ? (secrets.dir ?? env.CREDENTIALS_DIRECTORY)
+    config.secrets.backend === 'systemd-credentials'
+      ? (config.secrets.dir ?? env.CREDENTIALS_DIRECTORY)
       : undefined;
   if (creds !== undefined && creds !== '') {
     out.push({ path: creds, what: 'credentials directory', dir: true });
@@ -305,33 +357,56 @@ export function skillProtectedPaths(
   return out;
 }
 
-/** The first `max` bytes of a regular file, without blocking on anything else; for validation. */
-function headSync(path: string, max: number): { bytes: Buffer; size: number } | undefined {
-  let fd: number;
-  try {
-    fd = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOCTTY);
-  } catch {
-    return undefined;
+/** Characters of a description the index shows; `oa validate` warns about a longer one. */
+export const DESCRIPTION_CHARS = 1024;
+
+/** What `oa validate` makes of one listed directory. */
+type Inspected =
+  { kind: 'issue'; message: string } | { kind: 'skill'; name: string; description: string };
+
+function inspectDir(
+  dir: string,
+  ctx: { configDir: string; protected: readonly ProtectedPath[] },
+): Inspected {
+  const abs = resolve(ctx.configDir, dir);
+  if (!existsSync(abs)) {
+    return { kind: 'issue', message: `skill directory not found: ${abs}` };
   }
-  try {
-    const st = fstatSync(fd);
-    if (!st.isFile()) {
-      return undefined;
-    }
-    const buf = Buffer.alloc(max);
-    const n = readSync(fd, buf, 0, max, 0);
-    return { bytes: buf.subarray(0, n), size: st.size };
-  } catch {
-    return undefined;
-  } finally {
-    closeSync(fd);
+  const root = realDirSync(abs);
+  if (root === undefined) {
+    return { kind: 'issue', message: `${abs} is a file, not a skill directory` };
   }
+  const problem = rootProblemSync(root, ctx.protected);
+  if (problem !== undefined) {
+    return {
+      kind: 'issue',
+      message: `skill directory ${abs} ${problem}, which the chat assistant must never read: list the skill's own directory`,
+    };
+  }
+  // By the rules the daemon reads it with: a SKILL.md that links out of the skill, or to a
+  // protected file, is no SKILL.md.
+  const head = readInsideSync(root, SKILL_FILE, HEAD_BYTES, guardForSync(ctx.protected));
+  if (head.kind !== 'file') {
+    return {
+      kind: 'issue',
+      message: `no ${SKILL_FILE} in ${abs} (a link out of the skill directory does not count)`,
+    };
+  }
+  const text = decodeText(head.bytes, head.size > head.bytes.length);
+  const parsed =
+    text === undefined
+      ? { ok: false as const, message: `${SKILL_FILE} is not UTF-8 text` }
+      : parseSkill(text);
+  return parsed.ok
+    ? { kind: 'skill', name: parsed.name, description: parsed.description }
+    : { kind: 'issue', message: `${parsed.message} (${abs})` };
 }
 
 /**
  * `oa validate` (and the daemon at start and on reload) for a `chat` action's `skills`:
  * each entry is a directory, resolved against the config directory, that holds none of the
- * protected paths and has a `SKILL.md` with a name and a description; no two share a name.
+ * protected paths and has a `SKILL.md`, read by the daemon's rules, with a name and a
+ * description; no two share a name.
  */
 export function checkSkillDirs(
   dirs: readonly string[],
@@ -342,47 +417,39 @@ export function checkSkillDirs(
   const names = new Map<string, number>();
   dirs.forEach((dir, i) => {
     const path = `${at}[${String(i)}]`;
-    const abs = resolve(ctx.configDir, dir);
-    const root = realDirSync(abs);
-    if (root === undefined) {
-      issues.push({ path, message: `skill directory not found: ${abs}` });
+    const r = inspectDir(dir, ctx);
+    if (r.kind === 'issue') {
+      issues.push({ path, message: r.message });
       return;
     }
-    const problem = rootProblemSync(root, ctx.protected);
-    if (problem !== undefined) {
-      issues.push({
-        path,
-        message: `skill directory ${abs} ${problem}, which the chat assistant must never read: list the skill's own directory`,
-      });
-      return;
-    }
-    const head = headSync(join(root, SKILL_FILE), HEAD_BYTES);
-    if (head === undefined) {
-      issues.push({ path, message: `no ${SKILL_FILE} in ${abs}` });
-      return;
-    }
-    const text = decodeText(head.bytes, head.size > head.bytes.length);
-    const parsed =
-      text === undefined
-        ? { ok: false as const, message: `${SKILL_FILE} is not UTF-8 text` }
-        : parseSkill(text);
-    if (!parsed.ok) {
-      const within =
-        head.size > HEAD_BYTES
-          ? ` (the front matter must end within ${String(HEAD_BYTES / 1024)} KiB)`
-          : '';
-      issues.push({ path, message: `${parsed.message} in ${abs}${within}` });
-      return;
-    }
-    const first = names.get(parsed.name);
+    const first = names.get(r.name);
     if (first !== undefined) {
       issues.push({
         path,
-        message: `skill name "${parsed.name}" is also the name of ${at}[${String(first)}]`,
+        message: `skill name "${r.name}" is also the name of ${at}[${String(first)}]`,
       });
       return;
     }
-    names.set(parsed.name, i);
+    names.set(r.name, i);
   });
   return issues;
+}
+
+/** Warnings, not errors: a description longer than the index shows (`DESCRIPTION_CHARS`). */
+export function skillDirWarnings(
+  dirs: readonly string[],
+  ctx: { configDir: string; protected: readonly ProtectedPath[] },
+  at: string,
+): ConfigIssue[] {
+  const out: ConfigIssue[] = [];
+  dirs.forEach((dir, i) => {
+    const r = inspectDir(dir, ctx);
+    if (r.kind === 'skill' && r.description.length > DESCRIPTION_CHARS) {
+      out.push({
+        path: `${at}[${String(i)}]`,
+        message: `the description of skill "${r.name}" has ${String(r.description.length)} characters; the model sees the first ${String(DESCRIPTION_CHARS)}`,
+      });
+    }
+  });
+  return out;
 }
