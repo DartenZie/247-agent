@@ -63,8 +63,6 @@ export class RunStore {
   private readonly setWaitOriginStmt: Statement;
   private readonly setConfigStmt: Statement;
   private readonly activeByOriginStmt: Statement;
-  private readonly activeByCorrelationStmt: Statement;
-  private readonly clearWaitOriginStmt: Statement;
 
   constructor(db: Database) {
     this.db = db;
@@ -120,15 +118,7 @@ export class RunStore {
     this.setWaitOriginStmt = db.prepare(
       'UPDATE runs SET wait_origin = COALESCE(wait_origin, ?) WHERE id = ?',
     );
-    this.clearWaitOriginStmt = db.prepare(
-      'UPDATE runs SET wait_origin = NULL WHERE id = ? AND wait_origin = ?',
-    );
     this.setConfigStmt = db.prepare('UPDATE runs SET config = ? WHERE id = ?');
-    // Through runs_status_created: the active runs are few, whatever the history holds.
-    this.activeByCorrelationStmt = db.prepare(
-      `SELECT * FROM runs WHERE status IN (${active}) AND correlation_id = ?
-       ORDER BY created_at, id`,
-    );
     // Through runs_status_created: only active runs are read, each trigger by its key.
     this.activeByOriginStmt = db.prepare(
       `SELECT r.* FROM runs r JOIN events e ON e.id = r.event_id
@@ -144,14 +134,6 @@ export class RunStore {
    */
   listActiveByOrigin(origin: string, limit = 50, offset = 0): RunRecord[] {
     return this.activeByOriginStmt.all(origin, limit, offset).map(rowToRun);
-  }
-
-  /**
-   * Queued, running and waiting runs with `correlationId`, oldest first: the runs an answer
-   * to a question asked under it may resume. Reads the active runs only.
-   */
-  listActiveByCorrelation(correlationId: string): RunRecord[] {
-    return this.activeByCorrelationStmt.all(correlationId).map(rowToRun);
   }
 
   /** Inserts a `queued` run. Returns false when `(task, event_id)` already has one. */
@@ -291,14 +273,6 @@ export class RunStore {
   /** Records the origin of an event that ended a wait of the run; the first one stays. */
   setWaitOrigin(id: string, origin: string): void {
     this.setWaitOriginStmt.run(origin, id);
-  }
-
-  /**
-   * Takes back an origin `setWaitOrigin` recorded ahead of an event that never came: only
-   * while the run still holds `origin`.
-   */
-  clearWaitOrigin(id: string, origin: string): void {
-    this.clearWaitOriginStmt.run(id, origin);
   }
 
   /** Pins the task definition the run runs under; `null` clears it. */

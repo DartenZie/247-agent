@@ -167,6 +167,7 @@ await runConnector({
       choice: string,
       by: { id: number | string | null; name: string; username: string | null },
       answerMessageId: number | string | null,
+      ref: string | null,
     ): Promise<void> => {
       await rt.core.emitEvent({
         type: 'chat.reply',
@@ -181,6 +182,7 @@ await runConnector({
           message_id: idOfKey(key),
           chat_id: q.chat_id,
           answer_message_id: answerMessageId,
+          ref,
         },
       });
     };
@@ -321,6 +323,7 @@ await runConnector({
                     message_id,
                     chat_id: question.chat_id,
                     answer_message_id: null,
+                    ref: null,
                   },
                 });
               })().catch((err: unknown) => {
@@ -438,11 +441,12 @@ await runConnector({
                 q.answered.choice,
                 q.answered.from,
                 q.answered.answer_message_id,
+                q.answered.ref,
               );
               q.answered.emitted = true;
               await savePending(pending);
             } else if (isOpen(q) && q.options.includes(args.option) && mayAnswer(by.id)) {
-              await emitReply(key, q, args.option, by, null);
+              await emitReply(key, q, args.option, by, null, null);
               // eslint-disable-next-line @typescript-eslint/no-dynamic-delete
               delete pending[key];
               await savePending(pending);
@@ -496,6 +500,7 @@ await runConnector({
                         q.answered.choice,
                         q.answered.from,
                         q.answered.answer_message_id,
+                        q.answered.ref,
                       );
                       q.answered.emitted = true;
                       await savePending(pending);
@@ -535,7 +540,14 @@ await runConnector({
                   };
                   q.answered = answered;
                   await savePending(pending);
-                  await emitReply(key, q, choice, args.from, answered.answer_message_id);
+                  await emitReply(
+                    key,
+                    q,
+                    choice,
+                    args.from,
+                    answered.answer_message_id,
+                    answered.ref,
+                  );
                   answered.emitted = true;
                   await savePending(pending);
                   await append('recorded', recordedFor(choice, args.from));

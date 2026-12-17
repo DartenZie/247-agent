@@ -372,8 +372,8 @@ export class MatrixBot {
       const known = findByRef(pending, args.ref);
       if (known !== undefined) {
         const [key, question] = known;
-        const emitted = await this.settle(pending, key, question);
-        return { result: answerResult(key, question), confirm: emitted };
+        await this.settle(pending, key, question);
+        return { result: answerResult(key, question), key };
       }
       const key = String(args.message_id);
       const question = pending[key];
@@ -396,17 +396,51 @@ export class MatrixBot {
         throw new TransientError(`could not record the answer: ${errorText(err)}`, { cause: err });
       }
       await this.settle(pending, key, question);
-      return { result: answerResult(key, { ...question, answered }), confirm: true };
+      return { result: answerResult(key, { ...question, answered }), key };
     });
-    if (done.confirm) {
-      await this.confirm(
-        room,
-        String(done.result.message_id),
-        recordedFor(done.result.choice, done.result.from),
-        refTxn(args.ref, 'c'),
-      );
-    }
+    await this.confirmAnswer(done.key);
     return done.result;
+  }
+
+  /**
+   * Posts the confirmation of an answer the `answer` op recorded on question `key`, unless
+   * it was posted already (`confirmed`); then marks it posted. Its transaction id derives
+   * from the op's `ref`, so a stop between the post and the mark does not post it twice
+   * while the homeserver remembers the id. A failed post leaves it for the repeat or the
+   * next reaction or reply. The keycap reactions stay, as after a tap.
+   */
+  private async confirmAnswer(key: string): Promise<void> {
+    const due = await this.withPending((pending) => {
+      const q = pending[key];
+      return Promise.resolve(
+        q?.answered === undefined || q.answered.confirmed === true || !q.answered.emitted
+          ? undefined
+          : { room: q.chat_id, answered: q.answered },
+      );
+    });
+    if (due === undefined) {
+      return;
+    }
+    const posted = await this.confirm(
+      due.room,
+      key,
+      recordedFor(due.answered.choice, due.answered.from),
+      refTxn(due.answered.ref ?? undefined, 'c'),
+    );
+    if (!posted) {
+      return;
+    }
+    await this.withPending(async (pending) => {
+      const answered = pending[key]?.answered;
+      if (answered !== undefined) {
+        answered.confirmed = true;
+        try {
+          await this.savePending(pending);
+        } catch (err) {
+          this.log(`chat: could not store that the answer was confirmed: ${errorText(err)}`);
+        }
+      }
+    });
   }
 
   /**
@@ -432,6 +466,7 @@ export class MatrixBot {
       message_id: questionId,
       chat_id: question.chat_id,
       answer_message_id: answered.answer_message_id,
+      ref: answered.ref,
     };
     try {
       await this.core.emitEvent({
@@ -692,6 +727,7 @@ export class MatrixBot {
     // relayed with the question's correlation id, so a `wait` can take it as feedback.
     let replyToQuestion: string | null = null;
     if (candidates.length > 0) {
+      const closed: string[] = [];
       const answered = await this.withPending(async (pending) => {
         for (const questionId of candidates) {
           const question = pending[questionId];
@@ -701,6 +737,7 @@ export class MatrixBot {
           if (question.answered !== undefined) {
             // Answered through the `answer` op; a crash may have kept its chat.reply in.
             await this.settle(pending, questionId, question);
+            closed.push(questionId);
             continue;
           }
           if (!mayAnswer(this.config, event.sender)) {
@@ -721,6 +758,9 @@ export class MatrixBot {
         }
         return undefined;
       });
+      for (const questionId of closed) {
+        await this.confirmAnswer(questionId);
+      }
       if (answered !== undefined) {
         await this.confirm(answered.chat_id, answered.questionId, `Recorded: ${answered.choice}`);
         return;
@@ -734,6 +774,8 @@ export class MatrixBot {
       date: new Date(event.origin_server_ts).toISOString(),
       reply_to: replyTo,
       reply_to_question: replyToQuestion,
+      // Matrix marks no forward: a forwarded message is a new message of the sender's.
+      forwarded: false,
     };
     await this.core.emitEvent({
       type: 'chat.message',
@@ -743,6 +785,7 @@ export class MatrixBot {
   }
 
   private async handleReaction(event: MxEvent, questionId: string, key: string): Promise<void> {
+    const seen = { closed: false };
     const answered = await this.withPending(async (pending) => {
       const question = pending[questionId];
       if (question === undefined) {
@@ -751,6 +794,7 @@ export class MatrixBot {
       if (question.answered !== undefined) {
         // Answered through the `answer` op; a crash may have kept its chat.reply in.
         await this.settle(pending, questionId, question);
+        seen.closed = true;
         return undefined;
       }
       if (!mayAnswer(this.config, event.sender)) {
@@ -768,6 +812,9 @@ export class MatrixBot {
       });
       return { chat_id: question.chat_id, choice };
     });
+    if (seen.closed) {
+      await this.confirmAnswer(questionId);
+    }
     if (answered !== undefined) {
       await this.confirm(answered.chat_id, questionId, `Recorded: ${answered.choice}`);
     }
@@ -789,6 +836,7 @@ export class MatrixBot {
       message_id: questionId,
       chat_id: question.chat_id,
       answer_message_id: answer.answer_message_id,
+      ref: null,
     };
     await this.core.emitEvent({
       type: 'chat.reply',
@@ -808,13 +856,13 @@ export class MatrixBot {
     );
   }
 
-  /** The `Recorded: …` notice in reply to an answered question; best effort. */
+  /** The `Recorded: …` notice in reply to an answered question; best effort, true once posted. */
   private async confirm(
     room: string,
     questionId: string,
     body: string,
     txn?: string,
-  ): Promise<void> {
+  ): Promise<boolean> {
     try {
       await this.sendEvent(
         room,
@@ -826,8 +874,10 @@ export class MatrixBot {
         },
         txn,
       );
+      return true;
     } catch (err) {
       this.log(`chat: could not confirm the answer: ${errorText(err)}`);
+      return false;
     }
   }
 

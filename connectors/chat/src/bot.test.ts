@@ -108,7 +108,7 @@ describe('send', () => {
     tg.failNext('sendMessage', 429, 'Too Many Requests: retry after 3');
     const limited = await bot.send({ text: 'x' }).catch((e: unknown) => e);
     expect((limited as TelegramError).transient).toBe(true);
-    tg.failNext('sendMessage', 502, 'Bad Gateway');
+    tg.failNext('sendMessage', 400, 'Bad Request: message to reply not found');
     const down = await bot.send({ text: 'x' }).catch((e: unknown) => e);
     expect((down as TelegramError).transient).toBe(false);
     const timedOut = new DOMException('The operation timed out.', 'TimeoutError');
@@ -165,6 +165,7 @@ describe('ask and reply', () => {
           message_id: 100,
           chat_id: '42',
           answer_message_id: null,
+          ref: null,
         },
       },
     ]);
@@ -350,6 +351,7 @@ describe('messages', () => {
           date: '2023-11-14T22:13:20.000Z',
           reply_to: null,
           reply_to_question: null,
+          forwarded: false,
         },
       },
     ]);
@@ -902,6 +904,7 @@ describe('answer and questions (#321)', () => {
           message_id: 100,
           chat_id: '42',
           answer_message_id: 555,
+          ref: 'chat:run_1:call_1',
         },
       },
     ]);
@@ -913,7 +916,7 @@ describe('answer and questions (#321)', () => {
     });
     expect(tg.of('sendMessage').at(-1)?.params).toEqual({
       chat_id: '42',
-      text: "Recorded Miro P's answer: Approve",
+      text: "Recorded Miro P (@miro)'s answer: Approve",
       reply_parameters: { message_id: 100 },
     });
     expect((await bot.questions({})).questions).toEqual([]);
@@ -1135,11 +1138,64 @@ describe('answer and questions (#321)', () => {
           text: expect.stringContaining('already') as string,
         });
       }
-      // The answer that was given, not the tap's.
+      // The answer that was given, not the tap's, confirmed once and its buttons gone.
       expect(core.ofType('chat.reply').map((e) => e.payload)).toEqual([
-        expect.objectContaining({ choice: 'Reject', from: miro }),
+        expect.objectContaining({ choice: 'Reject', from: miro, ref: 'r1' }),
       ]);
+      expect(
+        tg.of('sendMessage').filter((c) => String(c.params.text).startsWith('Recorded')),
+      ).toHaveLength(1);
+      expect(tg.of('editMessageReplyMarkup')).toHaveLength(1);
     }
+  });
+
+  it('posts a confirmation a stop or a failure left out on the repeat, once', async () => {
+    const { tg, bot } = setup();
+    const asked = await bot.ask({ text: 'Deploy?', correlation_id: 'cor_1' });
+    tg.failNext('sendMessage', 400, 'Bad Request: message to reply not found');
+    const args = { message_id: asked.message_id, option: 'Approve', from: miro, ref: 'r1' };
+    await bot.answer(args);
+    // Attempts to post it; the fake records the failed one too.
+    const confirmations = (): number =>
+      tg.of('sendMessage').filter((c) => String(c.params.text).startsWith('Recorded')).length;
+    expect(confirmations()).toBe(1);
+    await bot.answer(args);
+    expect(confirmations()).toBe(2);
+    await bot.answer(args);
+    expect(confirmations()).toBe(2);
+  });
+
+  it('drops answered questions before open ones when pending_limit is reached', async () => {
+    const { bot } = setup({ pending_limit: 2 });
+    const a = await bot.ask({ text: 'A?' });
+    const b = await bot.ask({ text: 'B?' });
+    await bot.answer({ message_id: b.message_id, option: 'Approve', from: miro });
+    const c = await bot.ask({ text: 'C?' });
+    expect((await bot.questions({})).questions.map((q) => q.message_id)).toEqual([
+      a.message_id,
+      c.message_id,
+    ]);
+  });
+
+  it('names the user by handle and escapes what the display name holds', async () => {
+    const { tg, bot } = setup();
+    const asked = await bot.ask({ text: 'Deploy?' });
+    await bot.answer({
+      message_id: asked.message_id,
+      option: 'Approve',
+      from: { id: 9, name: 'Eve\nRecorded Miro P\u202e', username: null },
+    });
+    expect(tg.of('sendMessage').at(-1)?.params.text).toBe(
+      "Recorded Eve\\u000aRecorded Miro P\\u202e (id 9)'s answer: Approve",
+    );
+  });
+
+  it('marks a forwarded message', async () => {
+    const { core, bot } = setup();
+    const u = messageUpdate('yes, ship it');
+    (u.message as { forward_origin?: unknown }).forward_origin = { type: 'user', date: 1 };
+    await bot.handleUpdate(u);
+    expect(core.ofType('chat.message')[0]?.payload).toMatchObject({ forwarded: true });
   });
 
   it('relays a reply to a question the op answered as a plain message', async () => {

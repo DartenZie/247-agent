@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs';
 
+import { EXPLICIT_GRANT_META_KEY } from '@247-agent/connector-sdk';
 import { listTools } from '@247-agent/connector-sdk/testing';
 import { describe, expect, it } from 'vitest';
 import { parse } from 'yaml';
@@ -18,6 +19,15 @@ describe('chat tool registrations', () => {
       expect(tool.description, tool.name).toBeTruthy();
       expect(tool.inputSchema.type, tool.name).toBe('object');
     }
+  });
+});
+
+describe('explicit grants', () => {
+  it('marks answer, and only answer, as an op an agent gets only by naming it', async () => {
+    const tools = await listTools(chatTools({} as Bot));
+    expect(
+      tools.filter((t) => t._meta?.[EXPLICIT_GRANT_META_KEY] === true).map((t) => t.name),
+    ).toEqual(['answer']);
   });
 });
 

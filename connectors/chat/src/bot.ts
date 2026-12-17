@@ -20,6 +20,7 @@ import {
 import {
   answerResult,
   checkAnswer,
+  evictionOrder,
   findByRef,
   keptText,
   openQuestions,
@@ -279,8 +280,8 @@ export class ChatBot {
       const known = findByRef(pending, args.ref);
       if (known !== undefined) {
         const [key, question] = known;
-        const emitted = await this.settle(pending, key, question);
-        return { result: answerResult(splitKey(key)[1], question), confirm: emitted };
+        await this.settle(pending, key, question);
+        return { result: answerResult(splitKey(key)[1], question), key };
       }
       const id = telegramMessageId(args.message_id);
       const key = id === undefined ? undefined : pendingKey(chat_id, id);
@@ -303,24 +304,54 @@ export class ChatBot {
         throw new TransientError(`could not record the answer: ${errorText(err)}`, { cause: err });
       }
       await this.settle(pending, key, question);
-      return {
-        result: answerResult(id, { ...question, answered: question.answered }),
-        confirm: true,
-      };
+      return { result: answerResult(id, { ...question, answered: question.answered }), key };
     });
-    if (done.confirm) {
-      await this.removeButtons(chat_id, Number(done.result.message_id));
-      try {
-        await this.api.call('sendMessage', {
-          chat_id,
-          text: recordedFor(done.result.choice, done.result.from),
-          reply_parameters: { message_id: done.result.message_id },
-        });
-      } catch (err) {
-        this.log(`chat: could not confirm the answer: ${errorText(err)}`);
-      }
-    }
+    await this.confirmAnswer(done.key);
     return done.result;
+  }
+
+  /**
+   * Posts the confirmation of an answer the `answer` op recorded under `key` and removes
+   * the question's buttons, unless that was done already (`confirmed`); then marks it done.
+   * Best effort: a failed post leaves it unconfirmed, for the repeat or the next tap. A stop
+   * between the post and the mark posts the confirmation again: the Bot API has no
+   * idempotency key.
+   */
+  private async confirmAnswer(key: string): Promise<void> {
+    const due = await this.withPending((pending) => {
+      const q = pending[key];
+      return Promise.resolve(
+        q?.answered === undefined || q.answered.confirmed === true || !q.answered.emitted
+          ? undefined
+          : { chat_id: q.chat_id, choice: q.answered.choice, from: q.answered.from },
+      );
+    });
+    if (due === undefined) {
+      return;
+    }
+    const messageId = splitKey(key)[1];
+    await this.removeButtons(due.chat_id, messageId);
+    try {
+      await this.api.call('sendMessage', {
+        chat_id: due.chat_id,
+        text: recordedFor(due.choice, due.from),
+        reply_parameters: { message_id: messageId },
+      });
+    } catch (err) {
+      this.log(`chat: could not confirm the answer: ${errorText(err)}`);
+      return;
+    }
+    await this.withPending(async (pending) => {
+      const answered = pending[key]?.answered;
+      if (answered !== undefined) {
+        answered.confirmed = true;
+        try {
+          await this.savePending(pending);
+        } catch (err) {
+          this.log(`chat: could not store that the answer was confirmed: ${errorText(err)}`);
+        }
+      }
+    });
   }
 
   /** Runs the long-poll loop until `stop()`; every failure is logged and backed off, never thrown. */
@@ -421,6 +452,7 @@ export class ChatBot {
     const questionId = incoming.reply_to;
     if (questionId !== null) {
       const key = pendingKey(incoming.chat_id, questionId);
+      const seen = { closed: false };
       const answered = await this.withPending(async (pending) => {
         const question = pending[key];
         if (question === undefined) {
@@ -428,6 +460,7 @@ export class ChatBot {
         }
         if (question.answered !== undefined) {
           await this.settle(pending, key, question);
+          seen.closed = true;
           return false;
         }
         if (!mayAnswer(this.config, incoming.from.id)) {
@@ -446,6 +479,10 @@ export class ChatBot {
         });
         return true;
       });
+      if (seen.closed) {
+        // An answer the `answer` op recorded: finish what a stop interrupted.
+        await this.confirmAnswer(key);
+      }
       if (answered) {
         return;
       }
@@ -458,6 +495,7 @@ export class ChatBot {
       date: incoming.date,
       reply_to: incoming.reply_to,
       reply_to_question: replyToQuestion,
+      forwarded: incoming.forwarded,
     };
     await this.core.emitEvent({
       type: 'chat.message',
@@ -470,11 +508,13 @@ export class ChatBot {
     incoming: Extract<ReturnType<typeof classifyUpdate>, { kind: 'callback' }>,
   ): Promise<void> {
     const key = pendingKey(incoming.chat_id, incoming.message_id);
+    const seen = { closed: false };
     const choice = await this.withPending(async (pending) => {
       const question = pending[key];
       if (question?.answered !== undefined) {
         // Answered through the `answer` op; a crash may have kept its chat.reply in.
         await this.settle(pending, key, question);
+        seen.closed = true;
         return undefined;
       }
       const chosen = chosenOption(question, decodeCallback(incoming.data));
@@ -494,6 +534,9 @@ export class ChatBot {
     });
     if (choice === undefined) {
       await this.ack(incoming.query_id, 'This question has already been answered.');
+      if (seen.closed) {
+        await this.confirmAnswer(key);
+      }
       return;
     }
     if (choice === REFUSED) {
@@ -537,6 +580,7 @@ export class ChatBot {
       message_id: messageId,
       chat_id: question.chat_id,
       answer_message_id: answered.answer_message_id,
+      ref: answered.ref,
     };
     try {
       await this.core.emitEvent({
@@ -583,6 +627,7 @@ export class ChatBot {
       message_id: messageId,
       chat_id: question.chat_id,
       answer_message_id: answer.answer_message_id,
+      ref: null,
     };
     await this.core.emitEvent({
       type: 'chat.reply',
@@ -672,25 +717,24 @@ export async function loadPendingState<T>(core: CoreLike): Promise<Record<string
 }
 
 /**
- * Stores the questions, keeping the newest `limit` by `asked_at`: the open ones and those
+ * Stores the questions, keeping `limit` of them, answered ones dropped first (`evictionOrder`): the open ones and those
  * the `answer` op closed (`answers.ts`).
  */
-export async function savePendingState<T extends { asked_at: string }>(
+export async function savePendingState<T extends { asked_at: string; answered?: unknown }>(
   core: CoreLike,
   pending: Record<string, T>,
   limit: number,
 ): Promise<void> {
   const keys = Object.keys(pending);
   if (keys.length > limit) {
-    keys
-      .sort((a, b) => (pending[a]?.asked_at ?? '').localeCompare(pending[b]?.asked_at ?? ''))
+    evictionOrder(pending)
       .slice(0, keys.length - limit)
       .forEach((k) => {
         // eslint-disable-next-line @typescript-eslint/no-dynamic-delete
         delete pending[k];
       });
   }
-  await core.putState(STATE_PENDING, pending);
+  await core.putState(STATE_PENDING, pending as unknown as JsonValue);
 }
 
 /** A Telegram message id from the op's argument; undefined for anything else. */

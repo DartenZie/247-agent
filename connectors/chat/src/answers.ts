@@ -9,6 +9,11 @@
  * the op with the same `ref` finds what it did (`findByRef`), and a crash between the write
  * and the event is healed by whoever touches the question next: the repeat, or a tap
  * (`settle` in each backend), which emits the stored answer under the reply's `dedup_key`.
+ * The confirmation in the chat follows the event; until it is posted (`confirmed`), the
+ * repeat and the next tap post it.
+ *
+ * The `chat.reply` an answer causes carries the op's `ref`, a tap's carries `null`: the
+ * core gives the reply of a `chat` run's call that run's origin.
  */
 import type { JsonValue } from '@247-agent/connector-sdk';
 
@@ -28,6 +33,8 @@ export interface Answered {
   at: string;
   /** Whether the `chat.reply` went out; false only between the write and the event. */
   emitted: boolean;
+  /** Whether the confirmation was posted and the buttons removed; absent until then. */
+  confirmed?: boolean;
   [key: string]: JsonValue;
 }
 
@@ -197,8 +204,58 @@ export function openQuestions<Q extends QuestionState>(
     }));
 }
 
-/** The confirmation the bot posts in reply to a question the `answer` op answered. */
+/** Characters of a display name the confirmation shows. */
+const NAME_CHARS = 64;
+
+/**
+ * `text` with every control, line, paragraph and bidirectional formatting character
+ * written as a `\u` escape, so a display name cannot break the confirmation into lines or
+ * reorder it, cut at `max` characters.
+ */
+export function escapeText(text: string, max = NAME_CHARS): string {
+  const escaped = text.replace(
+    /[\p{Cc}\u2028\u2029\u200e\u200f\u202a-\u202e\u2066-\u2069]/gu,
+    (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`,
+  );
+  const chars = Array.from(escaped);
+  return chars.length <= max ? escaped : `${chars.slice(0, max).join('')}…`;
+}
+
+/**
+ * The confirmation the bot posts in reply to a question the `answer` op answered. The
+ * display name anyone can choose comes with the handle the backend fixes: the Telegram
+ * username or, without one, the user id; the Matrix user id.
+ */
 export function recordedFor(choice: string, from: From): string {
-  const who = from.name.trim() !== '' ? from.name.trim() : String(from.id);
-  return `Recorded ${who}'s answer: ${choice}`;
+  const name = escapeText(from.name.trim());
+  const handle =
+    typeof from.username === 'string' && from.username !== ''
+      ? from.username.startsWith('@')
+        ? from.username
+        : `@${from.username}`
+      : from.id === null
+        ? null
+        : `id ${String(from.id)}`;
+  const who =
+    name === ''
+      ? escapeText(handle ?? 'someone')
+      : handle === null || handle === name
+        ? name
+        : `${name} (${escapeText(handle)})`;
+  return `Recorded ${who}'s answer: ${escapeText(choice, 200)}`;
+}
+
+/**
+ * Which questions `pending_limit` drops when there are more: the answered ones first, so
+ * closed questions never push an open one out, then the oldest by `asked_at`.
+ */
+export function evictionOrder<Q extends { asked_at: string; answered?: unknown }>(
+  pending: Record<string, Q>,
+): string[] {
+  return Object.keys(pending).sort((a, b) => {
+    const qa = pending[a];
+    const qb = pending[b];
+    const closed = Number(qb?.answered !== undefined) - Number(qa?.answered !== undefined);
+    return closed !== 0 ? closed : (qa?.asked_at ?? '').localeCompare(qb?.asked_at ?? '');
+  });
 }

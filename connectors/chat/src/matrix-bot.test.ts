@@ -340,6 +340,7 @@ describe('ask → chat.reply', () => {
         message_id: '$sent1',
         chat_id: ROOM,
         answer_message_id: null,
+        ref: null,
       },
     });
     expect(core.state.get(STATE_PENDING)).toEqual({});
@@ -490,6 +491,7 @@ describe('messages', () => {
           date: new Date(1_790_000_000_000).toISOString(),
           reply_to: '$old',
           reply_to_question: null,
+          forwarded: false,
         },
       },
     ]);
@@ -1068,12 +1070,13 @@ describe('answer and questions (#321)', () => {
           message_id: '$sent1',
           chat_id: ROOM,
           answer_message_id: '$in99',
+          ref: 'chat:run_1:call_1',
         },
       },
     ]);
     expect(mx.sentMessages().at(-1)?.body).toEqual({
       msgtype: 'm.notice',
-      body: "Recorded Miro P's answer: Deploy now",
+      body: "Recorded Miro P (@miro:example.org)'s answer: Deploy now",
       'm.relates_to': { 'm.in_reply_to': { event_id: '$sent1' } },
     });
     expect((await bot.questions({})).questions).toEqual([]);
@@ -1138,7 +1141,7 @@ describe('answer and questions (#321)', () => {
   });
 
   it('finishes an answer a crash cut short when the next reaction comes', async () => {
-    const { bot, core } = await setup();
+    const { bot, core, mx } = await setup();
     await bot.ask({ text: 'Deploy?', correlation_id: 'cor_1' });
     const emit = core.emitEvent.bind(core);
     core.emitEvent = () => Promise.reject(new Error('core went away'));
@@ -1149,7 +1152,16 @@ describe('answer and questions (#321)', () => {
     core.emitEvent = emit;
     await bot.handleEvent(ROOM, reaction('$sent1', '1️⃣'));
     expect(core.ofType('chat.reply').map((e) => e.payload)).toEqual([
-      expect.objectContaining({ choice: 'Reject', from: miro }),
+      expect.objectContaining({ choice: 'Reject', from: miro, ref: 'r1' }),
     ]);
+    // The reaction also posted the confirmation the stop left out, and a repeat adds none.
+    const notices = (): string[] =>
+      mx
+        .sentMessages()
+        .map((m) => String((m.body as { body?: string } | undefined)?.body))
+        .filter((b) => b.startsWith('Recorded'));
+    expect(notices()).toEqual(["Recorded Miro P (@miro:example.org)'s answer: Reject"]);
+    await bot.answer({ message_id: '$sent1', option: 'Reject', from: miro, ref: 'r1' });
+    expect(notices()).toHaveLength(1);
   });
 });

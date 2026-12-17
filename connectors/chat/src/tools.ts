@@ -81,8 +81,10 @@ export function chatTools(b: Bot): ToolDef[] {
     }),
     defineTool({
       name: 'answer',
+      // Whoever calls it names the user: an agent gets it only by naming it in its grant.
+      explicitGrant: true,
       description:
-        "Answers an open question on behalf of the user in `from`, exactly as their tap on `option` would: the first answer wins, approvers applies to `from`, a tap_only question is refused, the buttons go, the bot posts which option it recorded, and chat.reply is emitted. option must equal one of the question's options. The caller vouches for `from`: list this op only in a manifest whose callers you trust to name the user. A repeated ref returns the first outcome and answers nothing. Returns {message_id, chat_id, choice, approved, correlation_id, from}.",
+        "Answers an open question on behalf of the user in `from`, exactly as their tap on `option` would: the first answer wins, approvers applies to `from`, a tap_only question is refused, the buttons go, the bot posts which option it recorded, and chat.reply is emitted. option must equal one of the question's options. The caller vouches for `from`; an agent gets this op only when its task names it in `ops`. A repeated ref returns the first outcome and answers nothing. Returns {message_id, chat_id, choice, approved, correlation_id, from}.",
       input: {
         message_id: messageId,
         option: z.string().min(1),
