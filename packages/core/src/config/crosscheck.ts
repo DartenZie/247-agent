@@ -27,6 +27,7 @@ import {
   type ProviderConfigParsed,
 } from '../llm/config.js';
 import type { PricingTable } from '../llm/pricing.js';
+import { protectedFileProblemSync } from '../skills/read.js';
 import { checkSkillDirs, skillDirWarnings } from '../skills/skills.js';
 import type { ConnectorConfig } from './connector.js';
 import type { ConfigIssue } from './load.js';
@@ -41,6 +42,11 @@ export interface LlmCheckContext {
   decideDefaults?: DecideDefaultsConfig | undefined;
   /** The agent.yaml directory, which `system_file` is relative to. */
   configDir: string;
+  /**
+   * What no skill directory may hold and no `system_file` or result schema may be
+   * (`skillProtectedPaths`): a prompt is sent to a model provider. None when omitted.
+   */
+  protected?: readonly ProtectedPath[] | undefined;
 }
 
 /** True when `target` is `dir` itself or inside it. */
@@ -60,14 +66,9 @@ export function checkLlmTasks(tasks: readonly TaskConfig[], ctx: LlmCheckContext
   const issues: ConfigIssue[] = [];
   const decideDefaults = ctx.decideDefaults ?? DecideDefaults.parse({});
   const fileUnder = (field: string, relative: string, path: string): void => {
-    const abs = resolve(ctx.configDir, relative);
-    if (!isInside(ctx.configDir, abs)) {
-      issues.push({
-        path,
-        message: `${field} must stay under the config directory ${ctx.configDir}`,
-      });
-    } else if (!existsSync(abs) || !statSync(abs).isFile()) {
-      issues.push({ path, message: `${field} not found: ${abs}` });
+    const issue = fileUnderIssue(ctx, field, relative, path);
+    if (issue !== undefined) {
+      issues.push(issue);
     }
   };
   tasks.forEach((task, i) => {
@@ -153,19 +154,29 @@ export function checkLlmTasks(tasks: readonly TaskConfig[], ctx: LlmCheckContext
   return issues;
 }
 
-/** An issue unless `relative` names a file under the config directory. */
+/**
+ * An issue unless `relative` names a file under the config directory that is none of the
+ * protected paths: its content goes to a model provider.
+ */
 function fileUnderIssue(
-  configDir: string,
+  ctx: Pick<LlmCheckContext, 'configDir' | 'protected'>,
   field: string,
   relative: string,
   path: string,
 ): ConfigIssue | undefined {
-  const abs = resolve(configDir, relative);
-  if (!isInside(configDir, abs)) {
-    return { path, message: `${field} must stay under the config directory ${configDir}` };
+  const abs = resolve(ctx.configDir, relative);
+  if (!isInside(ctx.configDir, abs)) {
+    return { path, message: `${field} must stay under the config directory ${ctx.configDir}` };
   }
   if (!existsSync(abs) || !statSync(abs).isFile()) {
     return { path, message: `${field} not found: ${abs}` };
+  }
+  const problem = protectedFileProblemSync(abs, ctx.protected ?? []);
+  if (problem !== undefined) {
+    return {
+      path,
+      message: `${field} "${relative}" ${problem}, which is never sent to a model: name a prompt file of its own`,
+    };
   }
   return undefined;
 }
@@ -178,8 +189,6 @@ export interface ChatCheckContext extends LlmCheckContext {
   defaultRetry: RetryConfig;
   /** The manifests; undefined when they are not at hand (one failed to load), so not checked. */
   manifests?: readonly ConnectorConfig[] | undefined;
-  /** What no skill directory may hold (`skillProtectedPaths`); none when omitted. */
-  protected?: readonly ProtectedPath[] | undefined;
 }
 
 /**
@@ -255,7 +264,7 @@ export function checkChatTasks(tasks: readonly TaskConfig[], ctx: ChatCheckConte
     }
     issues.push(...contextIssues(a.context, ctx, provider?.type, at));
     if (a.system_file !== undefined) {
-      const issue = fileUnderIssue(ctx.configDir, 'system_file', a.system_file, at('system_file'));
+      const issue = fileUnderIssue(ctx, 'system_file', a.system_file, at('system_file'));
       if (issue !== undefined) {
         issues.push(issue);
       }

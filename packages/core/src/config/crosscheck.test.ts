@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -124,6 +124,47 @@ describe('checkLlmTasks', () => {
     expect(checkLlmTasks([task({ system_file: 'prompts/missing.md' })], ctx())[0]?.message).toMatch(
       /not found/,
     );
+  });
+
+  it('refuses a system_file or result schema that is one of the protected paths', () => {
+    writeFileSync(join(dir, 'keys.yml'), 'k: v\n');
+    symlinkSync('../keys.yml', join(dir, 'prompts', 'link.md'));
+    mkdirSync(join(dir, 'work'));
+    writeFileSync(join(dir, 'work', 'p.md'), 'x');
+    const guarded = ctx({
+      protected: [
+        { path: join(dir, 'keys.yml'), what: 'secrets file' },
+        { path: join(dir, 'work'), what: 'agent work directory', dir: true },
+      ],
+    });
+    const agent = (over: Record<string, unknown>) =>
+      Task.parse({
+        name: 'a',
+        trigger: { kind: 'manual' },
+        action: {
+          kind: 'agent',
+          connector: 'c',
+          workspace: { kind: 'temp' },
+          tools: ['read'],
+          prompt: 'x',
+          ...over,
+        },
+      });
+    const messages = (t: ReturnType<typeof task>) =>
+      checkLlmTasks([t], guarded).map((i) => `${i.path}: ${i.message}`);
+    expect(messages(task({ system_file: 'keys.yml' }))).toEqual([
+      expect.stringMatching(/^tasks\[0\]\.action\.system_file: .*is the secrets file/),
+    ]);
+    expect(messages(task({ system_file: 'prompts/link.md' }))).toEqual([
+      expect.stringMatching(/system_file: .*is the secrets file/),
+    ]);
+    expect(messages(task({ system_file: 'work/p.md' }))).toEqual([
+      expect.stringMatching(/system_file: .*lies inside the agent work directory/),
+    ]);
+    expect(messages(agent({ result: { schema: 'keys.yml' } }))).toEqual([
+      expect.stringMatching(/result\.schema: .*is the secrets file/),
+    ]);
+    expect(messages(task({ system_file: 'prompts/p.md' }))).toEqual([]);
   });
 
   it('isInside handles the directory itself and prefix look-alikes', () => {

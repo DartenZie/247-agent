@@ -336,6 +336,12 @@ skill, and `oa validate`, a start and a reload refuse it. A file the daemon does
 such as an environment file beside a unit, is protected only by not being listed. The
 checks and the race they close are in [`chat-action.md`](chat-action.md#skills).
 
+A prompt file is read the same way and goes to a model provider: the `system_file` of an
+`llm`, `agent` or `chat` action and an agent's `result.schema` may not be one of the same
+paths, by path, link or identity, nor lie in a protected directory or a kernel file
+system (`protectedFileProblemSync`, `skills/read.ts`). `oa validate`, a start and a
+reload refuse such a file.
+
 ## Comparing a configuration someone else wrote
 
 `oa diff` is what a person reads before approving a configuration change, often one an

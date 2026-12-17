@@ -106,13 +106,15 @@ task or connector names across files, a poller's target connector and op.
 - `checkLlmTasks`: every `llm`/`decide` task has a provider (its own or the default) that
   exists in `providers:`; a `decide` provider is of type `openrouter`; `batch: true`
   needs an `anthropic` provider; the model has a price unless the provider is
-  `openrouter`; `system_file` and `result.schema` resolve under the config directory
-  and exist; an `agent` task's `model`, when set, has a price.
+  `openrouter`; `system_file` and `result.schema` resolve under the config directory,
+  exist and are none of `skillProtectedPaths` (`protectedFileProblemSync`); an `agent`
+  task's `model`, when set, has a price.
 - `checkAgentTools`: every `mcp_servers` entry names a process `stdio` connector and
   only ops its manifest lists.
 - `checkChatTasks`: a `chat` task's provider (its own, `defaults.chat.provider`, else
   `defaults.llm.provider`) exists and is of type `anthropic`, the only adapter with
-  `converse`; its model has a price; `system_file` exists under the config directory;
+  `converse`; its model has a price; `system_file` exists under the config directory and is none
+  of `skillProtectedPaths`;
   each `skills` entry is a directory with a `SKILL.md` that has a name and a
   description, no two share a name, and none holds a path of `skillProtectedPaths`
   (`checkSkillDirs`, `skills/skills.ts`); a task without `retry` has

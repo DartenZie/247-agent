@@ -926,7 +926,8 @@ function crossCheck(
   defaultRetry: RetryConfig,
   skillsProtected: readonly ProtectedPath[],
 ): TasksLoadResult {
-  const issues = llm === undefined ? [] : checkLlmTasks(tasks, llm);
+  const issues =
+    llm === undefined ? [] : checkLlmTasks(tasks, { ...llm, protected: skillsProtected });
   if (llm !== undefined) {
     issues.push(
       ...checkChatTasks(tasks, {

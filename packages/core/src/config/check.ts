@@ -127,6 +127,8 @@ export function checkConfigFile(path: string): FileCheck[] {
   if (hostIssues.agent.length > 0) {
     out[0] = fail(path, 'agent', hostIssues.agent);
   }
+  // What no skill, prompt or result schema may be or hold.
+  const skillProtected = skillProtectedPaths(sandboxes.protected, r.config, process.env);
   const tasks = loadTasks(r.config.tasks);
   // Event cycles may span files: each file's lint looks at the tasks of all of them.
   const allTasks = tasks.files.flatMap((f) => (f.ok ? f.config.tasks : []));
@@ -144,6 +146,7 @@ export function checkConfigFile(path: string): FileCheck[] {
       defaults: r.config.defaults.llm,
       decideDefaults: r.config.defaults.decide,
       configDir: dirname(r.config.file),
+      protected: skillProtected,
     });
     issues.push(
       ...checkChatTasks(f.config.tasks, {
@@ -154,7 +157,7 @@ export function checkConfigFile(path: string): FileCheck[] {
         chatDefaults: r.config.defaults.chat,
         defaultRetry: r.config.defaults.retry,
         manifests: connectors.ok ? sandboxes.manifests : undefined,
-        protected: skillProtectedPaths(sandboxes.protected, r.config, process.env),
+        protected: skillProtected,
       }),
     );
     issues.push(...checkChatAllowlists(f.config.tasks, allTasks));
@@ -173,7 +176,7 @@ export function checkConfigFile(path: string): FileCheck[] {
     warnings.push(
       ...chatSkillWarnings(f.config.tasks, {
         configDir: dirname(r.config.file),
-        protected: skillProtectedPaths(sandboxes.protected, r.config, process.env),
+        protected: skillProtected,
       }),
     );
     if (connectors.ok) {

@@ -121,7 +121,10 @@ these checks are added:
   `retry` needs `defaults.retry.attempts` of at least 2.
 - Every model has a price: in the built-in table, in `pricing`, or by being on an
   `openrouter` provider. An `agent` action's `model`, when set, has a price.
-- `system_file` and `result.schema` exist under the directory of `agent.yaml`.
+- `system_file` and `result.schema` exist under the directory of `agent.yaml` and are
+  not one of the daemon's own files: the database, the socket, `agent.yaml`, the
+  secrets file, a tasks file or manifest, or a file in `work_dir` or the credentials
+  directory.
 - Every `connector` action and `connector` step of a `sequence` names a
   running-process connector with `transport: stdio`, and an op its manifest lists when
   the manifest has `ops`.
