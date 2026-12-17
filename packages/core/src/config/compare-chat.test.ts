@@ -113,7 +113,8 @@ describe('quoting', () => {
   it('keeps every untrusted value on one line inside its quotes', () => {
     expect(quote('a"b\\c\nd‮e\u0085f')).toBe('"a\\"b\\\\c\\nd\\u{202e}e\\u{85}f"');
     expect(escapeText('say "hi"\r\n', false)).toBe('say "hi"\\u{d}\\n');
-    expect(quote('x'.repeat(200))).toHaveLength(122);
-    expect(quoteList(Array.from({ length: 23 }, (_, i) => String(i)))).toMatch(/"19" and 3 more$/);
+    // Never cut: a value and a list are printed whole.
+    expect(quote('x'.repeat(200))).toHaveLength(202);
+    expect(quoteList(Array.from({ length: 23 }, (_, i) => String(i)))).toMatch(/"21", "22"$/);
   });
 });

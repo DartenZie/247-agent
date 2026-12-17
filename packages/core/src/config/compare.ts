@@ -28,7 +28,6 @@ import {
   capLevel,
   CHANGE_LEVELS,
   configPath,
-  LIST_ITEMS,
   quote,
   quoteList,
   quoteLong,
@@ -109,12 +108,9 @@ function diffPaths(
   return out;
 }
 
-/** Config paths joined by `, `; past `LIST_ITEMS` the rest are counted. */
+/** Config paths joined by `, `, every one of them. */
 function pathList(paths: readonly string[]): string {
-  const shown = paths.slice(0, LIST_ITEMS).join(', ');
-  return paths.length > LIST_ITEMS
-    ? `${shown} and ${String(paths.length - LIST_ITEMS)} more`
-    : shown;
+  return paths.join(', ');
 }
 
 /** One leaf of a configuration that differs between two trees, with both values. */
@@ -379,7 +375,7 @@ function describeNewTask(
         ? `event ${quoteList(t.type_any ?? (t.type === undefined ? [] : [t.type]))}${t.filter === undefined ? '' : ` filtered by ${quoteLong(t.filter)}`}`
         : 'manual';
   const can = [...new Set(p.steps.flatMap((x) => x.facts.map((f) => f.text)))];
-  const runs = p.steps.filter((x) => x.kind !== 'sequence' && x.kind !== 'chat').map((x) => x.text);
+  const runs = p.steps.filter((x) => x.kind !== 'sequence' && x.kind !== 'chat').map(brief);
   return [`trigger ${trigger}`, ...can, ...runs, chatReachOf(task.name, tree, defaults)].join('; ');
 }
 
@@ -1195,6 +1191,16 @@ function stepNoun(kind: string): string {
   return `${/^[aeiou]/.test(kind) ? 'an' : 'a'} ${kind} step`;
 }
 
+/** Characters of a step's own text that a line spells out before its "in full". */
+const BRIEF_CHARS = 200;
+
+/** A step's own text for a line that spells the step out in full after it: long, a pointer. */
+function brief(step: StepProfile): string {
+  return Array.from(step.text).length <= BRIEF_CHARS
+    ? step.text
+    : `${stepNoun(step.kind)}${step.at === 'action' ? '' : ` at ${step.at}`}, as in full`;
+}
+
 /** The steps of two profiles paired: equal steps first, then by kind, place and connector. */
 function pairSteps(
   before: readonly StepProfile[],
@@ -1385,7 +1391,7 @@ function compareTask(t: TaskSides): TaskLine[] {
       path: y.at,
       shows: [y.at],
       ...(reading ? { needs_reading: true as const } : {}),
-      message: `${y.at}: ${stepNoun(y.kind)} added${reading ? ', needs reading' : ''}: ${y.text}; in full: ${showLong(maskDeep(y.fields))}`,
+      message: `${y.at}: ${stepNoun(y.kind)} added${reading ? ', needs reading' : ''}: ${brief(y)}; in full: ${showLong(maskDeep(y.fields))}`,
     });
     for (const c of compareFacts([], y.facts).changes) {
       push(factDraft(c, y.at), c.fact.kind.startsWith('chat.') ? 'chat' : 'tasks');

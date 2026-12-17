@@ -269,6 +269,56 @@ describe('oa diff: every leaf that changes shows', () => {
     expect(unchangeable.filter((l) => !UNCHANGEABLE.some((re) => re.test(l)))).toEqual([]);
   }, 600_000);
 
+  it('shows both ends of each long free-text value that changed at both ends', () => {
+    const filler = Array.from({ length: 300 }, (_, i) => `plain${String(i)}`).join(' ');
+    expect(filler.length).toBeGreaterThan(2000);
+    const leaves: YamlLeaf[] = [];
+    for (const f of files(base)) {
+      leavesOf(parse(readFileSync(join(base, f), 'utf8')), f, [], leaves);
+    }
+    const work = copyBase();
+    const hidden: string[] = [];
+    let tested = 0;
+    for (const leaf of leaves.filter((l) => typeof l.value === 'string')) {
+      const file = join(work, leaf.file);
+      const original = readFileSync(file, 'utf8');
+      const put = (value: string): ConfigTree | undefined => {
+        const doc = parseDocument(original);
+        doc.setIn(leaf.path, value);
+        writeFileSync(file, doc.toString());
+        try {
+          const r = loadConfigTree(work);
+          return r.ok ? r.tree : undefined;
+        } catch {
+          // A few schema checks throw on such a value rather than report it.
+          return undefined;
+        }
+      };
+      // Free text is text that still loads with more words in it.
+      const before = put(`${String(leaf.value)} ${filler}`);
+      const after =
+        before === undefined ? undefined : put(`HEADzq ${String(leaf.value)} ${filler} TAILzq`);
+      writeFileSync(file, original);
+      if (before === undefined || after === undefined) {
+        continue;
+      }
+      tested += 1;
+      const report = compareConfigTrees(before, after);
+      const lines = [
+        ...report.changes.map((c) => `${c.subject}: ${c.message}`),
+        ...report.not_compared.map((x) => `${x.file}: ${x.reason}`),
+      ];
+      const key = [...leaf.path].reverse().find((x) => typeof x === 'string') ?? '';
+      const masked = lines.some((l) => l.includes('***') && l.includes(key));
+      const all = lines.join('\n');
+      if (!masked && !(all.includes('HEADzq') && all.includes('TAILzq'))) {
+        hidden.push(`${label(leaf)}: ${all || 'no changes'}`);
+      }
+    }
+    expect(hidden).toEqual([]);
+    expect(tested).toBeGreaterThan(40);
+  }, 600_000);
+
   it('uses every field of the task and manifest schemas in that tree', () => {
     const schemaFields = (t: unknown): Set<string> => {
       const out = new Set<string>();
