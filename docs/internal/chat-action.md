@@ -47,11 +47,14 @@ origin of its emits, its default timeout, the redaction set and the config check
   skips those; this holds for runs queued under an older definition).
 - `invalid` for `manual.run`, also one carrying an event (`oa run --event`): the logged
   trigger (`chatControl.trigger()`) is compared with the event the runner sees.
+- `none` for an event whose chain root (`chatControl.chainRoot`) is a chat event that
+  `keyFor` does not give to this connector: another connector's chat, or one it does not
+  serve. Its news may be private to that chat.
 - `event` for any other event, with the conversation `keyFor(event, connector)` gives
-  (the root of its chain is a chat event of that connector) or else the connector's
-  default chat: `typing` without `chat_id` answers with the chat it targets, on both
-  backends and the fake. That shows the typing indicator a moment early; the turn shows
-  it anyway.
+  (the root of its chain is a chat event of that connector) or, when the root is no chat
+  event, the connector's default chat: `typing` without `chat_id` answers with the chat
+  it targets, on both backends and the fake. That shows the typing indicator a moment
+  early; the turn shows it anyway.
 
 1. **Acquire.** `read`: the run ends succeeded with `{reply: null, absorbed_by}` and no
    model call. `busy`: the run parks with `ctx.suspend` on `task.<holder_task>.*`
@@ -231,7 +234,9 @@ interface ChatControlPort {
   cancelRun(runId: string): Promise<RunRecord>;
   trigger(): EventRecord | undefined;                // the logged trigger
   run(runId: string): RunRecord | undefined;
-  inFlight(limit?: number): RunRecord[];             // active runs whose trigger has the chat's origin
+  inFlight(keep?: (run: RunRecord) => boolean, limit?: number): RunRecord[]; // active runs whose trigger has the chat's origin, kept before counted
+  chainRoot(event: EventRecord): EventRecord;        // the first event of its chain
+  reportedOutcomes(task: string): RunOutcome[];      // takenOutcomes(pinned trigger, task)
   eventTurnRefusal(event: EventRecord): string | undefined; // chatLoopReason
 }
 ```
@@ -242,25 +247,31 @@ Every effect throws `ChatActError(reason, message)`, which the tools turn into a
 - **The decision.** `chatStartVerdict({task, allow, lookup, paused})` is the one answer
   to "may chat start this task": `not_allowed` (unlisted or unknown, the same message),
   `chat_task` (any `chat` task, itself included), `vetoed`, `paused`, in that order.
-  `allow` holds the run's pinned `tasks` and, while the task is still a chat task, the
-  current one: both must list it, so a reload that narrows applies to a turn in flight.
-  `list_tasks` and the check after a confirmation (#320) ask `mayStart`.
+  `allow` holds the run's pinned `tasks` and the current one: both must list it, so a
+  reload that narrows applies to a turn in flight, and one that removes the task or
+  makes it another kind leaves the current list empty. Whatever says whether chat may
+  start a task asks `mayStart`.
 - **Who acts.** `actRefusal()` reads the logged trigger: a `chat.message` with a
   `chat_id`, from a person's source for the action's connector, that the pinned trigger
   matches. Every effect checks it first, so an event turn cannot act whatever tools it
   was shown.
 - **`run_task {task, payload?}`.** A known dedup key goes straight to
   `runTaskManually`, which returns the first call's run; otherwise `mayStart` first, then
-  `runTaskManually(…, {parent_id: trigger, origin: chat:<task>, dedup_key})`. Its errors
-  map to `not_allowed` (`UnknownTaskError`, a reload removed it), `paused`, `vetoed`,
-  `chain_limit`, `invalid_params` (with each issue). Then the short wait: the run's
-  outcome when it ended; `{status: waiting, note}` at once when it waits for an event or
-  a person; else `park` on `task.<task>.*` filtered to its `run_id`, in slices of
+  `runTaskManually(…, {parent_id: trigger, origin: chat:<task>, dedup_key})`. A task
+  whose trigger declares no `params` (`declaresParams`) gets no payload: a non-empty one
+  is refused as `invalid_params`, since the model would fill whatever `${event.payload…}`
+  its commands read. The errors of `runTaskManually` map to `not_allowed`
+  (`UnknownTaskError`, a reload removed it), `paused`, `vetoed`, `chain_limit`,
+  `invalid_params` (with each issue). Then the short wait: the run's outcome when it
+  ended; `{status: waiting, note}` when it waits for an event or a person; else `park` on
+  `task.<task>.*` filtered to its `run_id`, in slices of
   `RUN_WAIT_SLICE_MS` (2s) until `wait` (`defaults.chat.wait`, `10s`, at most `2m`)
   passes, with `{run_id, until}` as the park's data. Each slice is a wait of the
   executor, so a restart loses nothing; between slices the run's status is read again,
   so a run that starts waiting for a person holds the chat one slice at most. Past
-  `until`: `{status, note: still going}`.
+  `until`: `{status, note: still going}`. The notes promise a later report only for the
+  outcomes `reportedOutcomes` gives: the `task.<task>.<outcome>` types the chat task's
+  pinned trigger matches (its filter is not judged).
 - **`emit_event {type, payload?}`.** `chatEmitVerdict` on the type as given (no
   rendering exists): a valid concrete type, outside `CORE_EVENT_NAMESPACES`, matched by
   every `events` list. Published with `source: task:<chat>`, the chat's origin, the turn's
@@ -268,21 +279,26 @@ Every effect throws `ChatActError(reason, message)`, which the tools turn into a
   says `{event_id, type, started, skipped: [{task, reason}], resumed}` (`resumed`: the
   waits it ended, from `explain` before the drain).
 - **`cancel_run {run_id}`.** A run of a task `mayStart` accepts or refuses only as
-  `paused`; `runVetoesChat` refuses; an unknown run and one of an unlisted task get the
-  same answer. An ended run comes back as it is; an active one gets
-  `setWaitOrigin(chat:<task>)` and `Executor.cancel`.
+  `paused`; `runVetoesChat` refuses (the run's pinned `chat: false` too); an unknown run
+  and one of an unlisted task get the same answer. An ended run comes back as it is; an
+  active one gets `setWaitOrigin(chat:<task>)` and `Executor.cancel`. The tool returns
+  `{run_id, task, status}` only, never the run's result or error, and
+  `cancel_requested: true` for a run still stopping.
 - **System text.** One block, when either list is set: the rule, the startable tasks as
-  `{"name", "params"}` lines, sorted, and the `events` patterns sorted. Built from the
+  `{"name", "params", "reports_end"}` lines, sorted, and the `events` patterns sorted. Built from the
   configuration only (no pause, no time), so it is stable between turns.
 - **Tail.** `runs_in_flight`: up to 20 active runs whose trigger carries the chat's
   origin (`runs.listActiveByOrigin`, which reads the active runs through
-  `runs_status_created` and their triggers by key, never the history), other chat tasks'
-  left out, whose chain root is this conversation: `{run_id, task, status, since}`.
+  `runs_status_created` and their triggers by key, never the history, in pages of 200),
+  other chat tasks' left out, whose chain root is this conversation, filtered before the
+  20 are counted: `{run_id, task, status, since}`.
 - **No second report.** `beforeTurn` of an event turn ends it (`ended_by: acting`) when
-  one of the last 500 entries is an `ok` result of `run_task` or `cancel_run` with the
-  trigger's `run_id` and status, or of `emit_event` whose `skipped` names the
-  `chat.refused`'s task with `chat_veto`. A result that said `running` or `waiting` does
-  not count. When the run ends while the turn that started it is parked on it, the
+  one of the last 500 entries is an `ok` result of any tool that gives the trigger's run
+  (`run_id`, or `id` as `get_run` gives it) with its status, or `cancel_requested` for a
+  `cancelled`, or an `emit_event` result whose `skipped` names the `chat.refused`'s task
+  with `chat_veto`. It counts only when the same run later recorded a final reply the
+  chat confirmed (not in `undelivered`): a turn that crashed before its answer went out
+  told nobody. A result that said `running` or `waiting` does not count. When the run ends while the turn that started it is parked on it, the
   lifecycle event both resumes that turn and starts an event turn; the event turn finds
   the conversation held and waits, so by the time it reads the entries the tool result
   is there. When the wait ran out just before, the result says `running` and the event

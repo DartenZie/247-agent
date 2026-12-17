@@ -208,10 +208,11 @@ started; the veto treats any non-null origin as chat.
   `runVetoesChat` and records `setWaitOrigin(run, chat:<task>)` before `Executor.cancel`,
   so the `task.<name>.cancelled` it causes carries the origin.
 - The chat loop guard. `chatLoopReason(store, config, task, event)` (`bus/chat-loop.ts`)
-  keeps a `chat` task from starting on an event that is a chat task's outcome
-  (`task.<chat>.succeeded|failed|cancelled`) or that has, among itself and its
-  ancestors, an event a chat run published in a run no person's message started (its
-  parent is not a person's `chat.message`). The dispatcher skips the task with reason
+  keeps a `chat` task from starting on an event that has, among itself and its
+  ancestors, a `chat.sent` (a post, an event turn's report included, would come back
+  through any task on it), a chat task's outcome (`task.<chat>.succeeded|failed|cancelled`),
+  or an event a chat run published in a run no person's message started (its parent is
+  not a person's `chat.message`). The dispatcher skips the task with reason
   `chat_loop` (`task.skipped_chat_loop`, info), after the veto, so the run never exists
   and its lifecycle and `emit` rules cannot feed another; the runner asks again before
   an event turn. A `chat.message` is never refused by it. The walk is bounded by the

@@ -158,7 +158,9 @@ export async function resolveTurn(
     return {
       kind: 'invalid',
       reason:
-        'oa run does not start a chat turn: publish a chat.message with oa emit to replay one',
+        event.type === MANUAL_RUN
+          ? 'oa run does not start a chat turn: publish the event with oa emit instead, a chat.message to replay a message'
+          : `oa run does not start a chat turn: publish the ${event.type} with oa emit instead`,
     };
   }
   if (READ_ONLY_CHAT_EVENTS.includes(event.type)) {

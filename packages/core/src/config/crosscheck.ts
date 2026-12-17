@@ -733,7 +733,7 @@ function sampleEvents(pattern: string): { type: string; source: string; payload:
         ? { ...base, result: null }
         : m[1] === 'failed'
           ? { ...base, error: 'x', attempt: 1 }
-          : { ...base, error: 'cancelled on request' };
+          : { ...base, previous_status: 'running', attempt: 1 };
     return [{ type: concrete, source: `task:${name}`, payload }];
   }
   if (concrete === 'chat.refused') {

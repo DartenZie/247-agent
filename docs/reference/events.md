@@ -36,10 +36,10 @@ Run ids look the same with `run_`. Ids are unique; `seq` is the order.
 | the connector's name | a connector's `emitEvent` |
 | the poller's name | a built-in poller |
 | `scheduler` | cron ticks |
-| `manual` | `oa run` and `POST /v1/runs` |
+| `manual` | `oa run`, `POST /v1/runs`, and a chat assistant's `run_task` |
 | `api` | `POST /v1/events` without a `source` |
 | `core` | `budget.exceeded`, `llm.batch.ended`, `retention.workspace_kept`, `loop.detected` and `chat.refused` |
-| `task:<name>` | the lifecycle and `emit` events of that task's runs |
+| `task:<name>` | the lifecycle and `emit` events of that task's runs, and what a `chat` task's `emit_event` publishes |
 
 A task never matches an event whose source is its own `task:<name>`, which is what keeps
 a task that reports failures from looping on its own failure.
@@ -50,7 +50,8 @@ a task that reports failures from looping on its own failure.
 |---|---|---|---|---|
 | `cron.tick` | `scheduler` | `cron:<task>:<scheduled_at>` | none | `{ task, scheduled_at }`; a catch-up tick adds `catch_up: true` |
 | `cron.missed` | `scheduler` | `cron.missed:<task>:<first_missed>` | none | `{ task, missed, first_missed, last_missed, run }` |
-| `manual.run` | `manual` | none | none; the request's correlation id if given | `{ task, event: { type, payload } }` |
+| `manual.run` | `manual` | none; from `run_task`, `chat:<run_id>:<tool call id>` | none; from `run_task`, the person's `chat.message`, whose origin it carries (`chat:<task>`) | `{ task, event: { type, payload } }` |
+| an `emit_event` of a chat task | `task:<name>` | `chat:<run_id>:<tool call id>` | the person's `chat.message` | the payload the tool was given |
 | `task.<name>.succeeded` | `task:<name>` | none | the run's trigger event | `{ run_id, task, result }` |
 | `task.<name>.failed` | `task:<name>` | none | the run's trigger event | `{ run_id, task, error, attempt }` |
 | `task.<name>.cancelled` | `task:<name>` | none | the run's trigger event | `{ run_id, task, previous_status, attempt }` |
@@ -89,6 +90,8 @@ event:
   "payload": { "task": "classify_email", "event": { "type": "email.received", "payload": { "from": "…" } } } }
 ```
 
+A `manual.run` from a chat assistant's `run_task` also has `origin: chat:<task>`, so a
+task with `chat: false` never starts from it ([`chat`](../tasks/chat.md#starting-things-from-chat)).
 The action of the started run sees `payload.event` as its trigger event, under the
 `manual.run` event's id and correlation id. The type defaults to `manual.input` and the
 payload to `null`. For a manual task that declares
@@ -257,7 +260,7 @@ The names worth searching for:
 | `task.paused`, `task.resumed` | info | `oa tasks pause` or `oa tasks resume` changed the task (`task`) |
 | `task.skipped_paused` | info | an event matched a paused task and started no run (`task`, `event_id`) |
 | `task.skipped_chat_veto`, `wait.skipped_chat_veto` | warn | an event with an `origin` matched a task with `chat: false` and started no run, or did not end the wait of `run_id` (`task`, `event_id`, `event_type`, `origin`) |
-| `task.skipped_chat_loop` | info | a `chat` task's trigger matched an event that must open no turn: a chat task's outcome, or what follows from a chat turn no person's message opened (`task`, `event_id`, `event_type`, `reason`) |
+| `task.skipped_chat_loop` | info | a `chat` task's trigger matched an event that must open no turn: what follows from a `chat.sent`, a chat task's outcome, or what follows from a chat turn no person's message opened (`task`, `event_id`, `event_type`, `reason`) |
 | `trigger.filter_error` | warn | a trigger filter threw on an event; no match |
 | `event.unconsumed` | info | no task trigger and no wait matched the event when it was dispatched (`event_id`, `event_type`, `source`); `oa events show <id>` says why for each task. Expected for a `task.<name>.succeeded` nobody listens to, and for a reply that arrives before its run arms the wait (the wait still picks it up) |
 | `event.depth_exceeded` | warn | an event past `limits.max_event_depth` started no run (`event_id`, `depth`, `root_event_id`, `limit`) |

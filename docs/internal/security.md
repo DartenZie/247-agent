@@ -278,11 +278,18 @@ model:
   a restart or a tool frozen in an older frame.
 - `run_task` starts only a listed task that exists, is no `chat` task, has no veto and
   is not paused, checked before the `manual.run` is published, so a refusal leaves no
-  event and no `chat.refused`. An unlisted and an unknown name get the same answer.
+  event and no `chat.refused`. An unlisted and an unknown name get the same answer. It
+  passes a payload only to a task that declares `params`, which check it; for any other
+  task the model would choose what `${event.payload…}` renders into its commands.
+- Both the pinned and the current lists must allow: a reload that narrows them, removes
+  the chat task or changes its kind applies to a turn in flight.
 - `emit_event` never publishes a type in the core's namespaces (`task`, `manual`,
   `cron`, `budget`, `llm`, `retention`, `loop`) or `chat`: those would start an unlisted
   task (`manual.run`, `cron.tick`), fake an outcome or fake a person.
-- `cancel_run` applies to runs of listed tasks only, never a vetoed one.
+- `cancel_run` applies to runs of listed tasks only, never a vetoed one, and tells only
+  the status of a run that already ended: another chat's run's result stays there.
+- An event turn whose chain began in a chat the assistant does not serve opens no turn,
+  rather than reporting in the connector's default chat.
 
 The allowlist governs direct starts only. What an allowed task or event causes reaches
 whatever listens to it, except tasks with `chat: false`; an event chat publishes also

@@ -67,8 +67,8 @@ export function notAllowedMessage(task: string): string {
 
 /**
  * The one decision whether a `chat` task may start `task` now, and why not. `run_task`,
- * `cancel_run`, the system text, `list_tasks` and the check after a confirmation all use
- * it. Order: unlisted or unknown, a chat task, the veto, the pause.
+ * `cancel_run`, the system text and anything else that says whether chat may start a task
+ * use it. Order: unlisted or unknown, a chat task, the veto, the pause.
  */
 export function chatStartVerdict(q: ChatStartQuestion): ChatStartVerdict {
   const task = q.lookup(q.task);

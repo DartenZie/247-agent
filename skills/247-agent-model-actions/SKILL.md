@@ -221,11 +221,15 @@ and behaviour in `docs/tasks/chat.md`; the runner in `docs/internal/chat-action.
   the event reaches the model as a capped note, the assistant reports it to the chat its
   chain began in (else the connector's chat) and can act on nothing. A trigger matching
   `chat.sent` or `chat.reply` fails validation. Outcomes of chat tasks and what follows
-  from an event turn start no chat task (`chat loop guard`).
+  from an event turn or from a `chat.sent` start no chat task (`chat loop guard`). Name
+  the outcomes of the listed tasks (`task.backup.succeeded`), not `task.*.succeeded`,
+  which costs a model call per success anywhere. A trigger `filter` holds for every type:
+  `type != 'chat.message' || …`; it decides what opens a turn, not who may act.
 - `tasks: [backup, report_*]` gives it `run_task` and `cancel_run`, `events:
-  [site.replay_requested]` gives it `emit_event`; both empty by default. Only a turn a
-  person's message opened acts; chat tasks, `chat: false` tasks, paused tasks and the
-  daemon's or chat's own event types are refused in code. `run_task` waits `wait`
+  [site.replay_requested]` gives it `emit_event`; both empty by default; prefer exact
+  names, since a pattern also opens tasks added later. Only a turn a person's message
+  opened acts; chat tasks, `chat: false` tasks, paused tasks, a payload for a task without
+  `params` and the daemon's or chat's own event types are refused in code. `run_task` waits `wait`
   (`10s`, at most `2m`) for the outcome. An emitted event also ends matching waits of
   runs without `chat: false`: list no approval types.
 - Its `emit` events and tool effects carry origin `chat:<task>`; mark tasks it must

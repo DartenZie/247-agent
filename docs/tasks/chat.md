@@ -110,14 +110,18 @@ tasks:
     trigger:
       kind: event
       type: chat.message
-      filter: "!starts_with(payload.text, '/')"   # /deploy and the like are for the deploy bot
+      filter: "type != 'chat.message' || !starts_with(payload.text, '/')"   # /deploy is for the deploy bot
     concurrency: 1
     retry: { attempts: 3, base: 5s }
     action: { kind: chat, connector: chat }
 ```
 
 A message the filter leaves out starts no run, so the model reads it only with the next
-message the assistant answers.
+message the assistant answers. A filter decides which messages open a turn, not who may
+act: what it leaves out is still read as context. Write it so it holds for every type the
+trigger names: `starts_with(payload.text, '/')` fails on an event without `text`, and a
+filter that fails starts no run, so reports would never come. `oa validate` warns when the
+filter fails on one of the daemon's events the trigger names.
 
 ## Replaying a message
 
@@ -129,8 +133,9 @@ echo '{"text": "Is the backup done?", "chat_id": "123456789", "from": {"id": 7, 
   | oa emit chat.message -
 ```
 
-`oa run <task>` does not replay a message or an event: the event it records is a
-`manual.run`, which no conversation reads, so the run fails and says to use `oa emit`.
+`oa run <task>`, with `--event` or without, does not replay a message or an event: the
+event it records is a `manual.run`, which no conversation reads, so the run fails and
+says to publish the event with `oa emit` instead.
 
 ## Starting things from chat
 
@@ -139,16 +144,25 @@ By default the assistant only talks. List what it may start, and it gets tools f
 ```yaml
 tasks:
   - name: assistant
-    trigger: { kind: event, type_any: [chat.message, task.*.succeeded, task.*.failed, chat.refused] }
+    trigger:
+      kind: event
+      type_any: [chat.message, task.backup.succeeded, task.backup.failed, task.backup.cancelled, chat.refused]
     concurrency: 1
     retry: { attempts: 3, base: 5s }
     action:
       kind: chat
       connector: chat
-      tasks: [backup, report_*]          # run_task and cancel_run; `*` stands for any characters
+      tasks: [backup]                    # run_task and cancel_run; exact names, or patterns with `*`
       events: [site.replay_requested]    # emit_event; trigger patterns, `*` is one segment
       wait: 10s                          # how long run_task waits for the run to end
 ```
+
+Prefer exact names in `tasks`: a pattern such as `report_*` also lets chat start every
+task that matches it later. A task chat starts declares its
+[`params`](triggers.md#declare-the-params-a-manual-task-needs): `run_task` passes a payload
+only to a task that declares them, checked as `oa run` checks them, and refuses one for a
+task that declares none, so the model never fills what the task's commands read from
+`${event.payload…}`.
 
 | Tool | What it does |
 |---|---|
@@ -162,8 +176,13 @@ The daemon checks every call in code, whatever the model was told or read:
   [Event turns](#event-turns)) gets none of these tools, and a call made anyway starts
   nothing.
 - `run_task` starts nothing for a task that is not listed or does not exist (both get
-  the same answer), a `chat` task (itself included), a task with `chat: false`, or a
-  paused task, and the model is told why.
+  the same answer), a `chat` task (itself included), a task with `chat: false`, a paused
+  task, a payload the task's params refuse or a task that declares none, or a chain past
+  the daemon's `limits`; the model is told why.
+- `cancel_run` cancels nothing of a task that is not listed, a `chat` task or a task with
+  `chat: false`, and tells only the status of a run that already ended, not its result.
+- A reload applies to a turn in progress: what the new configuration no longer lists, or
+  a chat task it removed, starts nothing more.
 - `emit_event` never publishes `chat.*` types or the daemon's own (`task.*`, `manual.*`,
   `cron.*`, `budget.*`, `llm.*`, `retention.*`, `loop.*`), whatever `events` allows.
 - Everything a tool publishes is a child of the person's message and carries the origin
@@ -174,14 +193,26 @@ The daemon checks every call in code, whatever the model was told or read:
   twice.
 
 `run_task` keeps the conversation while it waits, so `wait` is short: `10s` by default,
-`2m` at most, `0s` to report at once. A run that waits for an event or for someone's
-answer is reported as waiting at once. The model sees the tasks it may start, with
-their params, and the runs from this chat that are still going.
+`2m` at most, `0s` to report at once. It looks at the run every 2 seconds, so a run that
+starts waiting for an event or for someone's answer is reported as waiting within 2
+seconds. The model sees the tasks it may start, with their params, and the runs from this
+chat that are still going.
+
+When `run_task` stops waiting before the run ends, the assistant can promise a report
+only if the trigger takes the run's outcome events: the model sees, per task, which of
+`task.<name>.succeeded`, `.failed` and `.cancelled` the trigger takes (`reports_end`) and
+says so. Name the outcomes of the tasks in `tasks`, as in the example, rather than
+`task.*.succeeded`: that pattern opens an event turn, one model call, for every task that
+succeeds anywhere in the daemon. `oa validate` warns when `tasks` is set and the trigger
+takes none of their outcomes.
 
 The lists govern what chat starts directly. What an allowed task or event sets off
-reaches whatever listens to it, except tasks with `chat: false`. An event chat publishes
-also ends the `wait` of any run that waits for it: do not list a type that a run waits
-on as an approval unless chat may give that approval.
+reaches whatever listens to it, except tasks with `chat: false`. A run chat cancels
+publishes a `task.<name>.cancelled` with chat's origin, so a task with `chat: false` does
+not start from it. An event chat publishes also ends the `wait` of any run that waits for
+it: do not list a type that a run waits on as an approval unless chat may give that
+approval. `oa validate` warns when an `events` pattern matches what a task without
+`chat: false` waits for.
 
 ## Event turns
 
@@ -189,12 +220,19 @@ Every event type in the trigger other than `chat.message` makes the assistant re
 event: the turn shows the event to the model as a note from the daemon, and the model
 writes a message to the chat. It cannot start, publish or cancel anything in such a
 turn. The report goes to the chat whose message started the event's chain, such as the
-chat where someone asked for the task, and otherwise to the connector's configured chat.
+chat where someone asked for the task. When the chain began in a chat this assistant does
+not serve, such as one of another connector, nothing is reported. When the chain did not
+begin in a chat, as for a cron task's failure, the report goes to the connector's
+configured chat, which the daemon learns from the connector's `typing` op.
 
 The daemon keeps reports from feeding each other:
 
-- A run whose outcome a tool already reported in the conversation is not reported again;
-  one reported as still going is reported when it ends.
+- A run whose outcome a tool result already gave in the conversation is not reported
+  again, if the answer that followed reached the chat; one reported as still going is
+  reported when it ends. A run chat asked to cancel counts as reported cancelled.
+- Nothing that follows from a message posted to the chat (`chat.sent`) opens an event
+  turn: a report is itself such a message, so a task on `chat.sent` would otherwise bring
+  every report back as the next one.
 - A `chat` task's own outcomes (`task.<name>.succeeded`, `.failed`, `.cancelled`) never
   start a chat task, so a turn that fails for lack of budget does not report its
   failure, and two chat tasks do not answer each other.
@@ -266,8 +304,14 @@ the failure message is posted.
 Validated from `agent.yaml`, it also refuses a provider that is not of type `anthropic`,
 a model without a price, a missing `system_file`, and a connector that is not a
 running-process connector with `send`, and a name in `tasks` that is not a task, is a
-`chat` task or has `chat: false`. It warns when the connector has no `typing` op or no
-`emit_sent: true`, and when a pattern in `tasks` names no task chat could start.
+`chat` task or has `chat: false`. It warns when:
+
+- the connector has no `typing` op (with event types in the trigger, a report whose chain
+  did not begin in a chat then fails) or no `emit_sent: true`;
+- a pattern in `tasks` names no task chat could start;
+- `tasks` is set and the trigger takes none of their outcomes;
+- the trigger's filter fails on one of the daemon's events the trigger names;
+- an `events` pattern matches what a task without `chat: false` waits for.
 
 ## Result and routing
 
