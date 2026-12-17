@@ -135,17 +135,22 @@ describe('oa chat (#316)', () => {
       '    is the backup done?',
       '2026-12-16T10:00:01.000Z  #2  Ann',
       '    hello',
-      '2026-12-16T10:00:02.000Z  #3  assistant',
+      '2026-12-16T10:00:02.000Z  #3  assistant  run=run_1',
       '    Yes, at 3:00.',
     ]);
     expect(await oa('chat', 'log', '1', '--after', '2', '--json')).toBe(0);
     expect(out.map((l) => (JSON.parse(l) as { id: number }).id)).toEqual([3]);
+    expect(await oa('chat', 'log', '1', '--last', '2', '--json')).toBe(0);
+    expect(out.map((l) => (JSON.parse(l) as { id: number }).id)).toEqual([2, 3]);
+    expect(await oa('chat', 'log', '1', '--last', '2', '-n', '2')).toBe(2);
 
     expect(await oa('chat', 'input', 'run_1')).toBe(0);
     expect(out[0]).toBe(
       '2026-12-16T10:00:01.500Z  reply:1  anthropic/claude-sonnet-5  max_tokens=4096  effort=low  tool_choice=-',
     );
     expect(out).toContain('  tools: -');
+    // A system block's text as written, under a line saying which block it is.
+    expect(out.slice(1, 4)).toEqual(['  system:', '    [block 1]', '        You help.']);
     expect(await oa('chat', 'input', 'run_1', '--call', 'reply:1', '--json')).toBe(0);
     expect(JSON.parse(out[0] ?? '{}')).toMatchObject({
       run_id: 'run_1',

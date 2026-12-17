@@ -601,6 +601,9 @@ describe('the conversation API', () => {
     expect((await rig.api.getConversationEntries(1)).entries).toEqual([]);
     expect((await rig.api.getRunInputs(run.id)).inputs).toEqual(inputs);
     await expect(rig.api.getRunInputs('run_none')).rejects.toMatchObject({ status: 404 });
+    // One call by name, picked on the daemon's side.
+    expect((await rig.api.getRunInputs(run.id, { name: 'reply:2' })).inputs).toEqual([inputs[1]]);
+    expect((await rig.api.getRunInputs(run.id, { name: 'reply:9' })).inputs).toEqual([]);
   });
 });
 

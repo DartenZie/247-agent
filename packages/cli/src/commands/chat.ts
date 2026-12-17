@@ -9,8 +9,11 @@ export const CHAT_USAGE = `usage: oa chat <ls|show <id>|log <id>|input <run>|com
 ls            the conversations of chat tasks, most recently active first: id, connector,
               chat, last activity, the run that holds it, whether a compaction is asked for
 show <id>     one conversation: its summary and the last entry it covers, the input size
-              of its last model call, and its remembered notes
-log <id>      every entry, oldest first, the summarised ones too: time, id, who, text
+              of its last model call, and its remembered notes (no open questions: the
+              tail of a run's input shows those, oa chat input)
+log <id>      the entries, oldest first, the summarised ones too: time, id, who (with the
+              run of the assistant's), text. Entries retention.conversations deleted are
+              gone from here; a summary they leave stays until all it covers is gone
 input <run>   what each model call of a chat run was sent: system, messages and tools of
               each reply call, the prompt and input of a summary call (secrets redacted)
 compact <id>  ask for a compaction; the conversation's next turn makes it before it
@@ -19,7 +22,8 @@ reset <id>    start the window afresh: no summary, and the next turn reads only 
               comes after; the entries stay. Refused while a turn holds the conversation
 
 options:
-  -n, --limit <n>       ls: how many (default 100); log: how many entries (default 1000)
+  -n, --limit <n>       ls: how many (default 100); log: the oldest n entries (default 1000)
+  --last <n>            log: the newest n entries instead
   --after <id>          log: entries after this entry id
   --call <name>         input: only this call (reply:1, summary:size, …)
   --json                print the response as JSON
@@ -66,7 +70,8 @@ function who(e: ConversationEntry): string {
 }
 
 function entryLines(e: ConversationEntry): string[] {
-  const head = `${e.ts}  #${String(e.id)}  ${who(e)}`;
+  const run = e.role === 'assistant' && e.run_id !== null ? `  run=${e.run_id}` : '';
+  const head = `${e.ts}  #${String(e.id)}  ${who(e)}${run}`;
   const c = (e.content ?? {}) as Record<string, unknown>;
   const text = e.text ?? (e.kind === 'tool_call' ? JSON.stringify(c.input ?? null) : '');
   return [head, ...(text === '' ? [] : text.split('\n').map((l) => `    ${l}`))];
@@ -81,7 +86,7 @@ function inputLines(r: ModelInputRecord): string[] {
   return [
     `${head}  tool_choice=${i.tool_choice ?? '-'}`,
     '  system:',
-    ...i.system.flatMap((b) => indent(JSON.stringify(b))),
+    ...i.system.flatMap((b, n) => systemLines(b, n)),
     `  tools: ${i.tools.map((t) => String((t as { name?: unknown }).name)).join(', ') || '-'}`,
     '  messages:',
     ...i.messages.flatMap((m) => indent(JSON.stringify(m))),
@@ -90,6 +95,16 @@ function inputLines(r: ModelInputRecord): string[] {
 
 const indent = (text: string): string[] => text.split('\n').map((l) => `    ${l}`);
 
+/** A system block: a line saying which and whether cached, then its text as written. */
+function systemLines(block: unknown, n: number): string[] {
+  const b = (block ?? {}) as { text?: unknown; cache?: unknown };
+  const text = typeof b.text === 'string' ? b.text : JSON.stringify(block);
+  return [
+    `    [block ${String(n + 1)}${b.cache === true ? ', cached' : ''}]`,
+    ...indent(indent(text).join('\n')),
+  ];
+}
+
 export async function chat(args: string[], io: Io): Promise<number> {
   const { values, positionals } = parseArgs({
     args,
@@ -97,6 +112,7 @@ export async function chat(args: string[], io: Io): Promise<number> {
     options: {
       limit: { type: 'string', short: 'n' },
       after: { type: 'string' },
+      last: { type: 'string' },
       call: { type: 'string' },
       json: { type: 'boolean', default: false },
       socket: { type: 'string' },
@@ -148,9 +164,15 @@ export async function chat(args: string[], io: Io): Promise<number> {
       }
       case 'log': {
         const id = conversationId(arg, 'log');
+        if (values.last !== undefined && values.limit !== undefined) {
+          throw new UsageError(
+            'chat log: give --limit (the oldest) or --last (the newest), not both',
+          );
+        }
         const body = await api.getConversationEntries(id, {
           after: values.after === undefined ? undefined : positiveInt('--after', values.after),
           limit: values.limit === undefined ? undefined : positiveInt('--limit', values.limit),
+          last: values.last === undefined ? undefined : positiveInt('--last', values.last),
         });
         if (values.json) {
           for (const e of body.entries) {
@@ -167,11 +189,8 @@ export async function chat(args: string[], io: Io): Promise<number> {
         if (arg === undefined) {
           throw new UsageError('chat input takes one run id');
         }
-        const body = await api.getRunInputs(arg);
-        const inputs =
-          values.call === undefined
-            ? body.inputs
-            : body.inputs.filter((i) => i.name === values.call);
+        const body = await api.getRunInputs(arg, { name: values.call });
+        const inputs = body.inputs;
         if (values.call !== undefined && inputs.length === 0) {
           io.err(`run ${arg} has no model call named ${values.call}`);
           return EXIT.failed;

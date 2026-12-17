@@ -195,7 +195,11 @@ export class ApiClient {
   /** A conversation's entries, oldest first: all of them, the summarised ones too. */
   getConversationEntries(
     id: number | string,
-    filter: { after?: number | undefined; limit?: number | undefined } = {},
+    filter: {
+      after?: number | undefined;
+      limit?: number | undefined;
+      last?: number | undefined;
+    } = {},
   ): Promise<ConversationEntriesBody> {
     const q = new URLSearchParams();
     if (filter.after !== undefined) {
@@ -203,6 +207,9 @@ export class ApiClient {
     }
     if (filter.limit !== undefined) {
       q.set('limit', String(filter.limit));
+    }
+    if (filter.last !== undefined) {
+      q.set('last', String(filter.last));
     }
     const qs = q.size === 0 ? '' : `?${q.toString()}`;
     return this.request<ConversationEntriesBody>(
@@ -228,8 +235,10 @@ export class ApiClient {
   }
 
   /** What each model call of a run was sent, oldest first. */
-  getRunInputs(id: string): Promise<RunInputsBody> {
-    return this.request<RunInputsBody>('GET', `/v1/runs/${encodeURIComponent(id)}/inputs`);
+  getRunInputs(id: string, filter: { name?: string | undefined } = {}): Promise<RunInputsBody> {
+    const qs =
+      filter.name === undefined ? '' : `?${new URLSearchParams({ name: filter.name }).toString()}`;
+    return this.request<RunInputsBody>('GET', `/v1/runs/${encodeURIComponent(id)}/inputs${qs}`);
   }
 
   /** The run's attempts, oldest first: times, status, error and output tail. */

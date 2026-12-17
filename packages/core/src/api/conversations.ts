@@ -55,9 +55,20 @@ const ListQuery = z.strictObject({
   limit: z.coerce.number().int().positive().max(1000).optional(),
 });
 
-const EntriesQuery = z.strictObject({
-  after: z.coerce.number().int().nonnegative().optional(),
-  limit: z.coerce.number().int().positive().max(5000).optional(),
+const EntriesQuery = z
+  .strictObject({
+    after: z.coerce.number().int().nonnegative().optional(),
+    limit: z.coerce.number().int().positive().max(5000).optional(),
+    /** The newest `last` entries (after `after`), still oldest first. */
+    last: z.coerce.number().int().positive().max(5000).optional(),
+  })
+  .refine((q) => q.limit === undefined || q.last === undefined, {
+    message: 'give limit (the oldest) or last (the newest), not both',
+  });
+
+const InputsQuery = z.strictObject({
+  /** Only the call of this name: `reply:1`, `summary:size`, … */
+  name: z.string().min(1).max(100).optional(),
 });
 
 const CONVERSATION_PATH = /^\/v1\/conversations\/([^/]+)(?:\/(entries|compact|reset))?$/;
@@ -100,10 +111,14 @@ export function conversationRoute(ctx: RouteContext, req: ApiRequest): ApiRespon
   if (inputs?.[1] !== undefined) {
     method(req, 'GET');
     const id = decodeURIComponent(inputs[1]);
+    const q = parse(InputsQuery, req.query);
     if (ctx.core.store.runs.getById(id) === undefined) {
       throw new ApiError(404, `unknown run "${id}"`);
     }
-    const body: RunInputsBody = { run_id: id, inputs: ctx.core.store.modelInputs.forRun(id) };
+    const body: RunInputsBody = {
+      run_id: id,
+      inputs: ctx.core.store.modelInputs.forRun(id, q.name),
+    };
     return { status: 200, body: toJson(body) };
   }
   const m = CONVERSATION_PATH.exec(req.path);
@@ -127,10 +142,12 @@ export function conversationRoute(ctx: RouteContext, req: ApiRequest): ApiRespon
       const q = parse(EntriesQuery, req.query);
       const body: ConversationEntriesBody = {
         conversation_id: conv.id,
-        entries: ctx.core.store.conversations.entries(conv.id, {
-          after: q.after,
-          limit: q.limit ?? 1000,
-        }),
+        entries: ctx.core.store.conversations.entries(
+          conv.id,
+          q.last === undefined
+            ? { after: q.after, limit: q.limit ?? 1000 }
+            : { after: q.after, last: q.last },
+        ),
       };
       return { status: 200, body: toJson(body) };
     }
