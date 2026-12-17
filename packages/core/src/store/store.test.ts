@@ -434,6 +434,39 @@ describe('RunStore', () => {
     store.runs.setStatus('run_1', 'succeeded', { finished_at: 't3', error: null });
     expect(store.runs.getById('run_1')).toMatchObject({ started_at: 't1', error: null });
   });
+
+  it('lists the active runs of a correlation id from an index (#321)', () => {
+    store.events.insert(event({ id: 'evt_2' }));
+    store.runs.insertQueued(run('run_1'));
+    store.runs.insertQueued(run('run_2', 'other'));
+    store.runs.insertQueued({ ...run('run_3', 't', 'evt_2'), correlation_id: 'cor_2' });
+    store.runs.setStatus('run_2', 'succeeded');
+    store.runs.setStatus('run_1', 'waiting');
+    expect(store.runs.listActiveByCorrelation('cor_1').map((r) => r.id)).toEqual(['run_1']);
+    expect(store.runs.listActiveByCorrelation('cor_2').map((r) => r.id)).toEqual(['run_3']);
+    expect(store.runs.listActiveByCorrelation('cor_x')).toEqual([]);
+    const plan = (
+      store.db
+        .prepare(
+          "EXPLAIN QUERY PLAN SELECT * FROM runs WHERE status IN ('queued','running','waiting') AND correlation_id = ? ORDER BY created_at, id",
+        )
+        .all('cor_1') as { detail: string }[]
+    )
+      .map((r) => r.detail)
+      .join(' | ');
+    expect(plan).toMatch(/USING INDEX runs_status_created/);
+  });
+
+  it('clears a wait origin only while it still holds the one given (#321)', () => {
+    store.runs.insertQueued(run('run_1'));
+    store.runs.setWaitOrigin('run_1', 'chat:a');
+    store.runs.clearWaitOrigin('run_1', 'chat:b');
+    expect(store.runs.waitOrigin('run_1')).toBe('chat:a');
+    store.runs.clearWaitOrigin('run_1', 'chat:a');
+    expect(store.runs.waitOrigin('run_1')).toBeUndefined();
+    store.runs.setWaitOrigin('run_1', 'chat:b');
+    expect(store.runs.waitOrigin('run_1')).toBe('chat:b');
+  });
 });
 
 describe('transaction', () => {
