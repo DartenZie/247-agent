@@ -70,10 +70,10 @@ Publishes an event. Body:
 | `source` | string | who publishes it; default `api` (connectors send their name) |
 | `payload` | any JSON | the data |
 | `dedup_key` | string | a second event with the same key is dropped |
-| `parent_id` | string | an existing event; the new one gets its depth + 1 and, without `correlation_id`, its correlation id |
+| `parent_id` | string | an existing event; the new one gets its depth + 1, its `origin` and, without `correlation_id`, its correlation id |
 | `correlation_id` | string | the correlation id; wins over the parent's; without either, a new id is minted |
 
-The core assigns `id`, `seq`, `ts` and `depth`. A body with one of these keys, or with
+The core assigns `id`, `seq`, `ts`, `depth` and `origin`. A body with one of these keys, or with
 any other key that is not in the table, gets a 400.
 
 201 `{"status": "inserted", "event": <EventRecord>, "tasks": [<TaskMatch>…], "waiting_runs": ["run_…"]}`
@@ -197,6 +197,18 @@ for a `waiting` run: the event type or pattern it waits for, the rendered filter
 200 `{"run_id": "...", "entries": [<LedgerEntry>…], "total_usd": 0.0123}`, the run's
 model calls in order. 404 for an unknown run.
 
+### `GET /v1/runs/{id}/inputs`
+
+| Query | Meaning | Default |
+|---|---|---|
+| `name` | only the call of this name (`reply:1`, `summary:size`, …) | all |
+
+200 `{"run_id": "...", "inputs": [<ModelInputRecord>…]}`: what each model call of a
+`chat` run was sent, oldest first, each complete: the daemon's request before the
+provider's adapter. A call a budget refused before it was sent is not listed. Empty for
+runs of other action kinds, and once `retention.conversations` or `retention.runs` has
+passed. 404 for an unknown run.
+
 ### `GET /v1/tasks`
 
 200 `{"tasks": [<TaskEntry>…]}`, the tasks of the active configuration in the order the
@@ -238,7 +250,9 @@ estimate for a call cut off mid-answer, or `unpriced`. An `unpriced` call adds $
 
 ### `GET /v1/state/{ns}`
 
-200 `{"entries": [<StateEntry>…]}`, every key of the namespace, ordered by key.
+200 `{"entries": [<StateEntry>…]}`, every key of the namespace, ordered by key. The notes
+a [`chat`](../tasks/chat.md#notes) assistant remembers are the namespace
+`chat_notes_<conversation id>`.
 
 ### `GET`, `PUT`, `DELETE /v1/state/{ns}/{key}`
 
@@ -249,6 +263,54 @@ estimate for a call cut off mid-answer, or `unpriced`. An `unpriced` call adds $
 
 Resetting a cursor with `PUT` is the normal way to make a poll fetch again; dedup keys
 on already-seen items still drop them.
+
+### `GET /v1/conversations`
+
+| Query | Meaning | Default |
+|---|---|---|
+| `limit` | 1 to 1000 | 100 |
+
+200 `{"conversations": [<ConversationRecord>…]}`, the conversations of `chat` tasks,
+most recently active first.
+
+### `GET /v1/conversations/{id}`
+
+200 `{"conversation": <ConversationRecord>, "notes_namespace": "chat_notes_3",
+"notes": [<StateEntry>…]}`: the conversation with its summary, and its remembered notes,
+which live in the state namespace `notes_namespace`. 404 `unknown conversation "<id>"`.
+
+### `GET /v1/conversations/{id}/entries`
+
+| Query | Meaning | Default |
+|---|---|---|
+| `after` | an entry id; return entries after it | 0 |
+| `limit` | the oldest entries, 1 to 5000 | 1000 |
+| `last` | the newest entries instead, 1 to 5000; not with `limit` | |
+
+200 `{"conversation_id": 3, "entries": [<ConversationEntry>…]}`, oldest first: every
+entry still stored, the ones the summary covers included. 400 for `limit` with `last`.
+404 for an unknown conversation.
+
+### `POST /v1/conversations/{id}/compact`
+
+202 `{"conversation": <ConversationRecord>, "applies": "next_turn"}`. The request sets
+`compact_requested_at`; the conversation's next turn compacts before its first model
+call. A compaction is a model call, so it runs in a turn, with that turn's budgets and
+ledger rows. It keeps the newest `context.keep_recent` tokens, so it may fold nothing; it
+clears the request either way, unless a newer request came while it ran. A second request
+before the next turn only moves `compact_requested_at` to its time. 404 for an unknown
+conversation.
+
+### `POST /v1/conversations/{id}/reset`
+
+200 `{"conversation": <ConversationRecord>}` with `summary: null` and `input_tokens:
+null`: the next turn has no summary and reads only the entries after `summary_upto`.
+`summary_upto` moves to the newest entry the window may leave out: a person's message
+the assistant has not answered, and what follows it, stay in. No entry is deleted. 409
+`conversation <id> is held by run <run>, whose turn is not over` while a `queued`,
+`running` or `waiting` run holds the conversation, a turn waiting for an answer
+included: cancel its run to reset. The notes in `notes_namespace` stay. 404 for an
+unknown conversation.
 
 ### `GET /v1/connectors`
 
@@ -285,11 +347,12 @@ backup` is the client.
 { "seq": 1041, "id": "evt_01J8Z3ABCDEFGHJKMNPQRSTVWX", "type": "email.received",
   "source": "email", "ts": "2026-10-04T08:00:00.000Z",
   "correlation_id": "cor_01J8Z3…", "parent_id": "evt_01J8Z2…", "dedup_key": "email:<id@example.com>",
-  "depth": 1, "payload": { "from": "editor@example.com" } }
+  "depth": 1, "origin": null, "payload": { "from": "editor@example.com" } }
 ```
 
 `seq` is the dispatch order and the only reliable ordering; ids are time-sortable at
-millisecond resolution. `parent_id`, `dedup_key` and `payload` may be `null`. See
+millisecond resolution. `parent_id`, `dedup_key`, `origin` and `payload` may be `null`;
+`origin` is `chat:<task>` when the causal chain began in that `chat` task. See
 [Events](events.md).
 
 ### RunRecord
@@ -312,7 +375,7 @@ null`, also after a failed attempt.
 ### TaskEntry
 
 ```json
-{ "name": "fetch_email", "trigger": "cron", "paused_at": null,
+{ "name": "fetch_email", "description": "Fetches new mail.", "trigger": "cron", "paused_at": null,
   "schedule": "*/5 * * * *", "next_fire": "2026-10-04T08:05:00.000Z",
   "types": null, "filter": null,
   "last_run": { "id": "run_01J8Z3…", "status": "succeeded",
@@ -321,7 +384,8 @@ null`, also after a failed attempt.
             "cancelled": 0, "total": 42 } }
 ```
 
-`trigger` is `cron`, `event` or `manual`. `paused_at` is when the task was paused, or
+`description` is the task's [`description`](task.md#the-envelope), or `null`. `trigger`
+is `cron`, `event` or `manual`. `paused_at` is when the task was paused, or
 `null` when it runs normally. A cron task has `schedule` and `next_fire`. An event task
 has `types` (the types or patterns of `type` or `type_any`) and `filter`. The other
 fields are `null`. `last_run` is the newest run, whatever its status, or `null`. `runs`
@@ -339,7 +403,7 @@ deletes old ones.
 |---|---|---|
 | `started` | the event started the run `run_id` | `null` |
 | `pending` | the trigger matches and the event is not dispatched yet | `null` |
-| `skipped` | the trigger matches but no run started | `depth`: the event is deeper than `limits.max_event_depth`; `paused`: the task is paused; `overlap`: a cron tick while a run was active (`overlap: skip`); `chain_runs`: the chain reached `limits.max_runs_per_chain`; `unknown`: none of these holds now |
+| `skipped` | the trigger matches but no run started | `depth`: the event is deeper than `limits.max_event_depth`; `chat_veto`: the event has an `origin` and the task has `chat: false`; `chat_loop`: the task is a `chat` task and the event follows from a `chat.sent`, is a chat task's outcome, or follows from what a chat turn no person's message opened published ([`chat`](../tasks/chat.md#event-turns)); `chat_confirm`: a chat task published the event and its `confirm` names the task, which starts from chat only after a tap ([`chat`](../tasks/chat.md#confirming-with-a-tap)); `paused`: the task is paused; `overlap`: a cron tick while a run was active (`overlap: skip`); `chain_runs`: the chain reached `limits.max_runs_per_chain`; `unknown`: none of these holds now |
 | `no_match` | the trigger does not match | `own_source`: a run of the task produced the event; `type`: the trigger names another type, or the event is a `cron.tick` or `manual.run` for another task; `filter`: the filter is false; `filter_error`: the filter threw |
 
 `detail` gives context: the source, what the trigger wants (`wants order.received`),
@@ -375,6 +439,60 @@ cancel or a stop while the provider was answering; $0 when the model has no pric
 ```json
 { "namespace": "email", "key": "last_uid", "value": 4711, "updated_at": "…" }
 ```
+
+### ConversationRecord
+
+```json
+{ "id": 3, "connector": "chat", "chat_id": "123456789", "cursor": 812,
+  "summary": "Ann asked for …", "summary_upto": 140, "held_by": "run_01JF…",
+  "input_tokens": 21400, "compact_requested_at": null,
+  "last_activity": "…", "created_at": "…" }
+```
+
+`summary_upto` is the id of the last entry the summary covers, `null` before the first
+compaction. `summary` is `null` before the first compaction, after a reset, and once
+`retention.conversations` deleted every entry it covers. `held_by` is the run answering in the chat, or the last one that did.
+`input_tokens` is the input size the provider reported for the last model call, `null`
+after a compaction or a reset.
+
+### ConversationEntry
+
+```json
+{ "id": 141, "conversation_id": 3, "role": "user", "kind": "message",
+  "text": "Is the backup done?", "content": { "from": { "id": 7, "name": "Ann" }, "chat_id": "123456789" },
+  "raw": null, "message_id": "5121", "ref": null, "event_id": "evt_01JF…",
+  "run_id": "run_01JF…", "tool_call_id": null, "addressed": true, "ts": "…" }
+```
+
+`role` is `user` (a person), `assistant`, `tool` (a tool result) or `daemon` (what a
+task posted, or a note of the daemon). `kind` says what the entry is: `message`, `reply`
+and `sent` for what was read from the chat; `reply`, `notice`, `tool_call`,
+`tool_result` and `note` for what a turn wrote. `raw` is the provider's own content of a
+model response.
+
+### ModelInputRecord
+
+A call of the turn's tool loop:
+
+```json
+{ "name": "reply:1", "ts": "…",
+  "input": { "kind": "converse", "provider": "anthropic", "model": "claude-sonnet-5",
+    "system": [{ "text": "…", "cache": true }], "messages": [{ "role": "user", "content": [{ "type": "text", "text": "…" }] }],
+    "tools": [], "max_tokens": 4096, "effort": "low" } }
+```
+
+A summary call:
+
+```json
+{ "name": "summary:size", "ts": "…",
+  "input": { "kind": "call", "provider": "anthropic", "model": "claude-haiku-4-5",
+    "system": "…", "input": "{\"previous_summary\":null,\"entries\":[…]}", "max_tokens": 2048 } }
+```
+
+`name` is `reply:<n>` for the turn's n-th call and `summary:<reason>` for a compaction
+(`size`, `idle` or `requested`). A call is recorded just before it is made, so a call
+that failed is listed too; a call repeated by a retry replaces the earlier record. The
+values of configured secrets are replaced by `[secret:<name>]`.
 
 ### ConnectorEntry
 

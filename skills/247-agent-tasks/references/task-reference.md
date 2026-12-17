@@ -9,6 +9,7 @@ Condensed from `docs/reference/task.md`, `docs/tasks/` and the zod schema in
 ```yaml
 tasks:
   - name: fetch_email                 # [a-z][a-z0-9_]*, unique across all tasks files
+    description: Fetches new mail.    # optional, up to 500 chars; oa tasks ls, the API, a chat's list_tasks
     trigger: { ... }                  # exactly one, see below
     action: { ... }                   # exactly one, see below
     concurrency: 1                    # runs of this task at once (default 1)
@@ -17,6 +18,7 @@ tasks:
     state_updates: { email.last_uid: "${result.last_uid}" }   # after success only
     emit: [ ... ]                     # routing, see below
     budget: { max_usd: 0.5 }          # per run, for llm/decide/agent actions; the smaller of this and the action's own applies
+    chat: false                       # never started or resumed by anything a chat conversation set off (default true)
 ```
 
 Defaults for `timeout` and `retry` come from `defaults:` in `agent.yaml`
@@ -39,8 +41,19 @@ The event a task sees:
 { "id": "evt_…", "type": "email.received", "source": "email",
   "ts": "2026-09-19T10:00:00Z", "correlation_id": "cor_…",
   "parent_id": "evt_…", "dedup_key": "email:<msg-id>", "depth": 0,
-  "payload": { ... } }
+  "origin": null, "payload": { ... } }
 ```
+
+`origin` is `chat:<task>` when the causal chain began in that `chat` task, else `null`;
+it is inherited from the parent and only the daemon sets it. A run that a chat-origin
+event resumed from a `wait` publishes with that origin from then on. A task with `chat: false`
+starts no run from an event with an origin, `oa run` from a chat tool included, and such
+an event does not end one of its waits; the daemon publishes `chat.refused` (`source:
+core`, a child of the refused event, payload `{task, event_id, event_type, origin,
+run_id}`) instead. A mail that is answered, a state key another task reads, `oa emit`
+from a shell step, `loop.detected` and `budget.exceeded` carry no origin, so give the
+task at the end of such a path `chat: false` too. The veto stops events, not the steps
+of a run chat resumed: a task whose steps after a `wait` act needs `chat: false` itself.
 
 `source` is a connector name, `scheduler`, `manual`, or `task:<name>`. Events deeper
 than `limits.max_event_depth` (default 32) in a causal chain, or in a chain that already
@@ -143,6 +156,51 @@ session on an ACP agent connector in a fresh workspace and ends in a `RESULT.jso
 the threshold lives. Full shapes and design rules in the `247-agent-model-actions`
 skill.
 
+### `chat`
+
+```yaml
+- name: assistant
+  trigger: { kind: event, type_any: [chat.message, task.backup.succeeded, task.backup.failed] }   # never chat.sent or chat.reply
+  concurrency: 1                                 # required
+  retry: { attempts: 3, base: 5s }               # at least 2, so a turn cut by a restart finishes
+  action:
+    kind: chat
+    connector: chat                              # needs send; typing, questions, answer and emit_sent: true recommended
+    system_file: prompts/assistant.md            # static; no ${…} anywhere in the action
+    tasks: [backup]                              # run_task, cancel_run; none by default; exact names preferred
+    events: [site.replay_requested]              # emit_event; never task.*, chat.*, manual.*, cron.* …
+    wait: 10s                                    # run_task waits this long for the outcome, at most 2m
+    confirm: [backup]                            # these start only after a person taps Start; connector needs ask
+    confirm_timeout: 5m                          # the question's wait for the tap, 10s..30m; nothing starts after it
+    skills: [skills/backups]                     # dirs with SKILL.md (name, description), loaded on demand
+```
+
+One turn per `chat.message`: the run holds the conversation (connector + `chat_id`),
+waits `debounce`, reads the chat, and answers through a budgeted tool loop. Messages a
+turn already read end their own runs with `reply: null` and `absorbed_by`. Model,
+effort, budgets (`budget.max_usd` per turn, `budget.daily_usd` per task), the window and
+its summary (`context.max_tokens`, `compact_at`, `keep_recent`, `idle`, `summary_model`)
+and the fixed `messages` (budget, failure, refusal, cut) default from `defaults.chat`. A
+message the trigger `filter` leaves out is context marked `to_assistant: false`; a
+`chat.message` a task emits is the daemon's and opens no turn. Replay with `oa emit
+chat.message`; `oa run` is refused. Any other trigger type opens an event turn that
+reports the event and cannot act; a chat task's own outcomes and what an event turn
+causes, or what follows from a `chat.sent`, start no chat task. Only a person's message
+turn may use `run_task`, `emit_event`, `cancel_run`, checked in code against
+`tasks`/`events`, `chat: false`, pauses, and `params` (no payload for a task without
+them); a task in `confirm` starts only after a person taps Start on the tap-only
+question `run_task` posts, every check runs again after the tap, and `emit_event`
+publishes no event whose trigger and filter would start it (a task chat starts without
+a tap can still start it through its own events: `chat: false` closes every path); an
+emitted event also ends matching waits. In such a turn `answer_question` answers an open
+question for the one person who wrote, from the chat (approvers, `tap_only`, exact
+option, no forward, never when the `chat.reply` would start or resume a `chat: false`
+task or start one under `confirm`: it carries chat's origin), as a tap would. A `filter` must hold for every trigger
+type (`type != 'chat.message' || …`). Its `emit` events and tool effects
+carry origin `chat:<task>`. Not a sequence step. `tools` lists the tools it may use (default all, `[]` none; an unknown
+name fails validation); `inspect` lists the task name patterns its read tools see
+(default all). See `docs/tasks/chat.md`.
+
 ## Routing: `emit`
 
 ```yaml
@@ -170,7 +228,9 @@ emit:
 
 `<namespace>.<key>: <value or template>`, written after success in the same transaction
 as the emitted events. Read back as `${state.<namespace>.<key>}` (a snapshot at run
-start). Connectors use the same store under their own name via the API.
+start). Connectors use the same store under their own name via the API. A namespace
+`chat_notes_*` holds a chat assistant's notes: `oa validate` refuses `state_updates`
+there.
 
 ## Retry semantics
 

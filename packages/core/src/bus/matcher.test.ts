@@ -16,6 +16,7 @@ function ev(over: Partial<EventRecord>): EventRecord {
     parent_id: null,
     dedup_key: null,
     depth: 0,
+    origin: null,
     payload: null,
     ...over,
   };
@@ -166,6 +167,7 @@ describe('labelledEventTypes', () => {
     expect([...types].sort()).toEqual([
       'approval.given',
       'budget.exceeded',
+      'chat.refused',
       'cron.missed',
       'cron.tick',
       'email.received',

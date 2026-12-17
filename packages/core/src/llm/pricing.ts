@@ -1,5 +1,6 @@
 import type { PricingConfig } from './config.js';
-import type { LlmCall, LlmUsage } from './types.js';
+import { toolLoopStart } from './conversation.js';
+import type { ConverseCall, ConverseMessage, LlmCall, LlmUsage } from './types.js';
 
 /** USD per million tokens, every component known. */
 export interface ModelPrice {
@@ -135,6 +136,59 @@ export function estimateCallUsage(
     cacheRead: 0,
     cacheWrite: estimateInputTokens(req.system ?? ''),
   };
+}
+
+/**
+ * The system prompt a provider adds when a request has tools, in tokens: Anthropic lists
+ * 286 to 675 for its current models with tool choice `auto` or `none` (Haiku 4.5: 496,
+ * Sonnet 5: 354, Opus 5: 286; platform.claude.com/docs/en/about-claude/pricing, checked
+ * 2026-12-16). The margin also covers the short results an adapter adds for tool calls
+ * that were never answered.
+ */
+export const TOOL_USE_SYSTEM_TOKENS = 700;
+
+/**
+ * The worst-case usage of one call of a tool-use conversation: a cache miss. Everything is
+ * counted in the order it is sent (the tool-use system prompt and the tools, the system
+ * blocks, the messages); what lies up to the last cache mark is billed at the cache-write
+ * price, the rest at the input price, plus `maxTokens` of output. A turn of the tool loop in
+ * progress (`toolLoopStart`) counts with its raw content, because its thinking goes back to
+ * the provider; an earlier one with its text and tool calls. The provider may evict the
+ * cache at any time, so a call can cost this much however warm the conversation was.
+ */
+export function estimateConverseUsage(
+  req: Pick<ConverseCall, 'system' | 'messages' | 'tools' | 'maxTokens'>,
+): LlmUsage {
+  let prefix = 0;
+  let total =
+    req.tools.length === 0
+      ? 0
+      : TOOL_USE_SYSTEM_TOKENS + estimateInputTokens(JSON.stringify(req.tools));
+  const add = (tokens: number, cache: boolean | undefined): void => {
+    total += tokens;
+    if (cache === true) {
+      prefix = total;
+    }
+  };
+  for (const b of req.system) {
+    add(estimateInputTokens(b.text), b.cache);
+  }
+  const loopStart = toolLoopStart(req.messages);
+  req.messages.forEach((m, i) => {
+    add(estimateInputTokens(messageText(m, i > loopStart)), m.cache);
+  });
+  return { input: total - prefix, output: req.maxTokens, cacheRead: 0, cacheWrite: prefix };
+}
+
+/** What a message puts on the wire, as text to estimate. */
+function messageText(m: ConverseMessage, inLoop: boolean): string {
+  if (m.role === 'user') {
+    return m.content.map((p) => (p.type === 'text' ? p.text : p.content)).join('');
+  }
+  if (inLoop && m.raw !== undefined) {
+    return JSON.stringify(m.raw.content);
+  }
+  return m.text + (m.toolCalls.length === 0 ? '' : JSON.stringify(m.toolCalls));
 }
 
 /** `YYYY-MM-DD` of the UTC day; the daily budget window (docs/internal/model-actions.md). */

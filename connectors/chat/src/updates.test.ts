@@ -21,7 +21,17 @@ describe('classifyUpdate', () => {
       from: { id: 7, name: 'Miro P', username: 'miro' },
       date: '2023-11-14T22:13:20.000Z',
       reply_to: null,
+      forwarded: false,
     });
+  });
+
+  it('marks a forward, by forward_origin or the older forward_date', () => {
+    const u = messageUpdate('hello');
+    (u.message as { forward_origin?: unknown }).forward_origin = { type: 'hidden_user' };
+    expect(classifyUpdate(u)).toMatchObject({ forwarded: true });
+    const old = messageUpdate('hello');
+    (old.message as { forward_date?: number }).forward_date = 1;
+    expect(classifyUpdate(old)).toMatchObject({ forwarded: true });
   });
 
   it('uses the caption of a media message and records what it replies to', () => {

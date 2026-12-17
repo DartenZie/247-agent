@@ -29,10 +29,12 @@ export function runLine(r: RunRecord, width: number): string {
   return `${r.id}  ${r.task.padEnd(width)}  ${r.status.padEnd(9)}  ${r.created_at}  ${took(r.started_at, r.finished_at).padStart(7)}${error}`;
 }
 
-/** One line per event: seq, id, ts, type, source, correlation. */
+/** One line per event: ts, id, type, source, correlation, then parent and origin when set. */
 export function eventLine(e: EventRecord): string {
   const parent = e.parent_id === null ? '' : `  parent=${e.parent_id}`;
-  return `${e.ts}  ${e.id}  ${e.type}  source=${e.source}  correlation=${e.correlation_id}${parent}`;
+  // `?? null`: a daemon older than `origin` sends no such key.
+  const origin = (e.origin ?? null) === null ? '' : `  origin=${String(e.origin)}`;
+  return `${e.ts}  ${e.id}  ${e.type}  source=${e.source}  correlation=${e.correlation_id}${parent}${origin}`;
 }
 
 function field(data: Record<string, unknown>, key: string): string | undefined {

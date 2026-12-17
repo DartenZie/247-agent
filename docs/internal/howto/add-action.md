@@ -13,7 +13,7 @@ the config schema, the executor, the docs and the tasks skill learn about it.
 2. **Register the kind.** Add the schema to the `Action` discriminated union in
    `config/schema.ts` and the runner to `defaultRunners` in `core.ts`. If the kind can be
    a `sequence` step, add it to the step union in `actions/sequence.ts` too; `llm`,
-   `decide` and `agent` deliberately are not. Done when `oa validate` accepts a tasks
+   `decide`, `agent` and `chat` deliberately are not. Done when `oa validate` accepts a tasks
    file with the new kind and rejects an unknown field in it.
 3. **Reach the world only through `ActionContext`** (`actions/types.ts`): `ctx.render`
    and `ctx.renderText` for templates, `ctx.connectors` for ops, `ctx.llm` for every

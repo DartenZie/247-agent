@@ -1,0 +1,9 @@
+# Every manifest field the bundled examples leave out.
+name: coverage
+exec: ['247-agent-connector-ftp']
+cwd: /srv/cover
+transport: stdio
+managed_by: systemd
+socket: /run/247-agent-connector/coverage/mcp.sock
+ops: [list]
+health: { interval: 60s, timeout: 10s, failures: 3 }

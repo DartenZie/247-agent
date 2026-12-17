@@ -17,6 +17,13 @@ import type { TranscriptFilter } from '../store/transcripts.js';
 import type { EventRecord, JsonValue, NewEvent, RunRecord } from '../store/types.js';
 import type { CostGroup } from '../store/ledger.js';
 import type {
+  ConversationBody,
+  ConversationChangeBody,
+  ConversationEntriesBody,
+  ConversationListBody,
+  RunInputsBody,
+} from './conversations.js';
+import type {
   ConnectorEntry,
   CostBody,
   EmitResponse,
@@ -92,7 +99,8 @@ export class ApiClient {
     return this.parse(status === 503 ? 200 : status, text) as HealthBody;
   }
 
-  emit(event: NewEvent): Promise<EmitResponse> {
+  /** `POST /v1/events`. There is no `origin`: only the core sets it. */
+  emit(event: Omit<NewEvent, 'origin'>): Promise<EmitResponse> {
     return this.request<EmitResponse>('POST', '/v1/events', event);
   }
 
@@ -164,6 +172,73 @@ export class ApiClient {
       'GET',
       `/v1/runs/${encodeURIComponent(id)}/transcript${qs}`,
     );
+  }
+
+  /** Chat conversations, most recently active first. */
+  async listConversations(limit?: number): Promise<ConversationListBody['conversations']> {
+    const qs = limit === undefined ? '' : `?limit=${String(limit)}`;
+    const { conversations } = await this.request<ConversationListBody>(
+      'GET',
+      `/v1/conversations${qs}`,
+    );
+    return conversations;
+  }
+
+  /** One conversation with its summary and remembered notes. */
+  getConversation(id: number | string): Promise<ConversationBody> {
+    return this.request<ConversationBody>(
+      'GET',
+      `/v1/conversations/${encodeURIComponent(String(id))}`,
+    );
+  }
+
+  /** A conversation's entries, oldest first: all of them, the summarised ones too. */
+  getConversationEntries(
+    id: number | string,
+    filter: {
+      after?: number | undefined;
+      limit?: number | undefined;
+      last?: number | undefined;
+    } = {},
+  ): Promise<ConversationEntriesBody> {
+    const q = new URLSearchParams();
+    if (filter.after !== undefined) {
+      q.set('after', String(filter.after));
+    }
+    if (filter.limit !== undefined) {
+      q.set('limit', String(filter.limit));
+    }
+    if (filter.last !== undefined) {
+      q.set('last', String(filter.last));
+    }
+    const qs = q.size === 0 ? '' : `?${q.toString()}`;
+    return this.request<ConversationEntriesBody>(
+      'GET',
+      `/v1/conversations/${encodeURIComponent(String(id))}/entries${qs}`,
+    );
+  }
+
+  /** Asks for a compaction, which the conversation's next turn makes. */
+  compactConversation(id: number | string): Promise<ConversationChangeBody> {
+    return this.request<ConversationChangeBody>(
+      'POST',
+      `/v1/conversations/${encodeURIComponent(String(id))}/compact`,
+    );
+  }
+
+  /** Starts the window afresh, keeping the transcript; refused (409) while a turn holds it. */
+  resetConversation(id: number | string): Promise<ConversationChangeBody> {
+    return this.request<ConversationChangeBody>(
+      'POST',
+      `/v1/conversations/${encodeURIComponent(String(id))}/reset`,
+    );
+  }
+
+  /** What each model call of a run was sent, oldest first. */
+  getRunInputs(id: string, filter: { name?: string | undefined } = {}): Promise<RunInputsBody> {
+    const qs =
+      filter.name === undefined ? '' : `?${new URLSearchParams({ name: filter.name }).toString()}`;
+    return this.request<RunInputsBody>('GET', `/v1/runs/${encodeURIComponent(id)}/inputs${qs}`);
   }
 
   /** The run's attempts, oldest first: times, status, error and output tail. */

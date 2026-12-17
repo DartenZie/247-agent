@@ -9,7 +9,7 @@ match, and the log lines worth searching for.
 { "seq": 1041, "id": "evt_01J8Z3ABCDEFGHJKMNPQRSTVWX", "type": "email.received",
   "source": "email", "ts": "2026-10-04T08:00:00.000Z",
   "correlation_id": "cor_01J8Z3…", "parent_id": "evt_01J8Z2…",
-  "dedup_key": "email:<id@example.com>", "depth": 1,
+  "dedup_key": "email:<id@example.com>", "depth": 1, "origin": null,
   "payload": { "from": "editor@example.com", "subject": "Spring event" } }
 ```
 
@@ -24,6 +24,7 @@ match, and the log lines worth searching for.
 | `parent_id` | the event this one was caused by, or `null` |
 | `dedup_key` | the idempotency key, or `null`; a second event with the same key is dropped |
 | `depth` | hops from the root of the causal chain: the parent's depth + 1, or 0 |
+| `origin` | `chat:<task>` when the causal chain began in that `chat` task, else `null`. Inherited from the parent; only the daemon sets it |
 | `payload` | the data, or `null` |
 
 Run ids look the same with `run_`. Ids are unique; `seq` is the order.
@@ -35,10 +36,10 @@ Run ids look the same with `run_`. Ids are unique; `seq` is the order.
 | the connector's name | a connector's `emitEvent` |
 | the poller's name | a built-in poller |
 | `scheduler` | cron ticks |
-| `manual` | `oa run` and `POST /v1/runs` |
+| `manual` | `oa run`, `POST /v1/runs`, and a chat assistant's `run_task` |
 | `api` | `POST /v1/events` without a `source` |
-| `core` | `budget.exceeded`, `llm.batch.ended`, `retention.workspace_kept` and `loop.detected` |
-| `task:<name>` | the lifecycle and `emit` events of that task's runs |
+| `core` | `budget.exceeded`, `llm.batch.ended`, `retention.workspace_kept`, `loop.detected` and `chat.refused` |
+| `task:<name>` | the lifecycle and `emit` events of that task's runs, and what a `chat` task's `emit_event` publishes |
 
 A task never matches an event whose source is its own `task:<name>`, which is what keeps
 a task that reports failures from looping on its own failure.
@@ -49,7 +50,8 @@ a task that reports failures from looping on its own failure.
 |---|---|---|---|---|
 | `cron.tick` | `scheduler` | `cron:<task>:<scheduled_at>` | none | `{ task, scheduled_at }`; a catch-up tick adds `catch_up: true` |
 | `cron.missed` | `scheduler` | `cron.missed:<task>:<first_missed>` | none | `{ task, missed, first_missed, last_missed, run }` |
-| `manual.run` | `manual` | none | none; the request's correlation id if given | `{ task, event: { type, payload } }` |
+| `manual.run` | `manual` | none; from `run_task`, `chat:<run_id>:<tool call id>` | none; from `run_task`, the person's `chat.message`, whose origin it carries (`chat:<task>`) | `{ task, event: { type, payload } }` |
+| an `emit_event` of a chat task | `task:<name>` | `chat:<run_id>:<tool call id>` | the person's `chat.message` | the payload the tool was given |
 | `task.<name>.succeeded` | `task:<name>` | none | the run's trigger event | `{ run_id, task, result }` |
 | `task.<name>.failed` | `task:<name>` | none | the run's trigger event | `{ run_id, task, error, attempt }` |
 | `task.<name>.cancelled` | `task:<name>` | none | the run's trigger event | `{ run_id, task, previous_status, attempt }` |
@@ -58,6 +60,7 @@ a task that reports failures from looping on its own failure.
 | `llm.batch.ended` | `core` | `llm.batch:<batch_id>` | the run's trigger event | see below |
 | `retention.workspace_kept` | `core` | `retention.workspace_kept:<run_id>` | none | `{ run_id, task, path, reason, commits }` |
 | `loop.detected` | `core` | `loop:<root_event_id>` | none | `{ reason, limit, root_event_id, correlation_id, event_id, event_type, depth }` |
+| `chat.refused` | `core` | `chat.refused:<event_id>:<task>` | the refused event | `{ task, event_id, event_type, origin, run_id }` |
 | a poller's `event` | the poller's name | `<poller>:<item key>` | none | the item |
 
 Examples:
@@ -87,6 +90,12 @@ event:
   "payload": { "task": "classify_email", "event": { "type": "email.received", "payload": { "from": "…" } } } }
 ```
 
+A `manual.run` from a chat assistant's `run_task` also has `origin: chat:<task>`, so a
+task with `chat: false` never starts from it ([`chat`](../tasks/chat.md#starting-things-from-chat)).
+For a task in the action's `confirm`, it is published only after a person tapped **Start**
+on the question `run_task` posted; that question's `chat.sent` and its `chat.reply`
+carry the correlation id `chat_confirm_<hash>`
+([Confirming with a tap](../tasks/chat.md#confirming-with-a-tap)).
 The action of the started run sees `payload.event` as its trigger event, under the
 `manual.run` event's id and correlation id. The type defaults to `manual.input` and the
 payload to `null`. For a manual task that declares
@@ -156,7 +165,8 @@ poller's `event`, `POST /v1/events`) wildcards are refused.
 
 For every stored event, in order, the dispatcher:
 
-1. ends every `wait` whose type pattern matches and whose filter is true for the event;
+1. ends every `wait` whose type pattern matches and whose filter is true for the event,
+   unless the run's task has `chat: false` and the event has an `origin`;
 2. drops the event if its `depth` is above `limits.max_event_depth` (default 32), with
    an `event.depth_exceeded` warning; such an event still ended waits but starts no run;
 3. for every task: skips it if the event's source is the task's own `task:<name>`;
@@ -164,7 +174,8 @@ For every stored event, in order, the dispatcher:
    and without the filter; matches a `cron.tick` whose `payload.task` is the task,
    unless a run of the task is queued, running or waiting and `overlap` is `skip`;
    matches an event trigger when a pattern matches and the filter is true (a filter
-   that throws is logged as `trigger.filter_error` and does not match);
+   that throws is logged as `trigger.filter_error` and does not match); skips a matched
+   task that has `chat: false` when the event has an `origin`;
 4. creates one run per matched task, unless the event's causal chain has already
    started `limits.max_runs_per_chain` runs (default 1000): then the event starts no
    more runs and is dropped with an `event.chain_runs_exceeded` warning. A run per task
@@ -184,6 +195,33 @@ the run cap, it publishes `loop.detected`, once per chain:
 `reason` is `depth` or `chain_runs`, and `limit` is the setting that was reached.
 `loop.detected` has no parent and a new correlation id, so a task that triggers on it
 starts a chain of its own and is never dropped with the loop it reports.
+
+### When chat cannot start a task
+
+An event whose causal chain began in a `chat` task carries `origin: chat:<task>`, and
+so does every event descended from it. A run that such an event resumed from a `wait`
+publishes its `emit` and lifecycle events with that origin too, even when its trigger
+had none. A task with `chat: false` starts no run from
+such an event, however many hops later it arrives, and such an event does not end a
+`wait` of one of its runs. Each time this happens the daemon publishes one
+`chat.refused` per event and task, as a child of the refused event:
+
+```json
+{ "type": "chat.refused", "source": "core", "parent_id": "evt_01J8Z4…",
+  "origin": "chat:assistant", "dedup_key": "chat.refused:evt_01J8Z4…:deploy",
+  "payload": { "task": "deploy", "event_id": "evt_01J8Z4…", "event_type": "site.deploy_requested",
+    "origin": "chat:assistant", "run_id": null } }
+```
+
+`run_id` names the waiting run for a wait the event did not end, and is `null` for a
+run that was not started; when one event is refused by a task more than once, it names
+the first, and the log has a line for each. `oa events show <id>` lists the task as
+`skipped  chat veto`. The same event published with `oa emit` or the API has no origin
+and starts the task, unless you pass a chat-origin event as its parent (`--parent`,
+`parent_id`): the new event continues that chain and carries its origin.
+
+What carries no origin, and the limits of the veto, are in
+[Security](../concepts/security.md#what-chat-can-start).
 
 A truthy filter result is anything but `null`, `false`, an empty string, an empty list
 and an empty object; `0` counts as true.
@@ -225,6 +263,9 @@ The names worth searching for:
 | `cron.skipped_overlap` | info | a tick skipped because a run of the task is active |
 | `task.paused`, `task.resumed` | info | `oa tasks pause` or `oa tasks resume` changed the task (`task`) |
 | `task.skipped_paused` | info | an event matched a paused task and started no run (`task`, `event_id`) |
+| `task.skipped_chat_veto`, `wait.skipped_chat_veto` | warn | an event with an `origin` matched a task with `chat: false` and started no run, or did not end the wait of `run_id` (`task`, `event_id`, `event_type`, `origin`) |
+| `task.skipped_chat_confirm` | info | a chat task published an event whose trigger matched a task its `confirm` names: that task starts from chat only after a tap (`task`, `event_id`, `event_type`, `reason`) |
+| `task.skipped_chat_loop` | info | a `chat` task's trigger matched an event that must open no turn: what follows from a `chat.sent`, a chat task's outcome, or what follows from a chat turn no person's message opened (`task`, `event_id`, `event_type`, `reason`) |
 | `trigger.filter_error` | warn | a trigger filter threw on an event; no match |
 | `event.unconsumed` | info | no task trigger and no wait matched the event when it was dispatched (`event_id`, `event_type`, `source`); `oa events show <id>` says why for each task. Expected for a `task.<name>.succeeded` nobody listens to, and for a reply that arrives before its run arms the wait (the wait still picks it up) |
 | `event.depth_exceeded` | warn | an event past `limits.max_event_depth` started no run (`event_id`, `depth`, `root_event_id`, `limit`) |

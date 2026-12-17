@@ -99,6 +99,42 @@ const SEEDS: readonly string[] = [
     VALUES ('run_3', 1, 'failed', '2026-01-01T00:00:01.200Z', '2026-01-01T00:00:01.300Z', 'exit 1', 'partial', 'boom'),
            ('run_3', 3, 'interrupted', '2026-01-01T00:00:01.800Z', NULL, NULL, NULL, NULL);
   `,
+  // 14: events.origin; rows from before it keep NULL (no chain began in chat).
+  `
+  INSERT INTO events (id, type, source, ts, correlation_id, parent_id, depth, payload, root_id, origin)
+    VALUES ('evt_5', 'note.requested', 'task:assistant', '2026-01-01T00:00:06.000Z', 'cor_5', NULL, 0, '{}', 'evt_5', 'chat:assistant');
+  UPDATE runs SET wait_origin = 'chat:assistant' WHERE id = 'run_4';
+  `,
+  // 15: conversations, their entries and the search index the triggers fill. An entry may
+  // name a run retention has deleted.
+  `
+  INSERT INTO conversations (connector, chat_id, cursor, summary, summary_upto, held_by, input_tokens, last_activity, created_at)
+    VALUES ('chat', '42', 4, 'They asked about the backup.', 1, 'run_2', 31000, '2026-01-01T00:00:06.000Z', '2026-01-01T00:00:05.000Z');
+  INSERT INTO conversation_entries (conversation_id, role, kind, text, content, raw, message_id, ref, event_id, run_id, tool_call_id, ts)
+    VALUES (1, 'user', 'message', 'Žluťoučký kůň a záloha?', '{"from":{"id":7}}', NULL, '1001', NULL, 'evt_4', 'run_gone', NULL, '2026-01-01T00:00:05.000Z'),
+           (1, 'assistant', 'text', 'Záloha běží.', NULL, '[{"type":"text","text":"Záloha běží."}]', NULL, 'chat:run_2:reply', NULL, 'run_2', NULL, '2026-01-01T00:00:06.000Z'),
+           (1, 'assistant', 'tool_call', NULL, '{"name":"list_runs"}', NULL, NULL, NULL, NULL, 'run_2', 'toolu_1', '2026-01-01T00:00:06.000Z');
+  INSERT INTO conversation_handovers (entry_id, run_id) VALUES (1, 'run_2');
+  `,
+  // 16: conversation_entries.addressed; the chat's message ids of what a runner sent.
+  `
+  INSERT INTO conversation_entries (conversation_id, role, kind, text, content, raw, message_id, ref, event_id, run_id, tool_call_id, addressed, ts)
+    VALUES (1, 'user', 'message', '/deploy', '{"from":{"id":7}}', NULL, '1004', NULL, 'evt_5', 'run_2', NULL, 0, '2026-01-01T00:00:07.000Z');
+  INSERT INTO conversation_message_ids (conversation_id, message_id, entry_id)
+    VALUES (1, '1002', 2), (1, '1003', 2);
+  `,
+  // 17: indexes on runs by time, per task and status.
+  `
+  INSERT INTO runs (id, task, event_id, correlation_id, status, attempt, created_at)
+    VALUES ('run_5', 'triage', 'evt_3', 'cor_1', 'queued', 0, '2026-01-01T00:00:08.000Z');
+  `,
+  // 18: a requested compaction, the model inputs of a run (the second extends the first).
+  `
+  UPDATE conversations SET compact_requested_at = '2026-01-01T00:00:08.000Z' WHERE id = 1;
+  INSERT INTO model_inputs (run_id, name, ts, base, keep, input)
+    VALUES ('run_2', 'reply:1', '2026-01-01T00:00:07.500Z', NULL, 0, '{"kind":"converse","messages":[]}'),
+           ('run_2', 'reply:2', '2026-01-01T00:00:07.600Z', 1, 0, '{"kind":"converse","system":null,"messages":[]}');
+  `,
 ];
 
 /**
@@ -106,13 +142,23 @@ const SEEDS: readonly string[] = [
  * it must read. A migration that adds a column to an existing table adds it here.
  */
 const ADDED_COLUMNS: Readonly<Record<string, Readonly<Record<string, unknown>>>> = {
-  events: { root_id: null },
-  runs: { progress: null, config: null },
+  conversation_entries: { addressed: null },
+  conversations: { compact_requested_at: null },
+  events: { root_id: null, origin: null },
+  runs: { progress: null, config: null, wait_origin: null },
   waits: { consumed: '[]' },
 };
 
 /** The indexes of the current schema, as `<table>.<index>`. A migration that adds one adds it here. */
 const INDEXES: readonly string[] = [
+  'conversation_entries.conversation_entries_conversation',
+  'conversation_entries.conversation_entries_event',
+  'conversation_entries.conversation_entries_message',
+  'conversation_entries.conversation_entries_ref',
+  'conversation_entries.conversation_entries_run',
+  'conversation_entries.conversation_entries_tool',
+  'conversation_entries.conversation_entries_ts',
+  'conversation_message_ids.conversation_message_ids_entry',
   'events.events_correlation',
   'events.events_root',
   'events.events_type_seq',
@@ -120,9 +166,11 @@ const INDEXES: readonly string[] = [
   'ledger.ledger_task_ts',
   'ledger.ledger_ts',
   'llm_batches.llm_batches_run',
+  'runs.runs_created',
   'runs.runs_event',
   'runs.runs_status_created',
-  'runs.runs_task_status',
+  'runs.runs_task_created',
+  'runs.runs_task_status_created',
   'transcripts.transcripts_run',
   'waits.waits_event',
   'waits.waits_expires',
@@ -303,6 +351,30 @@ describe('migrations with data', () => {
     },
   );
 
+  it('reads and searches the conversations of a database at the current schema', () => {
+    const path = join(dir, 'current.db');
+    seededAt(path, MIGRATIONS.length);
+    const store = openStore(path);
+    try {
+      const conv = store.conversations.find({ connector: 'chat', chat_id: '42' });
+      expect(conv).toMatchObject({ held_by: 'run_2', summary_upto: 1, input_tokens: 31000 });
+      const id = conv?.id ?? 0;
+      expect(store.conversations.entries(id).map((e) => [e.kind, e.addressed])).toEqual([
+        ['message', null],
+        ['text', null],
+        ['tool_call', null],
+        ['message', false],
+      ]);
+      expect(store.conversations.quote(id, '1003')?.text).toBe('Záloha běží.');
+      expect(store.conversations.search(id, 'zaloha').map((e) => e.text)).toEqual([
+        'Záloha běží.',
+        'Žluťoučký kůň a záloha?',
+      ]);
+    } finally {
+      store.close();
+    }
+  });
+
   it('reads the rows of the schema before through the store after the upgrade, and writes new ones', () => {
     const path = join(dir, 'old.db');
     seededAt(path, MIGRATIONS.length - 1);
@@ -312,6 +384,10 @@ describe('migrations with data', () => {
       expect(store.cursors.get('connector:email')).toBe(41);
       expect(store.events.getById('evt_2')?.payload).toEqual({ label: 'urgent' });
       expect(store.events.rootOf('evt_4')).toBe('evt_4');
+      // An event stored before `origin` existed has none.
+      expect(store.events.getById('evt_2')?.origin).toBeNull();
+      expect(store.runs.waitOrigin('run_2')).toBeUndefined();
+      expect(store.runs.waitOrigin('run_4')).toBe('chat:assistant');
       expect(store.state.get('triage', 'seen')?.value).toEqual({ 'mail:1': true });
       expect(store.waits.get('run_2')?.consumed).toEqual(['evt_9']);
       // A wait written before `consumed` existed reads the default.

@@ -643,6 +643,45 @@ describe('oa tasks', () => {
   });
 });
 
+describe('oa state', () => {
+  it('sets, lists, gets and removes keys of a namespace', async () => {
+    expect(await oa('state', 'ls', 'chat_notes_1')).toBe(0);
+    expect(out).toEqual(['no state in chat_notes_1']);
+    out = [];
+    expect(await oa('state', 'set', 'chat_notes_1', 'lang', 'Czech, informal')).toBe(0);
+    expect(await oa('state', 'set', 'chat_notes_1', 'limits', '{"max": 3}')).toBe(0);
+    out = [];
+    expect(await oa('state', 'ls', 'chat_notes_1')).toBe(0);
+    expect(out).toEqual([
+      expect.stringMatching(/^lang {4}"Czech, informal" {2}updated=\d{4}-\S+$/),
+      expect.stringMatching(/^limits {2}\{"max":3\} {2}updated=/),
+    ]);
+    out = [];
+    expect(await oa('state', 'get', 'chat_notes_1', 'limits')).toBe(0);
+    expect(out).toEqual(['{"max":3}']);
+    expect(await oa('state', 'rm', 'chat_notes_1', 'lang')).toBe(0);
+    expect(await oa('state', 'get', 'chat_notes_1', 'lang')).toBe(1);
+    expect(err.at(-1)).toBe('no state for chat_notes_1/lang');
+    expect(await oa('state', 'rm', 'chat_notes_1', 'lang')).toBe(1);
+    out = [];
+    expect(await oa('state', 'ls', 'chat_notes_1', '--json')).toBe(0);
+    expect(JSON.parse(out[0] ?? '')).toMatchObject({
+      entries: [{ key: 'limits', value: { max: 3 } }],
+    });
+    // A value that starts with "-" goes after "--"; without it, it is an unknown option.
+    const sock = daemon.config.socket;
+    expect(
+      await main(['state', 'set', 'chat_notes_1', 'delta', '--socket', sock, '--', '-1'], io),
+    ).toBe(0);
+    out = [];
+    expect(await oa('state', 'get', 'chat_notes_1', 'delta')).toBe(0);
+    expect(out).toEqual(['-1']);
+    expect(await oa('state', 'set', 'chat_notes_1', 'delta', '-1')).toBe(2);
+    expect(await oa('state', 'get', 'chat_notes_1')).toBe(2);
+    expect(await oa('state', 'frob')).toBe(2);
+  });
+});
+
 describe('oa events', () => {
   it('tails the newest events in order with a type filter, shows one, and validates input', async () => {
     expect(await oa('events', 'tail')).toBe(0);
@@ -679,6 +718,39 @@ describe('oa events', () => {
     expect(await oa('events', 'tail', '-n', 'x')).toBe(2);
     expect(await oa('events', 'show')).toBe(2);
     expect(await oa('events')).toBe(2);
+  });
+});
+
+describe('oa events with a chat origin (#318)', () => {
+  it('prints the origin and explains a chat: false skip as a veto', async () => {
+    writeFileSync(
+      join(dir, 'tasks.yaml'),
+      `${TASKS}  - name: guarded
+    trigger: { kind: event, type: x.deploy }
+    action: { kind: shell, cmd: ["true"] }
+    chat: false
+`,
+    );
+    expect(await oa('reload')).toBe(0);
+    const r = daemon.core.bus.publish({
+      type: 'x.deploy',
+      source: 'task:assistant',
+      origin: 'chat:assistant',
+    });
+    if (r.status !== 'inserted') {
+      throw new Error('dup');
+    }
+    daemon.core.bus.dispatcher.drain();
+    out = [];
+    expect(await oa('events', 'tail', '--type', 'x.deploy')).toBe(0);
+    expect(out[0]).toMatch(
+      / x\.deploy {2}source=task:assistant {2}correlation=\S+ {2}origin=chat:assistant$/,
+    );
+    out = [];
+    expect(await oa('events', 'show', r.event.id)).toBe(0);
+    expect(out).toContain(
+      "  guarded  skipped   chat veto: the event's chain began in chat (origin chat:assistant) and the task sets chat: false",
+    );
   });
 });
 
@@ -768,6 +840,7 @@ describe('why a task did or did not run (#92)', () => {
     trigger: { kind: event, type: order.received, filter: "payload.total > \`10\`" }
     action: { kind: shell, cmd: ["true"] }
   - name: hourly
+    description: Rotates the "hourly" logs.
     trigger: { kind: cron, schedule: "0 * * * *" }
     action: { kind: shell, cmd: ["true"] }
 `;
@@ -863,7 +936,7 @@ describe('why a task did or did not run (#92)', () => {
       'watch   event   active  on=order.received filter="payload.total > `10`"  last=-  runs=0',
     );
     expect(out[4]).toMatch(
-      /^hourly {2}cron {4}active {2}schedule="0 \* \* \* \*" next=\d{4}-\d\d-\d\dT\d\d:00:00\.000Z {2}last=- {2}runs=0$/,
+      /^hourly {2}cron {4}active {2}schedule="0 \* \* \* \*" next=\d{4}-\d\d-\d\dT\d\d:00:00\.000Z {2}last=- {2}runs=0 {2}description="Rotates the \\"hourly\\" logs\."$/,
     );
     out = [];
     expect(await oa('tasks', 'ls', '--json')).toBe(0);
@@ -881,7 +954,9 @@ describe('why a task did or did not run (#92)', () => {
       next_fire: null,
       last_run: null,
     });
+    expect(tasks[3]).toMatchObject({ description: null });
     expect(tasks[4]).toMatchObject({
+      description: 'Rotates the "hourly" logs.',
       schedule: '0 * * * *',
       next_fire: expect.stringMatching(/:00:00\.000Z$/) as string,
     });
@@ -983,6 +1058,7 @@ describe('oa help', () => {
   it('prints the usage of a command for <command> --help and -h, exiting 0 without an error (#110)', async () => {
     const commands = [
       'validate',
+      'diff',
       'run',
       'emit',
       'runs',

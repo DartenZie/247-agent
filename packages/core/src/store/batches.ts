@@ -35,6 +35,7 @@ export class BatchStore {
   private readonly forRunStmt: Statement;
   private readonly countStmt: Statement;
   private readonly reservedStmt: Statement;
+  private readonly reservedForTaskStmt: Statement;
   private readonly deleteStmt: Statement;
 
   constructor(db: Database) {
@@ -48,6 +49,9 @@ export class BatchStore {
     );
     this.countStmt = db.prepare('SELECT COUNT(*) AS n FROM llm_batches');
     this.reservedStmt = db.prepare('SELECT COALESCE(SUM(worst_usd), 0) AS usd FROM llm_batches');
+    this.reservedForTaskStmt = db.prepare(
+      'SELECT COALESCE(SUM(worst_usd), 0) AS usd FROM llm_batches WHERE task = ?',
+    );
     this.deleteStmt = db.prepare('DELETE FROM llm_batches WHERE batch_id = ?');
   }
 
@@ -74,6 +78,11 @@ export class BatchStore {
   /** The worst-case USD of every batch in flight: spend not in the ledger yet. */
   reservedUsd(): number {
     return (this.reservedStmt.get() as { usd: number }).usd;
+  }
+
+  /** The same for one task's batches (its daily cap). */
+  reservedUsdForTask(task: string): number {
+    return (this.reservedForTaskStmt.get(task) as { usd: number }).usd;
   }
 
   delete(batchId: string): boolean {

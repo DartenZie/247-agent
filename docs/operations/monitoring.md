@@ -40,7 +40,7 @@ Every metric starts with `oa_`. The ones that matter first:
 | Metric | Why you watch it |
 |---|---|
 | `oa_model_spend_today_usd`, `oa_model_daily_budget_usd` | today's model spend against the daily cap; the cap gauge exists only when `budgets.daily_usd` is set |
-| `oa_budget_exceeded_total{scope}` | calls refused or runs failed over a budget, `daily` or `task` |
+| `oa_budget_exceeded_total{scope}` | calls refused or runs failed over a budget, `daily`, `task` or `task_daily` (a `chat` task's daily budget) |
 | `oa_runs_finished_total{task,status}` | runs that ended `succeeded` or `failed`, per task |
 | `oa_run_duration_seconds{task}` | a histogram from queued to finished, per task |
 | `oa_runs_pending`, `oa_runs_in_flight`, `oa_runs_waiting` | the queue, the workers busy now, and runs parked for an event or an approval |
@@ -126,9 +126,11 @@ only for finished runs:
    ledger rows, their transcript and their wait record; a run whose batched model call is
    still in flight is kept;
 2. ledger rows older than `retention.ledger` that belong to finished runs;
-3. events older than `retention.events` that have been dispatched and that no remaining
+3. entries of chat conversations older than `retention.conversations`, except those of a
+   conversation whose turn is still running or waiting; the conversation's summary stays;
+4. events older than `retention.events` that have been dispatched and that no remaining
    run or wait refers to, so a kept run always keeps the event that triggered it;
-4. agent workspaces under `work/` whose run finished longer ago than
+5. agent workspaces under `work/` whose run finished longer ago than
    `retention.workspaces`, and directories with no run at all that old; a git worktree
    is detached from its repository and its `agent/<run_id>` branch deleted. A worktree
    whose branch holds a commit not pushed yet is kept instead, counted in
@@ -136,13 +138,17 @@ only for finished runs:
    `retention.workspace_kept` (see [the agent action](../tasks/agent.md)).
 
 ```yaml
-retention: { events: 90d, runs: 90d, ledger: 90d, workspaces: 7d, interval: 1h }   # the defaults
+retention: { events: 90d, runs: 90d, ledger: 90d, workspaces: 7d, conversations: never, interval: 1h }   # the defaults
 ```
 
 `never` keeps a kind forever. `runs` and `ledger` must be at least `1d`, because the daily
 budget is summed from today's ledger rows, and `ledger` cannot outlive `runs`, because
 ledger rows go with their run. Active runs, their events and their workspaces are never
 touched, whatever the durations.
+
+A chat message's text is also in its `chat.message` or `chat.sent` event and in the model
+inputs kept with each run. To keep conversation data for at most a given time, set
+`retention.events` and `retention.runs` as well as `retention.conversations`.
 
 Every pass logs `retention.purged` with the counts (at info level when something was
 deleted) and updates `oa_retention_deleted_total{kind}`, `oa_retention_runs_total{result}`

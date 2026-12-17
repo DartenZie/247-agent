@@ -15,6 +15,7 @@ interface EventRow {
   depth: number;
   payload: string;
   root_id: string | null;
+  origin: string | null;
 }
 
 function rowToEvent(row: unknown): EventRecord {
@@ -36,6 +37,7 @@ export interface EventFilter {
 export class EventStore {
   private readonly insertStmt: Statement;
   private readonly byIdStmt: Statement;
+  private readonly byDedupStmt: Statement;
   private readonly afterStmt: Statement;
   private readonly countAfterStmt: Statement;
   private readonly ofTypeStmt: Statement;
@@ -53,11 +55,12 @@ export class EventStore {
       compileTypePattern(String(pattern))(String(type)) ? 1 : 0,
     );
     this.insertStmt = db.prepare(
-      `INSERT INTO events (id, type, source, ts, correlation_id, parent_id, dedup_key, depth, payload, root_id)
-       VALUES (@id, @type, @source, @ts, @correlation_id, @parent_id, @dedup_key, @depth, @payload, @root_id)
+      `INSERT INTO events (id, type, source, ts, correlation_id, parent_id, dedup_key, depth, payload, root_id, origin)
+       VALUES (@id, @type, @source, @ts, @correlation_id, @parent_id, @dedup_key, @depth, @payload, @root_id, @origin)
        ON CONFLICT(dedup_key) DO NOTHING`,
     );
     this.byIdStmt = db.prepare('SELECT * FROM events WHERE id = ?');
+    this.byDedupStmt = db.prepare('SELECT * FROM events WHERE dedup_key = ?');
     this.afterStmt = db.prepare('SELECT * FROM events WHERE seq > ? ORDER BY seq LIMIT ?');
     this.ofTypeStmt = db.prepare(
       'SELECT * FROM events WHERE type = ? AND seq > ? AND seq <= ? ORDER BY seq LIMIT ?',
@@ -111,6 +114,12 @@ export class EventStore {
 
   getById(id: string): EventRecord | undefined {
     const row: unknown = this.byIdStmt.get(id);
+    return row === undefined ? undefined : rowToEvent(row);
+  }
+
+  /** The event that holds `dedupKey`: what a `duplicate` publish collided with. */
+  getByDedupKey(dedupKey: string): EventRecord | undefined {
+    const row: unknown = this.byDedupStmt.get(dedupKey);
     return row === undefined ? undefined : rowToEvent(row);
   }
 

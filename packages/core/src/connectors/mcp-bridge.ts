@@ -114,8 +114,21 @@ function sameToken(a: string, b: string): boolean {
   return x.length === y.length && timingSafeEqual(x, y);
 }
 
-function allows(grant: ToolGrant, op: string): boolean {
-  return grant.ops.length === 0 || grant.ops.includes(op);
+/**
+ * The `_meta` key of a tool a connector lists that an agent may call only when its grant
+ * names the op: a grant of every op (`ops: []`) leaves it out. The connector SDK sets it
+ * from `explicitGrant` (`EXPLICIT_GRANT_META_KEY` there); the chat connector's `answer`
+ * has it, since its caller names the user the answer is recorded for.
+ */
+export const EXPLICIT_GRANT_META_KEY = 'oa/explicit_grant';
+
+function explicitOnly(tool: Tool): boolean {
+  return tool._meta?.[EXPLICIT_GRANT_META_KEY] === true;
+}
+
+/** Whether the grant lets the agent see and call `tool`. */
+function allows(grant: ToolGrant, tool: Tool): boolean {
+  return grant.ops.includes(tool.name) || (grant.ops.length === 0 && !explicitOnly(tool));
 }
 
 /** Serves one granted connector as an MCP server on an accepted, authenticated socket. */
@@ -129,18 +142,22 @@ async function serve(sock: Socket, grant: ToolGrant, opts: ToolBridgeOptions): P
     const tools = await opts.tools.listTools(connector, {
       signal: AbortSignal.any([extra.signal, opts.signal]),
     });
-    return { tools: tools.filter((t) => allows(grant, t.name)) };
+    return { tools: tools.filter((t) => allows(grant, t)) };
   });
   server.setRequestHandler(CallToolRequestSchema, async (req, extra) => {
     const op = req.params.name;
     const signal = AbortSignal.any([extra.signal, opts.signal]);
     const startedAt = Date.now();
     try {
-      // With no ops named, the op must be one the connector lists (keeps metric labels bounded).
-      const known =
-        grant.ops.length > 0 ||
-        (await opts.tools.listTools(connector, { signal })).some((t) => t.name === op);
-      if (!allows(grant, op) || !known) {
+      // With no ops named, the op must be one the connector lists (keeps metric labels
+      // bounded) and not one it marks for an explicit grant.
+      const granted =
+        grant.ops.length > 0
+          ? grant.ops.includes(op)
+          : (await opts.tools.listTools(connector, { signal })).some(
+              (t) => t.name === op && allows(grant, t),
+            );
+      if (!granted) {
         log.warn('agent.mcp_call', { connector, op, ok: false, error: 'not granted' });
         return failure(`${op} is not one of the ops this run may call on ${connector}`);
       }

@@ -17,19 +17,20 @@ narrows `action` with its own zod schema, does the work, and returns the JSON re
 the executor stores and routes. A thrown error fails the attempt with its message.
 
 `ActionContext` carries: `run` (the run record, so `run.attempt` and `run.error` are
-visible to a runner), `event` (the trigger event as the action should see it), `task`,
+visible to a runner), `attempts` (the run's `retry.attempts`, so `run.attempt >=
+attempts` is the last attempt, whose failure ends the run), `event` (the trigger event as the action should see it), `task`,
 `signal` (aborted on timeout or daemon stop; a runner must stop what it started),
 `log` (already tagged with `run_id`, `task`, `correlation_id`), `state` (a snapshot at
 run start), `secrets` (only the names the task's templates reference, resolved for
 this run), `scope` and `render`/`renderText`, and the optional ports: `connectors`,
-`llm`, `agents`, `transcripts`, `output` (the attempt's output tail: a runner whose
+`llm`, `agents`, `transcripts`, `conversations` (the `chat` action's conversations, bound to the run; [`store.md`](store.md)), `inspect` and `notes` (a `chat` run's read tools and remembered notes; [`chat-action.md`](chat-action.md#read-tools)), `output` (the attempt's output tail: a runner whose
 child processes print hands their stdout and stderr to it), `sandbox` (`defaults.sandbox`), `sandboxHost`,
 `suspend`/`resume` for waits. A port is absent when the core runs without the matching
 component; a runner that needs one throws `NonRetryableError`.
 
 `contextEvent()` (`executor/executor.ts`) decides what `event` is: for a `manual.run`
 trigger with `payload.event`, the inner event's `type` and `payload` under the
-`manual.run` event's own `id`, `correlation_id`, `parent_id`, `depth` and `ts`;
+`manual.run` event's own `id`, `correlation_id`, `parent_id`, `depth`, `origin` and `ts`;
 otherwise the trigger itself. So `oa run --event` replays a payload without changing
 the chain it belongs to.
 
@@ -233,7 +234,10 @@ transaction: the run's status, the `state_updates`, `task.<name>.succeeded` (pay
   `depth + 1`; a `dedup_key` collision is dropped and logged at debug. A rule without
   `each` inherits the trigger's `correlation_id`; each item of an `each` rule gets a new
   one (`renderEmits`). The item, not the poll that fetched it, is the happening, and a
-  gate keyed on the correlation id must not resume on another item's answer.
+  gate keyed on the correlation id must not resume on another item's answer. Emitted
+  and lifecycle events inherit the trigger's `origin`, or carry the origin of an event
+  that ended one of the run's waits when the trigger has none; a `chat` run's emits
+  carry its own (`runOrigins`, [`architecture.md`](architecture.md#chat-origin-and-the-veto)).
 - `task.<name>.failed` is published once, after the last attempt, with payload
   `{run_id, task, error, attempt}`.
 - `bus/matcher.ts` never matches a task to an event whose `source` is its own
@@ -277,8 +281,9 @@ stub that silently answers nothing.
 The executor is a worker pool bounded by `workers` globally and `concurrency` per task
 (default 1). A run is one or more attempts:
 
-- `timeout` (task's, else `defaults.timeout`, 15m) bounds each attempt's active work;
-  the timer aborts `ctx.signal`. Waiting time is excluded (above).
+- `timeout` (task's, else `defaults.chat.timeout`, 5m, for a `chat` task, else
+  `defaults.timeout`, 15m) bounds each attempt's active work; the timer aborts
+  `ctx.signal` with `RunTimeoutError`. Waiting time is excluded (above).
 - `retry` (task's, else `defaults.retry`: `attempts: 1`, `exponential`, `base: 30s`,
   `max: 1h`; a task's `retry` replaces `defaults.retry` whole, its omitted fields
   take these built-in values): `fixed` waits `base`; `exponential` waits

@@ -17,8 +17,8 @@ works, `oa --json run hello` is an unknown command.
 | Code | When |
 |---|---|
 | 0 | the command did what it was asked |
-| 1 | the daemon or the run reported a failure: the socket is unreachable, the daemon answered an error other than 400, `run --wait` ended in any status but `succeeded`, `runs show` of a `failed` run, `reload` was refused, `health` is not `ok`, `connector restart` left the connector not `up`, `validate` found a problem, `dry-run` failed |
-| 2 | usage: an unknown command or flag, a missing argument, an unreadable or invalid JSON file, no arguments at all, or the daemon answered 400 (a bad event type, pattern or `--since`) |
+| 1 | the daemon or the run reported a failure: the socket is unreachable, the daemon answered an error other than 400, `run --wait` ended in any status but `succeeded`, `runs show` of a `failed` run, `reload` was refused, `health` is not `ok`, `connector restart` left the connector not `up`, `validate` found a problem, `diff` found a configuration invalid or loading a file from outside its directory, `dry-run` failed |
+| 2 | usage: an unknown command or flag, a missing argument, an unreadable or invalid JSON file, no arguments at all, a tasks file or manifest given to `diff` instead of an `agent.yaml`, or the daemon answered 400 (a bad event type, pattern or `--since`) |
 | 141 | the program reading the output closed the pipe (`oa runs list \| head -1`): `oa` stops at its next write, without a message. A shell reports the same status for a program that SIGPIPE ends |
 
 An unreachable socket prints `cannot connect to the daemon at <path> (<code>). Is
@@ -60,6 +60,177 @@ either.
 
 Exit 1 when any file has a problem, 2 with no arguments. Warnings do not change the
 exit code; [Tasks reference](task.md#what-oa-validate-checks-on-a-tasks-file) lists what they flag.
+
+### `oa diff <old> <new> [options]`
+
+Compares two configurations and prints what changed, for a person who reviews or
+approves a change, also one an agent wrote. `<old>` and `<new>` are each an `agent.yaml`
+or the directory that holds it. The daemon does not need to run.
+
+Each configuration is validated first, as `oa validate` does it. When one is invalid,
+`oa diff` prints its problems on stderr, each line starting with `old:` or `new:`, and
+exits 1.
+
+| Flag | Meaning | Default |
+|---|---|---|
+| `--json` | print the comparison as JSON | off |
+| `--max-chars <n>` | text only: stop before `n` characters (at least 200), at the end of a line, and end with a line that says what was left out | no limit |
+
+Output: the first line counts the changes by level, then one line for each change, with
+its level, what it is about, and what changed:
+
+```
+8 widened, 2 changed, 3 narrowed
+widened   chat task "assistant": run_task may now start "backup_db"
+widened   chat task "assistant": the read tools now show "backup_db"
+widened   secret "backup_token": newly referenced, by task "backup_home" (shell step)
+widened   agent.yaml: defaults.sandbox: runs without a sandbox now (was bwrap)
+widened   task "backup_db": added: trigger manual; runs shell commands without a sandbox; runs "backup db"; chat task "assistant" can start it with run_task; in full: {"action":{"cmd":["backup","db"],"kind":"shell","result":"text_stdout"},"concurrency":1,"name":"backup_db","trigger":{"kind":"manual"}}
+widened   task "backup_home": now runs shell commands without a sandbox
+widened   task "deploy": now runs shell commands without a sandbox
+widened   task "notify": now runs shell commands without a sandbox
+changed   task "backup_home": action.env: unset → {"TOKEN":"${secrets.backup_token}"}; needs reading
+changed   file "prompts/assistant.md": content changed, needs reading (prompt of task "assistant")
+narrowed  chat task "assistant": emit_event no longer publishes "deploy.*"
+narrowed  chat task "assistant": events chat causes no longer start runs of "notify"
+narrowed  chat task "assistant": events chat causes no longer end the waits of "approve"
+```
+
+Here the new configuration adds the task `backup_db`, which the chat task's unchanged
+pattern `backup_*` now lets it start, sets `defaults.sandbox` to `none`, which every
+`shell` step without a sandbox of its own now runs with, gives `backup_home` a new secret,
+changes the chat task's prompt and takes `deploy.*` out of its `events`. Two
+configurations without a difference print `no changes`. The last lines name what was not
+compared, such as the secrets file, the database or the agent work directory when they lie
+in the directory, or a skill outside it:
+
+```
+-         not compared: "secrets.yaml", the secrets file, never read
+```
+
+| Level | Meaning |
+|---|---|
+| `widened` | the new configuration may do something that the old one could not, or something `oa diff` cannot judge as safe: a changed connector `exec`, extra `bwrap` arguments, a changed `post` gate, another secrets backend. These lines come first |
+| `changed` | any other difference. A difference that only reading can judge, such as a command, a prompt, a filter or a template, says `needs reading` and comes first among the changed lines. A task, a step or a secret reference that went away is `changed` with `needs reading`, not `narrowed`: what it did may have been a check |
+| `narrowed` | the new configuration may no longer do something that the old one could, and `oa diff` knows that this restricts it |
+
+What it compares:
+
+| Subject | What it reports |
+|---|---|
+| `chat task` | the tasks that `run_task` may start, the event types that `emit_event` may publish, the tasks whose runs the events from chat can start (also several hops later) and whose waits they can end, the tools that the model is offered, the tasks that the read tools show, the tasks that start without a confirmation tap, a chat task added, removed or moved to another connector, and its settings: `system`, `system_file`, `model`, `confirm_timeout`, limits and budgets with the values from `defaults.chat`. Permissions are compared by what they allow in each configuration: a new task that an unchanged pattern such as `backup_*` now matches is `widened`. A task under `confirm` counts as one that events from chat start only through events that the routing publishes, since `emit_event` refuses an event that would start it. A field of the action that `oa diff` does not know is `changed`, not classified, with its old and new value |
+| `task` | what each step can do, with the values from `defaults` applied: the event types the task starts on and whether it has a filter; a `shell` step's sandbox, binds, network and extra arguments (`--unshare-*` arguments narrow, others widen); an `agent` step's connector, tool kinds, `bash_allow` commands, `mcp_servers` ops, `unasked_execute`, worktree and `post` gates; each connector op it calls; each question that may be answered in words; each wait; each file a model reads. These are compared step by step, so a power that moves from one step to another shows, and a step that only moved is not reported. A `post` gate is a command that runs without a sandbox, as the daemon user, over what the agent wrote: one added, changed or removed is `widened`. An agent that moves to another connector is one line, `widened` only when the other connector is less confined. New or looser `trigger.params` of a task that chat can start are `widened`, since chat now supplies that input. An op that acts in the name of any user its caller names, such as the chat connector's `answer`, is `widened` with a text that says so wherever it is newly named. A new task or step is shown in full |
+| `secret` | each place a secret name goes: a step of a task, with its position in the task, a `post` gate (`post gate, unsandboxed`), a connector, a provider; never a value |
+| `agent.yaml` | each setting that changed, with its old and new value, masked. A raised or removed budget or limit is `widened`, and so are `defaults.sandbox` loosened, `metrics.listen` opened beyond the loopback address, a provider's `base_url` on another host, and any change of `secrets` |
+| `connector` | added with what it runs and its `config`, removed, or changed: its `exec`, `env`, `ops`, `emits`, sandbox, and each value of `config` that changed. `widened` also: for a chat connector `approvers` and `allowed_chat_ids` loosened; for the webhook connector a listen address beyond the loopback address, a route added or checked by a weaker `verify` kind; more `emits` |
+| `file` | each file that the configuration refers to, compared by the content the daemon reads: a prompt, a result schema, a skill directory, a script that a `shell` step names, a program that a manifest runs; every other file in the directory that was added, removed or changed, its executable bit included; a symlink. A changed file is named, not printed: read the file, or its `git diff`, to see what changed |
+
+What you can rely on:
+
+- Every value of a task, a manifest or `agent.yaml` that changed is shown with its old
+  and new value, unless a line above says what it does. Such a line says `needs reading`.
+  Nothing is cut: every value, command, name and list is printed whole, in text and in
+  JSON. When the old or the new value is longer than 300 characters, the line
+  shows every place where the two differ, each with 40 characters around it, and
+  replaces the equal text between them with a note of its length, such as
+  `… 700 equal characters …`, outside the quotes. A new task or step is printed whole
+  after `in full:`, and the line does not repeat a long command before it. The only limit
+  on length is `--max-chars`, which leaves out whole lines and says so.
+- Masking is best effort. A value that may be a secret is masked as `***`: the user name
+  and password, every query value and a token in the path of a URL, the value of a flag,
+  variable or header whose name looks like a key, token, secret, password, PAT or
+  authorization, the password flags of common commands such as `curl -u` or `mysql -p`,
+  also inside a `sh -c` string, the value of `--setenv`, and text shaped like a well-known
+  token such as `ghp_…` or `AKIA…`. What a command does is never masked: `$(…)`,
+  backticks, `$VAR`, `<`, `>` and `|` stay visible, and only the literal text between
+  them is masked. When old and new differ only in masked text, the line says so. A
+  `${secrets.name}` template is a name and stays visible. A credential
+  written into a configuration does not belong there: refer to it as `${secrets.name}`.
+- The secrets file of the `file` backend is never read, and neither are the database
+  and the socket. A configured file that is one of them, or lies in `.git`, is `widened`
+  and not read; when the old configuration referred to it too, it is only listed. A file
+  that a command names, also inside a `sh -c` string, counts as configured. The last
+  lines list them as `not compared`.
+- A file that cannot be read is reported as `cannot be read: not compared`, never as
+  unchanged. Every file is compared by its whole content.
+- Names, paths and values from the configurations are in double quotes. Line breaks,
+  control characters and invisible formatting characters in them are printed as escapes
+  such as `\n` or `\u{202e}`, so text in a configuration cannot start a line of its own
+  or pass for a line of `oa diff`.
+- A path that differs only because the two configurations lie in different directories,
+  or only in how it is written, such as `./a/` for `a`, is not a change. Neither is a task
+  moved to another tasks file, a manifest moved into `agent.yaml`, or a changed comment.
+  When the only change to a task is the order of steps that are otherwise equal, it is
+  `changed`, with `no change in what it can do`.
+- `oa diff` never follows a symlink when it lists the files. A symlink that leads out of
+  the directory is `widened`, and so is a configured file that lies outside it. A tasks
+  file or manifest that lies outside the directory of its `agent.yaml`, leads out of it
+  through a symlink, or is not a regular file, is not read, and `oa diff` exits 1. Write
+  those paths relative to the directory, as the `agent.yaml` that the installer writes
+  does: in a copy of `/etc/247-agent`, `tasks: /etc/247-agent/tasks.d` leads out of the
+  copy.
+- The order of the lines is stable: by level, then chat, symlinks and paths outside the
+  directory, secrets, `agent.yaml`, connectors, tasks, files.
+
+A trigger `filter` is not evaluated: a task that a filter would turn away still counts
+as one that events from chat can start, and a changed filter needs reading. A pause is not
+part of the configuration and does not count either. A file named in a command only
+through a template is not found. The `.git` directory is not compared, and files past the
+first 20000 in a directory are reported as not compared. Compare a checkout with a
+proposed change: the live directory, such as `/etc/247-agent`, also holds files that are
+not in version control, and every one of them is a change.
+
+With `--max-chars`, the summary line stays first and the widened lines follow, so they
+are the last to be left out. The last line says how many lines were left out, and how
+many of each level. For the example above, `--max-chars 400` keeps three changes and
+ends with:
+
+```
+… shortened: 10 of 13 lines left out (5 widened, 2 changed, 3 narrowed); oa diff without --max-chars prints them all
+```
+
+`--json` prints:
+
+```json
+{
+  "changed": true,
+  "counts": { "widened": 8, "changed": 2, "narrowed": 3 },
+  "changes": [
+    {
+      "level": "widened",
+      "section": "chat",
+      "kind": "chat.start",
+      "subject": "chat task \"assistant\"",
+      "message": "run_task may now start \"backup_db\"",
+      "task": "assistant",
+      "items": ["backup_db"]
+    }
+  ],
+  "tasks": {
+    "added": ["backup_db"],
+    "removed": [],
+    "changed": ["assistant", "backup_home", "deploy", "notify"]
+  },
+  "connectors": { "added": [], "removed": [], "changed": [] },
+  "secrets": { "added": ["backup_token"], "removed": [] },
+  "not_compared": []
+}
+```
+
+`changes` holds every change in the order of the text output; one is shown here. A
+change can also have `connector`, `secret`, `file`, `path`, `items` (the names that a set
+change added or removed) and `needs_reading: true`. `kind` is a stable code such as
+`chat.start`, `task.added` or `secret.reference`. `not_compared` lists `{file, reason}`,
+with `tree: "old"` or `"new"` when only one configuration has it. Line separators,
+direction marks and other invisible characters are written as `\u` escapes in the JSON
+too.
+
+Exit 0 when both
+configurations were compared, whether or not anything changed; 1 when one of them is
+invalid, cannot be read, or loads a file from outside its directory or one that is not a
+regular file; 2 with fewer or more
+than two configurations, a tasks file or manifest instead of an `agent.yaml`, or
+`--max-chars` with `--json` or below 200.
 
 ### `oa run <task> [options]`
 
@@ -103,7 +274,7 @@ daemon: invalid params for task "greet"
 
 Runs one task offline against a sample event, to test its trigger filter, templates,
 `emit` rules and `state_updates` before it can spend money or touch a real system. The
-task definition is not changed. Its `llm`, `decide`, `agent`, `connector` and `wait`
+task definition is not changed. Its `llm`, `decide`, `agent`, `chat`, `connector` and `wait`
 steps return results from a stub file. The daemon does not need to run. A dry run needs
 no credentials, makes no model or connector call, and writes no ledger entry, event or
 state. `shell` steps run for real, unless they have a stub. They run without a sandbox,
@@ -256,14 +427,14 @@ unknown run or one that has already finished (`run "<id>" is already <status>`).
 ```
 <name>  cron    active  schedule="<cron>" next=<time>  last=<status> <time>  runs=<n> failed=<n>
 <name>  event   paused since <time>  on=<type>[,<type>…] filter="<filter>"  last=-  runs=0
-<name>  manual  active  last=-  runs=0
+<name>  manual  active  last=-  runs=0  description="<description>"
 ```
 
 The fields after the state are the cron schedule and when it fires next, or the event
 types and filter of the trigger; the status of the newest run and when it finished (or
 was created, while it is unfinished), `-` when there is none; and how many runs the
-database holds for the task, with `failed=<n>` when some failed. `no tasks` when there
-are none.
+database holds for the task, with `failed=<n>` when some failed; and the task's
+`description` when it has one. `no tasks` when there are none.
 
 `pause` stops the task from starting new runs, whatever triggers it, until you resume
 it: its events and cron ticks start no run, and `oa run` refuses it with
@@ -288,8 +459,10 @@ Exit 0; exit 1 for an unknown task.
 `tail` prints the newest events in order, one per line:
 
 ```
-<time>  <event id>  <type>  source=<source>  correlation=<correlation id>  parent=<parent id>
+<time>  <event id>  <type>  source=<source>  correlation=<correlation id>  parent=<parent id>  origin=<origin>
 ```
+
+`parent=` and `origin=` appear only when the event has them.
 
 `no events` when nothing matches. `show` prints that line, then `payload: <JSON>`, then
 what the event did to each task of the active configuration:
@@ -304,7 +477,7 @@ tasks:
 ```
 
 A task has `started` and its run, `pending`, `skipped` with the reason (`depth`,
-`paused`, `overlap`, `chain_runs`, or `no run, reason unknown`), or `no match` with the
+`chat veto`, `chat loop guard`, `paused`, `overlap`, `chain_runs`, or `no run, reason unknown`), or `no match` with the
 reason (`own source`, `type`, `filter is false`, `filter error`). A run of a task that
 is no longer configured is listed with `(task no longer configured)`. The reasons are
 the `TaskMatch` reasons of the [API](api.md#taskmatch). `--json` prints
@@ -312,6 +485,96 @@ the `TaskMatch` reasons of the [API](api.md#taskmatch). `--json` prints
 
 An invalid pattern is a 400, exit 2. An unknown event id is exit 1. Otherwise the exit
 code is 0.
+
+### `oa chat ls|show <id>|log <id>|input <run>|compact <id>|reset <id> [options]`
+
+The conversations of [`chat`](../tasks/chat.md) tasks. A conversation's id is the number
+`ls` prints first.
+
+| Flag | Applies to | Meaning | Default |
+|---|---|---|---|
+| `-n, --limit <n>` | `ls`, `log` | how many conversations, or the oldest entries | 100, 1000 |
+| `--last <n>` | `log` | the newest `n` entries instead; not with `--limit` | |
+| `--after <id>` | `log` | only entries after this entry id | all |
+| `--call <name>` | `input` | only this model call (`reply:1`, `summary:size`, …) | all |
+| `--json` | all | JSON output (`log`: one entry per line) | off |
+| `--socket <path>` | all | the daemon socket | see above |
+
+`ls` prints the conversations, most recently active first, one per line:
+
+```
+   3  chat  chat=123456789  2026-12-16T10:00:02.000Z  held_by=run_01JF…  compaction asked
+```
+
+`held_by` names the run that answers in that chat at the moment, or the last one that
+did; `compaction asked` appears after `oa chat compact`. `no conversations` when there
+are none.
+
+`show` prints one conversation: when it started and was last active, the run that holds
+it, the input size the provider reported for its last model call, a requested
+compaction, the summary and the last entry it covers, and the remembered notes with the
+state namespace they live in. It prints no open questions: the context note at the end of
+a turn's input lists them (`oa chat input`).
+
+`log` prints the entries of the conversation, oldest first, the ones the summary covers
+included: a header line `<time>  #<id>  <who>` and the text indented below it. `who` is
+the person's name, `assistant`, `assistant calls <tool>`, `tool <name> (<outcome>)` or
+`daemon <sender>`; the assistant's entries end with `run=<run>`, the run that wrote them.
+Entries that `retention.conversations` deleted are not shown.
+
+`input <run>` prints what each model call of a turn was sent, in order: for the reply
+calls (`reply:1`, `reply:2`, …) the provider, model, settings, each system block's text
+under a `[block <n>]` line (`, cached` for the end of the cached prefix), tool names and
+messages; for a summary call (`summary:size`, `summary:idle`, `summary:requested`) its
+prompt and input. It is the daemon's request before the provider's adapter turns it into
+the provider's format. A call a budget refused before it was sent is not shown. The
+values of configured secrets are replaced by `[secret:<name>]`. These inputs are deleted
+by the shorter of `retention.runs` and `retention.conversations`.
+
+`compact <id>` asks for a compaction. The conversation's next turn makes it before its
+first model call; the command itself calls no model. The compaction keeps the newest
+`context.keep_recent` tokens, so it may fold nothing.
+
+`reset <id>` starts the window afresh: the next turn has no summary and reads only the
+messages that come after the reset, except a message the assistant has not answered yet.
+Use it when the assistant is confused by what came before. Every entry stays stored, and
+so do the notes. The daemon refuses it while a turn holds the conversation (`daemon:
+conversation <id> is held by run <run>, whose turn is not over`), including a turn that
+waits for an answer: try again when its run has ended, or cancel it with `oa runs
+cancel`.
+
+Exit 0; exit 1 for an unknown conversation or run, a refused reset, or `input --call`
+naming no call of the run; exit 2 for a conversation id that is not a number, or
+`--last` with `--limit`.
+
+### `oa state ls <ns>|get <ns> <key>|set <ns> <key> <json>|rm <ns> <key> [options]`
+
+Reads and writes the key-value state that tasks read as `${state.<ns>.<key>}`, as
+`/v1/state` of the [API](api.md#get-put-delete-v1statenskey) does. A
+[`chat`](../tasks/chat.md#notes) assistant's remembered notes are the namespace
+`chat_notes_<conversation id>`.
+
+`ls` prints each key of the namespace, ordered by key:
+
+```
+<key>  <value as JSON>  updated=<time>
+```
+
+`no state in <ns>` when it has none. `get` prints the value as JSON; exit 1 with
+`no state for <ns>/<key>` when the key is not set. `set` writes the value, parsed as
+JSON when it is JSON and stored as a string otherwise, and prints the key's line; a
+value that starts with `-` goes last, after the options and `--` (`oa state set ns key
+--json -- -1`), or it is read as an option. `rm` deletes the key and prints `deleted <ns>/<key>`; exit 1 when it was not
+set. The conversation id of a chat is the number `oa chat ls` prints first, and
+`conversation.id` in the result of a turn of the chat task (`oa runs show <id>`).
+
+```sh
+oa state set chat_notes_3 language '"Answer in Czech."'
+oa state rm chat_notes_3 language
+```
+
+Flags: `--json` (the API's answer), `--socket`. Exit 0, 1 as above, 2 for a wrong number
+of arguments.
 
 ### `oa connector list|restart <name> [options]`
 

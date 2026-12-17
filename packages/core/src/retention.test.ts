@@ -43,6 +43,7 @@ function run(id: string, status: RunStatus, finishedAt: Date | undefined): void 
     parent_id: null,
     dedup_key: null,
     depth: 0,
+    origin: null,
     payload: null,
   });
   store.runs.insertQueued({
@@ -85,6 +86,7 @@ const job = (
       events: '90d',
       runs: '30d',
       workspaces: '7d',
+      conversations: 'never',
       interval: '1h',
     }),
     workDir,

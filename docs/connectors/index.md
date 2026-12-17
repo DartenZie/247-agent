@@ -161,7 +161,7 @@ even less; see [Agent programs](agents.md).
 |---|---|---|---|
 | [`email`](email.md) | IMAP or POP3 in, SMTP out | none itself; a cron task fans `fetch_new` out as `email.received` | `fetch_new`, `mark_read`, `send` |
 | [`ftp`](ftp.md) | files on an SFTP, FTP or FTPS server, confined to one directory | none; a task fans `list` out | `list`, `stat`, `read`, `write`, `delete`, `rename`, `mkdir`, `sync` |
-| [`chat`](chat.md) | a Telegram bot or a Matrix user, for messages and approvals | `chat.message`, `chat.reply` | `send`, `ask` |
+| [`chat`](chat.md) | a Telegram bot or a Matrix user, for messages and approvals | `chat.message`, `chat.reply`, `chat.sent` | `send`, `ask`, `typing` |
 | [`webhook`](webhook.md) | HTTP in: verified requests become events | one per request, named by route | none |
 | [`github`](github.md) | GitHub's REST API, confined to listed repositories | none; pair with the poller | pull requests, issues, comments, commits, workflow runs, labels |
 | [`jira`](jira.md) | Jira Cloud or Data Center, confined to listed projects | none; pair with the poller | search, issues, comments, transitions |

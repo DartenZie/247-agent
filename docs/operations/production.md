@@ -34,7 +34,12 @@ read.
 
 Keep `/etc/247-agent` in git. Run `oa validate /etc/247-agent/agent.yaml` in CI and before
 every deploy; it follows the file to every tasks file and manifest it names and needs no
-running daemon.
+running daemon. To review a change before you apply it, for example one in a git worktree
+of `/etc/247-agent`, compare the two configurations:
+[`oa diff /etc/247-agent <worktree>`](../reference/cli.md#oa-diff-old-new-options) prints
+what the new one may do that the current one could not, then every other change, and
+never prints a secret. The [automation builder](../recipes/automation-builder.md) does
+this from chat, and needs the configuration writable by the daemon's group.
 
 ## The unit
 
@@ -57,7 +62,7 @@ NotifyAccess=all
 User=247-agent
 Group=247-agent
 ExecStart=/opt/247-agent/bin/247-agent-core --config /etc/247-agent/agent.yaml
-ExecReload=/bin/kill -HUP $MAINPID
+ExecReload=/bin/sh -c 'kill -HUP "$MAINPID"'
 Restart=always
 RestartSec=5
 TimeoutStartSec=300

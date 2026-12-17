@@ -2,7 +2,7 @@
 
 A 24/7, config-driven automation daemon for a single Linux server. Tasks are declared in
 YAML, each a trigger (cron, event, manual) plus one action (`shell`, `connector`, `wait`,
-`sequence`, `llm`, `decide`, `agent`) plus `emit` routing; everything between tasks is an
+`sequence`, `llm`, `decide`, `agent`, `chat`) plus `emit` routing; everything between tasks is an
 event; connectors are sub-programs (MCP servers for ops, ACP agents for `agent`
 actions); SQLite holds events, runs, state and the cost ledger. TypeScript on Node.js 22,
 npm workspaces, strict ESM.
@@ -19,6 +19,7 @@ contracts. Open the one for what you touch; `docs/internal/README.md` is the ind
 | `packages/core/src/actions/{shell,connector,wait,sequence}.ts`, `expr/`, `emit`, templating | `docs/internal/actions.md` |
 | `packages/core/src/llm/`, `actions/llm.ts`, `actions/decide.ts`, pricing, budgets, batches | `docs/internal/model-actions.md` |
 | `packages/core/src/actions/agent*.ts`, `connectors/acp*.ts`, `connectors/mcp-bridge.ts` | `docs/internal/agent-action.md` |
+| `packages/core/src/actions/chat*.ts`, a chat tool | `docs/internal/chat-action.md` |
 | `packages/core/src/connectors/`, `packages/connector-sdk/`, `connectors/<name>/`, a manifest | `docs/internal/connectors.md` |
 | `packages/core/src/config/`, reload, `oa validate` cross-checks | `docs/internal/config.md` |
 | `packages/core/src/store/`, migrations, retention | `docs/internal/store.md` |
@@ -35,7 +36,7 @@ contracts. Open the one for what you touch; `docs/internal/README.md` is the ind
 - Everything goes through events. Tasks reference event types, never other tasks. Do
   not add direct task-to-task calls.
 - No LLM in the core's control flow. Matching, dedup, routing, retries, publishing are
-  code. A model call happens only inside an `llm`, `decide` or `agent` action.
+  code. A model call happens only inside an `llm`, `decide`, `agent` or `chat` action.
 - Every model call goes through the `ctx.llm` port, records usage in the ledger and
   respects the task's `budget` and the global daily cap. Never add an unbudgeted call.
 - Agents run in a fresh workspace (git worktree or temp dir) with an explicit tool-kind

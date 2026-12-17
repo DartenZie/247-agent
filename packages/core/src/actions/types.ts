@@ -1,13 +1,21 @@
+import type { ChatAnswerPort } from '../bus/chat-answer.js';
+import type { ChatControlPort } from '../bus/chat-control.js';
 import type { TaskConfig } from '../config/schema.js';
 import type { AgentInfo, AgentSession, AgentSessionOptions } from '../connectors/acp-types.js';
 import type { ToolGrant } from '../connectors/mcp-bridge.js';
+import type { InspectPort } from '../executor/inspect-port.js';
 import { renderText, renderValue, type TemplateScope } from '../expr/template.js';
 import type { LlmPort } from '../llm/types.js';
 import type { Logger } from '../log.js';
+import type { SkillsPort } from '../skills/skills.js';
+import type { NotesPort } from '../store/chat-notes.js';
+import type { ConversationsPort } from '../store/conversations.js';
+import type { ModelInputsPort } from '../store/model-inputs.js';
 import type { StateSnapshot } from '../store/state.js';
 import type { TranscriptSink } from '../store/transcripts.js';
 import type { EventRecord, JsonValue, RunRecord } from '../store/types.js';
 import type { AgentDefaultsConfig } from './agent-config.js';
+import type { ChatMetricsPort } from './chat-metrics.js';
 import type { SandboxConfig, SandboxHost } from './sandbox.js';
 
 /** An operation on a connector, as the `connector` action and sequences call it. */
@@ -86,6 +94,17 @@ export interface ResumeInfo {
  */
 export interface ActionContext {
   readonly run: RunRecord;
+  /**
+   * `retry.attempts` of the run's policy: `run.attempt` equal to it is the last attempt, whose
+   * failure ends the run. Absent (a context built outside the executor) counts as 1.
+   */
+  readonly attempts?: number | undefined;
+  /**
+   * For a `chat` run only: `[value, "[secret:<name>]"]` for every secret the configuration
+   * names (tasks, connector manifests, providers) that resolves, longest first. What the
+   * runner records or shows the model passes `redact()` with it. Never log it.
+   */
+  readonly redactions?: readonly (readonly [string, string])[] | undefined;
   readonly event: EventRecord;
   readonly task: TaskConfig;
   /** Aborted on task timeout or daemon shutdown; runners must stop what they started. */
@@ -122,6 +141,40 @@ export interface ActionContext {
   readonly agents?: AgentClients | undefined;
   /** Where `agent` actions persist their session transcript (the store's `transcripts`). */
   readonly transcripts?: TranscriptSink | undefined;
+  /**
+   * Conversations of the `chat` action, bound to this run: hold one, read its chat events,
+   * append entries, search them (docs/internal/store.md).
+   */
+  readonly conversations?: ConversationsPort | undefined;
+  /**
+   * For a `chat` run only: how its turn starts tasks, publishes events and cancels runs,
+   * within what its action allows (`bus/chat-control.ts`).
+   */
+  readonly chatControl?: ChatControlPort | undefined;
+  /**
+   * For a `chat` run only: the open questions of its chat, and answering one for the person
+   * the turn answers (`bus/chat-answer.ts`).
+   */
+  readonly chatAnswer?: ChatAnswerPort | undefined;
+  /**
+   * Records what each model call of the run sends, kept with the run (`chat` runs; the
+   * store's `model_inputs`, docs/internal/store.md). Redacts and never throws.
+   */
+  readonly modelInputs?: ModelInputsPort | undefined;
+  /** The daemon's chat metrics, bound to the run's task (`chat` runs only). */
+  readonly chatMetrics?: ChatMetricsPort | undefined;
+  /**
+   * The skills of a `chat` action: their index, instructions and files, every path checked
+   * on the file opened (`skills/skills.ts`). Absent when the core runs without providers.
+   */
+  readonly skills?: SkillsPort | undefined;
+  /**
+   * For a `chat` run only: the configured tasks and the stored runs, read-only, for the
+   * read tools (`executor/inspect-port.ts`). It hides nothing; the tools apply `inspect`.
+   */
+  readonly inspect?: InspectPort | undefined;
+  /** For a `chat` run only: the conversations' remembered notes in the state KV. */
+  readonly notes?: NotesPort | undefined;
   /** The attempt's output tail; a `shell` step writes its stdout and stderr here. */
   readonly output?: RunOutput | undefined;
   /**

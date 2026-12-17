@@ -21,7 +21,7 @@ cmd: ["bash", "-c", 'printf "hello (run %s)\n" "$1"', "--", "${run.id}"]
 
 | Name | What it is | Available |
 |---|---|---|
-| `event` | the event that triggered the run: `event.type`, `event.payload`, `event.correlation_id`, `event.id`, `event.source` | everywhere |
+| `event` | the event that triggered the run: `event.type`, `event.payload`, `event.correlation_id`, `event.id`, `event.source`, `event.origin` (`chat:<task>` when the chain began in that chat task, else `null`) | everywhere |
 | `result` | the action's result | `emit`, `state_updates` and an `agent` action's `post` gates |
 | `state` | the state store, as it was when the run started: `state.<namespace>.<key>` | everywhere |
 | `secrets` | secret values, only as `secrets.<name>` | inside `action` only |

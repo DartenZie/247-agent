@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 
+import { ChatDefaults, type ChatDefaultsConfig } from '../actions/chat-config.js';
 import { NonRetryableError } from '../actions/types.js';
 import type { EventBus } from '../bus/bus.js';
 import { BUDGET_EXCEEDED, LLM_BATCH_ENDED } from '../bus/matcher.js';
@@ -33,6 +34,7 @@ import {
   batchPrice,
   costUsd,
   estimateCallUsage,
+  estimateConverseUsage,
   estimateInputTokens,
   startOfUtcDay,
   utcDay,
@@ -45,6 +47,8 @@ import type {
   BatchCallResult,
   BatchOutcome,
   BatchSubmitResult,
+  ConverseCall,
+  ConverseCallResult,
   DecideCall,
   DecideCallResult,
   LlmCall,
@@ -73,6 +77,8 @@ export interface LlmServiceOptions {
   defaults: LlmDefaultsConfig;
   /** `defaults.decide`; the built-in defaults when omitted. */
   decideDefaults?: DecideDefaultsConfig | undefined;
+  /** `defaults.chat`; the built-in defaults when omitted. */
+  chatDefaults?: ChatDefaultsConfig | undefined;
   budgets: BudgetsConfig;
   factories: ProviderFactories;
   metrics?: Metrics | undefined;
@@ -81,7 +87,7 @@ export interface LlmServiceOptions {
 /** What a reload may change: everything from agent.yaml the service reads. */
 export type LlmServiceSettings = Pick<
   LlmServiceOptions,
-  'providers' | 'pricing' | 'defaults' | 'decideDefaults' | 'budgets' | 'configDir'
+  'providers' | 'pricing' | 'defaults' | 'decideDefaults' | 'chatDefaults' | 'budgets' | 'configDir'
 >;
 
 /** The event the daily circuit breaker emits, once per UTC day (docs/internal/model-actions.md). */
@@ -97,10 +103,11 @@ interface ExecuteSpec {
   provider: string;
   model: string;
   maxUsd?: number | undefined;
+  taskDailyUsd?: number | undefined;
   /** Worst-case usage for the pre-call check, priced from the table. */
   estimate: LlmUsage;
   /** The structured log line's message. */
-  msg: 'llm.call' | 'llm.decide';
+  msg: 'llm.call' | 'llm.decide' | 'llm.converse';
 }
 
 /**
@@ -123,8 +130,8 @@ interface ExecuteSpec {
 export class LlmService implements LlmPort, BatchSource {
   private o: LlmServiceOptions;
   private readonly metrics: Metrics;
-  /** The worst case of each call or batch submission waiting on its provider. */
-  private readonly inFlight = new Set<{ usd: number }>();
+  /** The worst case of each call or batch submission waiting on its provider, and its task. */
+  private readonly inFlight = new Set<{ usd: number; task: string }>();
 
   constructor(opts: LlmServiceOptions) {
     this.o = opts;
@@ -137,6 +144,10 @@ export class LlmService implements LlmPort, BatchSource {
 
   get decideDefaults(): DecideDefaultsConfig {
     return this.o.decideDefaults ?? DecideDefaults.parse({});
+  }
+
+  get chatDefaults(): ChatDefaultsConfig {
+    return this.o.chatDefaults ?? ChatDefaults.parse(undefined);
   }
 
   /** Reload seam: calls from now on use the new providers, prices, defaults and budgets. */
@@ -166,6 +177,7 @@ export class LlmService implements LlmPort, BatchSource {
         provider: req.provider,
         model: req.model,
         maxUsd: req.maxUsd,
+        taskDailyUsd: req.taskDailyUsd,
         msg: 'llm.call',
         estimate: estimateCallUsage(req),
       },
@@ -224,6 +236,38 @@ export class LlmService implements LlmPort, BatchSource {
     );
   }
 
+  async converse(req: ConverseCall, cctx: LlmCallContext): Promise<ConverseCallResult> {
+    return this.execute(
+      {
+        provider: req.provider,
+        model: req.model,
+        maxUsd: req.maxUsd,
+        taskDailyUsd: req.taskDailyUsd,
+        msg: 'llm.converse',
+        estimate: estimateConverseUsage(req),
+      },
+      cctx,
+      (adapter) => {
+        if (adapter.converse === undefined) {
+          throw new ProviderUnavailableError(
+            `provider "${req.provider}" (type ${adapter.type}) has no tool use: only anthropic providers can hold a conversation`,
+          );
+        }
+        return adapter.converse({
+          model: req.model,
+          system: req.system,
+          messages: req.messages,
+          tools: req.tools,
+          toolChoice: req.toolChoice,
+          maxTokens: req.maxTokens,
+          effort: req.effort,
+          signal: cctx.signal,
+        });
+      },
+      (res) => ({ stop_reason: res.stopReason, tool_calls: res.toolCalls.length }),
+    );
+  }
+
   async submitBatch(req: LlmCall, cctx: LlmCallContext): Promise<BatchSubmitResult> {
     const inFlight = this.o.store.batches.forRun(cctx.run.id);
     if (inFlight !== undefined) {
@@ -237,7 +281,10 @@ export class LlmService implements LlmPort, BatchSource {
     const { cfg, factory, price } = this.lookup(req.provider, req.model);
     const worst =
       price === undefined ? undefined : costUsd(batchPrice(price), estimateCallUsage(req));
-    const { now } = this.precheck({ maxUsd: req.maxUsd, estimate: worst }, cctx);
+    const { now } = this.precheck(
+      { maxUsd: req.maxUsd, taskDailyUsd: req.taskDailyUsd, estimate: worst },
+      cctx,
+    );
     // Batches in flight are spend the ledger does not show yet: without reserving their
     // worst case, any number of them would pass the daily cap before the first one ends.
     const dailyCap = this.o.budgets.daily_usd;
@@ -260,7 +307,7 @@ export class LlmService implements LlmPort, BatchSource {
     }
     const submitBatch = adapter.submitBatch.bind(adapter);
     // Held until the `llm_batches` row carries the reservation.
-    const batchId = await this.reserving(worst, async (release) => {
+    const batchId = await this.reserving(worst, cctx.task, async (release) => {
       const { batchId: id } = await submitBatch({
         model: req.model,
         system: req.system,
@@ -583,11 +630,14 @@ export class LlmService implements LlmPort, BatchSource {
   ): Promise<T & { usd: number; priced_by: PricedBy; ledgerId: number }> {
     const { cfg, factory, price } = this.lookup(spec.provider, spec.model);
     const estimate = price === undefined ? undefined : costUsd(price, spec.estimate);
-    const { now, spentRun } = this.precheck({ maxUsd: spec.maxUsd, estimate }, cctx);
+    const { now, spentRun } = this.precheck(
+      { maxUsd: spec.maxUsd, taskDailyUsd: spec.taskDailyUsd, estimate },
+      cctx,
+    );
 
     const adapter = factory(this.resolveProvider(spec.provider, cfg));
     // Held until the ledger row replaces it.
-    const { res, settled } = await this.reserving(estimate, async (release) => {
+    const { res, settled } = await this.reserving(estimate, cctx.task, async (release) => {
       const startedAt = Date.now();
       let r: T;
       try {
@@ -661,15 +711,16 @@ export class LlmService implements LlmPort, BatchSource {
   }
 
   /**
-   * Holds `usd` (unknown counts as 0) against the daily cap while `fn` runs. `fn` calls
+   * Holds `usd` (unknown counts as 0) against the daily caps while `fn` runs. `fn` calls
    * `release` right after it writes the row that replaces the hold, so no other call sees
    * the spend twice; the hold is dropped anyway if `fn` throws.
    */
   private async reserving<T>(
     usd: number | undefined,
+    task: string,
     fn: (release: () => void) => Promise<T>,
   ): Promise<T> {
-    const held = { usd: usd ?? 0 };
+    const held = { usd: usd ?? 0, task };
     this.inFlight.add(held);
     const release = (): void => {
       this.inFlight.delete(held);
@@ -681,11 +732,13 @@ export class LlmService implements LlmPort, BatchSource {
     }
   }
 
-  /** The worst case of the calls and batch submissions waiting on their provider. */
-  private inFlightUsd(): number {
+  /** The worst case of the calls and batch submissions waiting on their provider (of one task). */
+  private inFlightUsd(task?: string): number {
     let sum = 0;
     for (const held of this.inFlight) {
-      sum += held.usd;
+      if (task === undefined || held.task === task) {
+        sum += held.usd;
+      }
     }
     return sum;
   }
@@ -693,10 +746,15 @@ export class LlmService implements LlmPort, BatchSource {
   /**
    * The checks before any spend: the daily cap (tripping the breaker when it is already
    * reached, refusing too when what batches and calls in flight hold would reach it), the
-   * run's own cap, and, when a worst-case `estimate` is known, that it fits.
+   * task's daily cap and the run's own cap, and, when a worst-case `estimate` is known, that
+   * it fits both.
    */
   private precheck(
-    req: { maxUsd?: number | undefined; estimate?: number | undefined },
+    req: {
+      maxUsd?: number | undefined;
+      taskDailyUsd?: number | undefined;
+      estimate?: number | undefined;
+    },
     cctx: LlmCallContext,
   ): { now: Date; spentRun: number } {
     const now = this.o.clock.now();
@@ -721,6 +779,9 @@ export class LlmService implements LlmPort, BatchSource {
         );
       }
     }
+    if (req.taskDailyUsd !== undefined) {
+      this.checkTaskDaily(req.taskDailyUsd, req.estimate ?? 0, now, cctx.task);
+    }
     const spentRun = this.o.store.ledger.sumForRun(cctx.run.id);
     if (req.maxUsd !== undefined) {
       if (spentRun >= req.maxUsd) {
@@ -739,6 +800,30 @@ export class LlmService implements LlmPort, BatchSource {
       }
     }
     return { now, spentRun };
+  }
+
+  /**
+   * A task's own daily cap: its ledger rows of the UTC day plus the worst case its calls and
+   * batches in flight hold, plus this call's worst case, must fit. No breaker event: the
+   * caller says why it is quiet.
+   */
+  private checkTaskDaily(cap: number, estimate: number, now: Date, task: string): void {
+    const spent = this.o.store.ledger.sumForTaskSince(task, startOfUtcDay(now));
+    const held = this.inFlightUsd(task) + this.o.store.batches.reservedUsdForTask(task);
+    if (spent + held >= cap) {
+      this.metrics.budgetExceeded.inc({ scope: 'task_daily' });
+      throw new BudgetExceededError(
+        'task_daily',
+        `task "${task}" reached its daily budget of $${String(cap)} ($${spent.toFixed(4)} spent today, $${held.toFixed(4)} held in flight); it resumes at 00:00 UTC`,
+      );
+    }
+    if (spent + held + estimate > cap) {
+      this.metrics.budgetExceeded.inc({ scope: 'task_daily' });
+      throw new BudgetExceededError(
+        'task_daily',
+        `worst case $${estimate.toFixed(4)} with $${spent.toFixed(4)} spent today and $${held.toFixed(4)} held in flight would exceed the daily budget of $${String(cap)} of task "${task}"`,
+      );
+    }
   }
 
   /** Prices the usage, writes the ledger row, trips the breaker if due, logs the line. */
@@ -835,6 +920,7 @@ export class LlmService implements LlmPort, BatchSource {
       throw new BudgetExceededError(
         'task',
         `run spent $${(spentRun + usd).toFixed(4)}, over its budget of $${String(maxUsd)}`,
+        true,
       );
     }
   }

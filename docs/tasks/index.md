@@ -30,9 +30,9 @@ tasks:
 
 - The **trigger** says when: a cron schedule, an event type with an optional filter, or
   only by hand. See [Triggers](triggers.md).
-- The **action** is the one thing the task does. Seven kinds exist: [`shell`](shell.md),
+- The **action** is the one thing the task does. Eight kinds exist: [`shell`](shell.md),
   [`connector`](connector.md), [`wait`](wait.md), [`sequence`](sequence.md),
-  [`llm`](llm.md), [`decide`](decide.md) and [`agent`](agent.md).
+  [`llm`](llm.md), [`decide`](decide.md), [`agent`](agent.md) and [`chat`](chat.md).
 - **Routing** turns the result into events with `emit`, and `state_updates` keeps
   values for later runs. See [Routing](routing.md).
 - Values written as `${…}` are templates, filled in at run time from the event, the
@@ -136,6 +136,7 @@ enforced.
 | [`llm`](llm.md) | one model call with a JSON answer |
 | [`decide`](decide.md) | typed questions, probabilities back |
 | [`agent`](agent.md) | an agent session in a workspace, with gates |
+| [`chat`](chat.md) | an assistant that answers in a chat |
 | [Routing](routing.md) | `emit`, `state_updates`, lifecycle events |
 | [Templates](templates.md) | `${…}`, JMESPath, filters |
 

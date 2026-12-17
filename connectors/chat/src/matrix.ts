@@ -18,6 +18,11 @@ export interface MatrixCallOptions {
   body?: unknown;
   /** Overrides the client's default timeout for this call (long polls need a longer one). */
   timeoutMs?: number;
+  /**
+   * Whether the request can run twice; GET by default. A send whose transaction id is
+   * derived from a `ref` can: the homeserver answers a repeat with the first event.
+   */
+  idempotent?: boolean;
 }
 
 export interface MatrixApi {
@@ -33,8 +38,9 @@ export class MatrixError extends Error {
   /** Milliseconds to wait, from a 429. */
   readonly retryAfterMs: number | undefined;
   /**
-   * Worth retrying (`isTransientHttpError`). Only a GET is idempotent: a send carries a
-   * fresh transaction id per call, so the homeserver would not drop a repeat.
+   * Worth retrying (`isTransientHttpError`). A GET is idempotent, and a send whose
+   * transaction id comes from a `ref`; any other send carries a fresh transaction id per
+   * call, so the homeserver would not drop a repeat.
    */
   readonly transient: boolean;
   constructor(
@@ -45,13 +51,14 @@ export class MatrixError extends Error {
     errcode?: string,
     retryAfterMs?: number,
     cause?: unknown,
+    idempotent = method === 'GET',
   ) {
     super(`${method} ${path}: ${message}${status > 0 ? ` (${String(status)})` : ''}`);
     this.name = 'MatrixError';
     this.status = status;
     this.errcode = errcode;
     this.retryAfterMs = retryAfterMs;
-    this.transient = isTransientHttpError({ status, idempotent: method === 'GET', cause });
+    this.transient = isTransientHttpError({ status, idempotent, cause });
   }
 }
 
@@ -74,6 +81,7 @@ export function createMatrixApi(opts: MatrixClientOptions): MatrixApi {
     async call<T>(method: string, path: string, co: MatrixCallOptions = {}): Promise<T> {
       // Paths carry room and event ids, never the token; log-safe as they are.
       const shown = path.split('?')[0] ?? path;
+      const idempotent = co.idempotent ?? method === 'GET';
       let res: JsonResponse;
       try {
         res = await http.request({
@@ -85,11 +93,20 @@ export function createMatrixApi(opts: MatrixClientOptions): MatrixApi {
         });
       } catch (err) {
         throw err instanceof HttpTransportError
-          ? new MatrixError(method, shown, 0, err.message, undefined, undefined, err)
+          ? new MatrixError(method, shown, 0, err.message, undefined, undefined, err, idempotent)
           : err;
       }
       if (!res.json) {
-        throw new MatrixError(method, shown, res.status, 'non-JSON response');
+        throw new MatrixError(
+          method,
+          shown,
+          res.status,
+          'non-JSON response',
+          undefined,
+          undefined,
+          undefined,
+          idempotent,
+        );
       }
       if (!res.ok) {
         const b = (res.body ?? {}) as { errcode?: string; error?: string; retry_after_ms?: number };
@@ -103,6 +120,8 @@ export function createMatrixApi(opts: MatrixClientOptions): MatrixApi {
           http.redact(b.error ?? b.errcode ?? 'request failed'),
           b.errcode,
           res.status === 429 ? (retry ?? 5000) : undefined,
+          undefined,
+          idempotent,
         );
       }
       return res.body as T;

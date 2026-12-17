@@ -231,6 +231,7 @@ const EVENT_FIELDS = [
   'parent_id',
   'dedup_key',
   'depth',
+  'origin',
   'payload',
 ];
 const ACTION_ROOTS = ['event', 'state', 'secrets', 'env', 'run'];
@@ -250,6 +251,7 @@ const RENDERED: Record<TaskConfig['action']['kind'], readonly string[]> = {
   llm: ['input'],
   decide: ['state'],
   agent: ['prompt', 'post'],
+  chat: [],
 };
 const SCOPE_ROOTS = [...ACTION_ROOTS, 'result', 'item', 'steps'];
 

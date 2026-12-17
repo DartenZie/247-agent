@@ -30,7 +30,7 @@ Connector ──emits──▶ Event ──matches──▶ Trigger ──starts
 
 An **event** is the only thing that flows. The record (`store/types.ts`, `EventRecord`)
 is `seq` (the dispatch order, an autoincrement), `id`, `type`, `source`, `ts`,
-`correlation_id`, `parent_id`, `dedup_key`, `depth` and `payload`. Ids are ULID-style
+`correlation_id`, `parent_id`, `dedup_key`, `depth`, `origin` and `payload`. Ids are ULID-style
 (`ids.ts`): a prefix, 10 time characters and 16 random ones, `evt_…`, `run_…`, `cor_…`;
 only `seq` orders events reliably.
 
@@ -41,9 +41,11 @@ only `seq` orders events reliably.
   NOTHING` turn a repeat into `{status: 'duplicate'}`.
 - `source` is `scheduler` (cron ticks), `manual` (`oa run`), `api` (the default of
   `POST /v1/events`), `core` (`budget.exceeded`, `llm.batch.ended`,
-  `retention.workspace_kept`), a connector's or a poller's manifest name, or
+  `retention.workspace_kept`, `loop.detected`, `chat.refused`), a connector's or a poller's manifest name, or
   `task:<name>` for everything a task's runs publish.
 - `depth` is the hop count through `parent_id`; roots are 0.
+- `origin` is `chat:<task>` when the chain began in that `chat` task, else `null`; see
+  [Chat origin and the veto](#chat-origin-and-the-veto).
 
 A **task** matches events through its trigger (`bus/matcher.ts`): a cron task matches
 `cron.tick` with its name in the payload, an event task matches `type`/`type_any`
@@ -64,17 +66,17 @@ reads its settings through a `configure()` seam so a reload applies them live
 | Config loader | `config/` | Reads `agent.yaml`, the tasks files and the manifests, validates and cross-checks them, applies them all or nothing on SIGHUP or `POST /v1/reload` | An invalid file or a failed connector change on reload changes nothing, and no run starts while one applies; `db`, `socket`, `secrets` are fixed for the process |
 | Scheduler | `scheduler/cron.ts`, `scheduler/schedule.ts` | One schedule timer per cron task and poller; croner computes the run times, and near a clock change `Schedule` scans the instants itself, so patterns whose hour field is `*` also run in the second pass of the repeated hour and others run once; each tick publishes `cron.tick` with `dedup_key: cron:<task>:<boundary>` | Each tick and each arming moves the cursor `cron:<task>` to that instant; at startup the boundaries between it and now publish one `cron.missed` and, with `missed: run_once`, one catch-up `cron.tick` for the last of them; a start drops the cursors of tasks no longer configured; a duplicate boundary is dropped by the key |
 | Event store and bus | `store/events.ts`, `bus/publish.ts`, `bus/bus.ts` | Append-only `events`; publish validates the type (no wildcards) and the parent, assigns ids and depth, inserts in `BEGIN IMMEDIATE`, wakes the dispatcher | An event is committed before anything acts on it (durable across a process crash, not a power loss) |
-| Dispatcher | `bus/dispatcher.ts` | Reads events past the `dispatch` cursor, ends waits, drops too-deep events and events of a chain past its run cap (publishing `loop.detected`), matches tasks, skips paused ones, inserts `queued` runs, advances the cursor, all in one transaction per batch | `UNIQUE(task, event_id)` makes a replay after a crash a no-op |
+| Dispatcher | `bus/dispatcher.ts` | Reads events past the `dispatch` cursor, ends waits, drops too-deep events and events of a chain past its run cap (publishing `loop.detected`), matches tasks, skips vetoed and paused ones (publishing `chat.refused` for a veto), inserts `queued` runs, advances the cursor, all in one transaction per batch | `UNIQUE(task, event_id)` makes a replay after a crash a no-op |
 | Matcher | `bus/matcher.ts` | Trigger matching and the labelled event-type set for metrics | A throwing filter is a non-match (`trigger.filter_error`) |
 | Executor | `executor/executor.ts` | Worker pool: global `workers` and per-task `concurrency`, per-attempt timeout, retries with backoff, secret resolution, the runner call, `emit` and `state_updates` in one transaction with the terminal status, wait suspend and resume, cancel, recovery at start, a sweep for `queued` runs it never received | A run's terminal status, its state updates and its emitted events commit together; a render failure after success fails the run and emits nothing; a store failure while they commit rolls them all back (`run.bookkeeping_failed`) and leaves the run `running` for recovery at the next start |
 | Action runners | `actions/*.ts` | One file per kind; `core.ts` `defaultRunners` maps `kind` to runner | A runner reaches the world only through `ActionContext` ([`actions.md`](actions.md)) |
 | State KV | `store/state.ts` | `state(namespace, key, value)` for tasks (`${state.<ns>.<key>}`, `state_updates`) and connectors (`/v1/state`) | Tasks see a snapshot taken at run start |
 | LLM port and ledger | `llm/service.ts`, `store/ledger.ts` | Prices, budgets and ledgers every model call; the daily breaker | No model call outside the port ([`model-actions.md`](model-actions.md)) |
 | Batch poller | `llm/batches.ts` | Settles Message Batches in flight and publishes `llm.batch.ended` | A batch is settled whatever the run did |
-| API | `api/server.ts`, `api/routes.ts` | `node:http` on the Unix socket, JSON in and out, `/metrics` as text | No authentication: the socket's mode (`0660`) and the daemon's uid are the boundary ([`security.md`](security.md)) |
+| API | `api/server.ts`, `api/routes.ts`, `api/conversations.ts` | `node:http` on the Unix socket, JSON in and out, `/metrics` as text | No authentication: the socket's mode (`0660`) and the daemon's uid are the boundary ([`security.md`](security.md)) |
 | Metrics endpoint | `api/metrics-server.ts` | Optional `node:http` on TCP (`metrics.listen`), `GET`/`HEAD /metrics` only; `configure()` moves, opens or closes it on reload | Read-only and off by default; a bare port binds loopback ([`security.md`](security.md)) |
 | Connector supervisor | `connectors/supervisor.ts`, `connectors/launchers/` | Spawns connectors through a launcher per transport, holds one MCP client per `stdio` connector and one ACP connection per agent, restarts with backoff, pings health, serves `oa connector restart` and reload | Connector secrets are rendered at spawn and nowhere else ([`connectors.md`](connectors.md)) |
-| Retention | `retention.ts`, `store/retention.ts` | Deletes finished runs, ledger rows, dispatched events and workspaces past their durations | Active runs and anything they reference are never touched ([`store.md`](store.md)) |
+| Retention | `retention.ts`, `store/retention.ts` | Deletes finished runs, ledger rows, conversation entries, dispatched events and workspaces past their durations | Active runs and anything they reference are never touched ([`store.md`](store.md)) |
 | Metrics | `metrics.ts` | One registry; counters where things happen, gauges collected at scrape | Labels are bounded: task, connector, model, status, never an id |
 
 ## Dispatch
@@ -85,9 +87,15 @@ events after the `dispatch` cursor:
 1. Read the next batch of events.
 2. For each event: time out every pending wait (with a valid type and filter) whose `expires_at` is at or before the
    event's `ts` (`endWait('timeout')`); end every other pending wait whose type
-   pattern matches and whose filter is truthy (`endWait('matched', event)`); if `depth > limits.max_event_depth`
+   pattern matches and whose filter is truthy (`endWait('matched', event)`), unless the
+   veto keeps it armed (`refuse`); if `depth > limits.max_event_depth`
    (default 32) drop it (`drop('depth')`) and start no run; else
-   match tasks; for a `cron.tick` with `overlap: skip`, skip while the task has a run
+   match tasks; skip a task with `chat: false` when the event has an origin
+   (`refuse`); skip a `chat` task on an event that must open no turn (`chatLoopReason`,
+   `task.skipped_chat_loop`, see [Chat origin and the veto](#chat-origin-and-the-veto));
+   skip a task the `confirm` of a chat task names on an event that chat task published
+   from a turn (`chatConfirmReason`, `task.skipped_chat_confirm`, see
+   [chat-action.md](chat-action.md#confirmation)); for a `cron.tick` with `overlap: skip`, skip while the task has a run
    in `queued`, `running` or `waiting` (`cron.skipped_overlap`); skip a task listed in
    `task_pauses` (`task.skipped_paused`), read once per batch; insert a `queued` run
    with `INSERT OR IGNORE` on `UNIQUE(task, event_id)`, unless the event's chain has
@@ -128,7 +136,7 @@ An event that ends no wait and matches no task trigger is logged at info
 `GET /v1/events/{id}/tasks` and the `tasks` of `POST /v1/events`. It is pure: per task
 it returns the run the event started, else `CompiledTask.explain` (the same verdict
 `matches` uses: own source, type, filter, filter error), else the skip reason in the
-order above (depth, pause, overlap, chain cap). The skip reasons are not stored; they are
+order above (depth, chat veto, chat loop, pause, overlap, chain cap). The skip reasons are not stored; they are
 worked out from the pause, the limits and the chain as they are now, so a pause lifted
 since dispatch reads `overlap`, `chain_runs` or `unknown`. Before dispatch it also lists
 the pending waits the event matches.
@@ -162,6 +170,84 @@ the publish for the later drops of a storm (a rolled-back batch adds none, so it
 publishes again), so `oa_events_published_total` gets one attempt per chain; after
 a restart the dedup key still holds. It is a root with a new correlation, so a notifier on it is never
 inside the chain it reports.
+
+## Chat origin and the veto
+
+`origin` (`bus/origin.ts`) records that a causal chain began in a `chat` task, so a task
+can refuse everything chat caused however many hops later. The value is `chat:<task>`,
+so a trigger filter `origin == 'chat:assistant'` selects the chains one chat task
+started; the veto treats any non-null origin as chat.
+
+- Only the core sets it. `publishEvent` takes `origin` from the input when given (a
+  string sets it, `null` clears it) and otherwise inherits the parent's, beside
+  `root_id`. `POST /v1/events` and the connector SDK have no such field (the strict
+  `EmitBody` answers 400), and `POST /v1/runs` publishes a root. A caller that names a
+  chat-origin event as `parent_id` continues that chain and inherits its origin.
+- A run that a chat-origin event resumed. `endWait` records the origin of the first
+  event with one that ended a wait of the run in `runs.wait_origin`, in the same
+  transaction; the column outlives later waits, retries, restarts and cancellation and
+  goes with the run. When the run's trigger has no origin, everything it publishes
+  afterwards carries that one (`runOrigins(task, waitOrigin)`, used by `Executor.finish`
+  and `finishCancelled`): chat that answered the run's question caused what it does
+  next. A trigger's own origin wins.
+- A `chat` run's events: what its `emit` rules publish carries `chat:<task>`. Its
+  lifecycle events inherit the trigger's origin and never take the task's own or a
+  resuming event's, since a turn routinely waits on `task.*` events of chains it
+  started: a turn a person's message opened reports with no origin, an event turn with
+  its event's.
+- `runTaskManually(…, chain)` is the core's way to start a task on chat's behalf: the
+  `manual.run` is a child of `chain.parent_id` with `chain.origin`. A known
+  `chain.dedup_key` returns the first call's run before any other check, so a retry after
+  a pause or a reload gets it. When the dispatcher starts no run, the reason it explains
+  becomes the error: `TaskVetoedError` (`chat.refused` was published), `TaskPausedError`,
+  or `ChainLimitError` for a parent's chain past `limits.max_event_depth` or
+  `limits.max_runs_per_chain`. `POST /v1/runs` never passes a chain.
+- The acting port (`bus/chat-control.ts`, `ctx.chatControl`) is the only caller of
+  `runTaskManually(…, chain)` and the only way a run publishes outside its `emit` rules
+  or cancels another run. Bound to one run of one `chat` task, it refuses unless the
+  run's logged trigger is a person's `chat.message` its trigger takes, and checks the
+  action's `tasks` and `events` (pinned and current definition both), the veto and the
+  pause before the effect ([`chat-action.md`](chat-action.md#acting)). `cancel_run` asks
+  `runVetoesChat` and records `setWaitOrigin(run, chat:<task>)` before `Executor.cancel`,
+  so the `task.<name>.cancelled` it causes carries the origin.
+- The answering port (`bus/chat-answer.ts`, `ctx.chatAnswer`) lets chat answer a question
+  through the connector, whose `chat.reply` comes back as a root event. The core gives
+  it the origin where it takes it in: `answerOrigin()` in `POST /v1/events` for a
+  `chat.reply` whose `ref` is a `chat` run's dedup key, from that run's connector
+  ([`chat-action.md`](chat-action.md#answering)).
+- The chat loop guard. `chatLoopReason(store, config, task, event)` (`bus/chat-loop.ts`)
+  keeps a `chat` task from starting on an event that has, among itself and its
+  ancestors, a `chat.sent` (a post, an event turn's report included, would come back
+  through any task on it), a chat task's outcome (`task.<chat>.succeeded|failed|cancelled`),
+  or an event a chat run published in a run no person's message started (its parent is
+  not a person's `chat.message`). The dispatcher skips the task with reason
+  `chat_loop` (`task.skipped_chat_loop`, info), after the veto, so the run never exists
+  and its lifecycle and `emit` rules cannot feed another; the runner asks again before
+  an event turn. A `chat.message` is never refused by it. The walk is bounded by the
+  event's depth, one lookup per ancestor.
+- The veto. A task with `chat: false` starts no run from an event with an origin, a
+  `manual.run` naming it included, and such an event does not end a wait of one of its
+  runs, neither in the batch nor in `matchWaitAgainstBacklog`. Whether a run belongs to
+  a vetoed task is `runVetoesChat(store, config, run)`: its task sets the veto in the
+  current configuration or in the definition the run is pinned to (`runs.config`). A
+  reload that adds the veto holds for runs in flight, one that removes it does not free
+  a run pinned with it. A run already queued when a reload adds the veto still runs: the
+  veto decides what an event starts or resumes when it is dispatched. A run that a chat
+  chain started before the veto was added is not resumed by its own chain's events
+  either, its `llm.batch.ended` included: it ends at its wait's timeout or with `oa runs
+  cancel`.
+- `refuse(event, task, run)` publishes one `chat.refused` per event and task
+  (`dedup_key: chat.refused:<event>:<task>`) as a child of the refused event, so it
+  carries the chain's origin and correlation, inside the batch or suspend transaction.
+  When one event refuses a task more than once (its trigger and waits of several runs),
+  the payload's `run_id` names the first. Every skip is logged (`task.skipped_chat_veto`,
+  `wait.skipped_chat_veto`) and counted (`oa_events_vetoed_total{task,kind}`) once: a
+  batch's skips after it commits, so a rolled-back batch's replay reports them once, and
+  a bounded set of reported `event:task:run` keys skips a committed replay and a second
+  backlog check. A `chat.refused` is never answered with another, so a vetoed task that
+  listens for it is skipped without a new event and cannot loop; the refusals of a chain
+  are bounded by its events times its vetoed tasks.
+- The limit: origin follows `parent_id` only ([`security.md`](security.md)).
 
 ## Waits
 
@@ -327,7 +413,7 @@ packages/core/src/
   daemon.ts          agent.yaml → secrets backend → manifests → core → API; reload with FIXED_KEYS
   core.ts            wires everything, defaultRunners, start/stop/reload, scrape-time gauges
   config/            zod schemas (agent.ts, schema.ts, connector.ts, retention.ts), load.ts, validators.ts, crosscheck.ts, check.ts, lint.ts, walk.ts
-  store/             better-sqlite3: db.ts, migrations.ts, events, runs, waits, state, ledger, transcripts, attempts, batches, cursors, retention.ts (the SQL)
+  store/             better-sqlite3: db.ts, migrations.ts, events, runs, waits, state, ledger, transcripts, attempts, batches, cursors, conversations, retention.ts (the SQL)
   bus/               publish.ts, matcher.ts, dispatcher.ts, manual.ts, bus.ts
   scheduler/         cron.ts (schedule timers → cron.tick), schedule.ts (run times, DST)
   executor/          executor.ts: the worker pool and run lifecycle
@@ -335,6 +421,7 @@ packages/core/src/
   llm/               service.ts (the ctx.llm port), config.ts, pricing.ts, models.ts, batches.ts, errors.ts, one adapter per provider type
   connectors/        supervisor.ts, launchers/ (stdio, socket, acp, process), acp.ts, acp-types.ts, mcp-bridge.ts, net-proxy.ts, poller.ts, host.ts, socket-transport.ts, stdio-transport.ts, child-env.ts
   secrets/           env, file, systemd-credentials
+  skills/            the ctx.skills port: SKILL.md parsing, skills.ts, and read.ts (files read on real paths, by identity)
   api/               routes.ts (transport-free handlers), server.ts, metrics-server.ts, client.ts, socket-path.ts
   expr/              glob.ts (type patterns), jmespath.ts, template.ts
   dry-run.ts         oa dry-run: one task offline with stubbed steps, no store (actions.md)
@@ -344,18 +431,28 @@ packages/core/src/
 
 Ports between the parts, all on `ActionContext` (`actions/types.ts`):
 
-- `ctx.llm` (`LlmPort`, `llm/types.ts`): `call`, `decide`, `checkBudget`, `record`,
-  `submitBatch`, `batchResult`. The only way to a model.
+- `ctx.llm` (`LlmPort`, `llm/types.ts`): `call`, `decide`, `converse`, `checkBudget`,
+  `record`, `submitBatch`, `batchResult`, and the current `defaults`, `decideDefaults`
+  and `chatDefaults`. The only way to a model.
 - `ctx.agents` (`AgentClients`): `open` an ACP session on an `acp` connector;
   implemented by the supervisor.
 - `ctx.connectors` (`ConnectorClients`): `call(connector, op, args)` through the
   supervisor's MCP client, with the manifest's `ops` applied.
 - `ctx.suspend`, `ctx.resume`: the wait seam between a runner and the executor.
 - `ctx.saveProgress`, `ctx.progress`: how far an attempt got, kept on the run so the
-  next attempt skips finished work (a sequence's finished steps).
+  next attempt skips finished work (a sequence's finished steps, a chat turn's frame and
+  sent refs).
+- `ctx.attempts`: the run's `retry.attempts`, so a runner knows its last attempt (the
+  `chat` runner posts its failure message then).
 - `ctx.render`, `ctx.renderText`, `ctx.scope`, `ctx.state`, `ctx.secrets`: templating
   over `{event, result, state, secrets, env, run, item, steps}`.
 - `ctx.transcripts`: where an agent run writes its transcript.
+- `ctx.conversations` (`ConversationsPort`, `store/conversations.ts`): the conversations
+  of the `chat` action, bound to the run: take a conversation's hold, read its chat events,
+  append entries, search them ([`store.md`](store.md)).
+- `ctx.skills` (`SkillsPort`, `skills/skills.ts`): the skills of a `chat` action: their
+  index, a skill's instructions and files, every file checked on the descriptor opened
+  ([`chat-action.md`](chat-action.md#skills)).
 - `ctx.output`: where a runner hands what its child processes printed; the executor
   keeps a capped, secret-redacted tail per attempt in `run_attempts`.
 

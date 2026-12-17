@@ -27,12 +27,13 @@ defaults:
   llm: { max_tokens: 1024 }          # provider, model and effort have no default
   decide: { model: typesafe/jev-1.13 }   # provider has no default
   agent: { max_tool_calls: 40 }      # connector, budget and work_dir: see below
+  chat: { model: claude-sonnet-5, effort: low, max_tokens: 4096, max_tool_calls: 8, debounce: 2s, wait: 10s, timeout: 5m, budget: { max_usd: 1 }, context: { max_tokens: 30000, idle: 6h, summary_model: claude-haiku-4-5 } }   # compact_at and keep_recent follow max_tokens; provider, daily_usd and messages: see below
 secrets: { backend: env, prefix: OA_SECRET_ }
 providers: {}
 pricing: {}
 budgets: {}                          # daily_usd has no default: no daily cap
 batches: { poll: 1m }
-retention: { events: 90d, runs: 90d, ledger: 90d, workspaces: 7d, interval: 1h }
+retention: { events: 90d, runs: 90d, ledger: 90d, workspaces: 7d, conversations: never, interval: 1h }
 ```
 
 Durations are an integer and a unit: `500ms`, `30s`, `15m`, `24h`, `7d`. `shutdown.grace`,
@@ -84,6 +85,28 @@ shows `metrics.listen_failed`.
 | `defaults.agent.max_tool_calls` | The tool-call cap for `agent` actions without their own. | `40` |
 | `defaults.agent.budget.max_usd` | The per-run dollar cap for `agent` actions without their own `budget`. | none |
 | `defaults.agent.work_dir` | Where run workspaces go, as `<work_dir>/<run_id>`. It is also the one writable path of a sandboxed agent program, whose home is `<work_dir>/home/<connector>`. It must not contain the database, the socket, this file or the secrets file. | `work/` next to the database |
+| `defaults.chat.provider` | The provider for `chat` actions without `provider`; `defaults.llm.provider` when unset. It must be of type `anthropic`. | none |
+| `defaults.chat.model` | The model for `chat` actions without `model`. | `claude-sonnet-5` |
+| `defaults.chat.effort` | `low`, `medium` or `high`, for `chat` actions without `effort`. | `low` |
+| `defaults.chat.max_tokens` | The output cap of each model call of a turn, 1 to 128000. | `4096` |
+| `defaults.chat.max_tool_calls` | The most tool calls one turn may make, 0 to 64. | `8` |
+| `defaults.chat.debounce` | How long a turn waits before it reads the chat, so quick messages are answered together. | `2s` |
+| `defaults.chat.wait` | How long `run_task` waits for the run it started to end before it reports it as still going, `0s` to `2m`. The conversation stays held meanwhile. | `10s` |
+| `defaults.chat.timeout` | Wall-clock limit per attempt of a turn, for `chat` tasks without `timeout`. Time spent `waiting` does not count. | `5m` |
+| `defaults.chat.budget.max_usd` | The most one turn may spend on model calls. | `1` |
+| `defaults.chat.budget.daily_usd` | The most one `chat` task may spend per UTC day. | none |
+| `defaults.chat.context.max_tokens` | The hard limit on the estimated size of the conversation after its summary sent with each call, 1000 to 1000000. | `30000` |
+| `defaults.chat.context.compact_at` | Compact when a call read more input tokens than this, as the provider reports them: the whole input, system prompt and tools included. Below `max_tokens`. | two thirds of `max_tokens` (`20000`) |
+| `defaults.chat.context.keep_recent` | The estimated tokens of the newest messages a compaction keeps as they are. Below `compact_at`. | a fifth of `max_tokens`, at most 0.3 of `compact_at` (`6000`) |
+| `defaults.chat.context.idle` | Compact before the first call of a turn when the assistant's last answer is older than this; `never` for no such compaction. | `6h` |
+| `defaults.chat.context.summary_model` | The model that writes a conversation's summary, on the conversation's provider. It needs a price. | `claude-haiku-4-5` |
+| `defaults.chat.messages.budget` | Posted to the chat when a budget refuses a call. | `I cannot answer right now: the budget for the assistant is used up.` |
+| `defaults.chat.messages.failure` | Posted when a turn fails for good. | `Sorry, something went wrong and I could not answer. Please try again later.` |
+| `defaults.chat.messages.refusal` | Posted when the model refuses to answer. | `I cannot help with that.` |
+| `defaults.chat.messages.cut` | Put after a reply that was cut off at `max_tokens`. | `[The answer was cut off here: it was too long.]` |
+
+A change to `defaults.chat` applies from the next turn on; a turn in progress keeps the
+model, effort and budgets it started with. See [`chat`](../tasks/chat.md).
 
 ## Secrets
 
@@ -151,13 +174,21 @@ price on an `anthropic` or `openai` provider fails `oa validate`.
 | `budgets.daily_usd` | A cap on model spend per UTC day, summed from the ledger. Calls in flight count against it at their worst case, so concurrent calls cross it by one call at most; a call is refused once spend plus that worst case reaches the cap. Agent sessions and models without a `pricing:` entry have no worst case and are not counted until they finish; an agent session that reports its cost is cancelled once today's spend plus that cost reaches the cap. Once crossed, every model call fails fast until 00:00 UTC and one `budget.exceeded` event is published for the day. | none |
 | `batches.poll` | How often `llm` actions with `batch: true` are checked for their result, `1s` to `1h`. | `1m` |
 | `retention.events` | How long a dispatched event is kept once no kept run or wait references it. A duration or `never`. | `90d` |
-| `retention.runs` | How long a finished run is kept, with its ledger rows and transcript. A duration of at least `1d`, or `never`. | `90d` |
+| `retention.runs` | How long a finished run is kept, with its ledger rows, transcript and model inputs (which `retention.conversations` may delete sooner). A duration of at least `1d`, or `never`. | `90d` |
 | `retention.ledger` | How long the ledger rows of finished runs are kept. At least `1d`; it cannot exceed `runs`. | the value of `runs` |
 | `retention.workspaces` | How long the `<work_dir>/<run_id>` directory of a finished run is kept. A git worktree with a commit not pushed yet is kept longer, until the commit is pushed or its branch reset. | `7d` |
+| `retention.conversations` | How long the entries of a chat conversation are kept: the messages, replies and tool calls a `chat` action recorded, and the model inputs of finished `chat` runs. A summary stays until every entry it covers is deleted. A duration or `never`. | `never` |
 | `retention.interval` | How often the retention pass runs. It also runs once at start. | `1h` |
 
 Active runs, their events and their workspaces are never deleted, whatever the
-durations.
+durations. Neither are the entries of a conversation while a turn holds it.
+
+The text of a chat message is not only in its conversation. It is also in the
+`chat.message` and `chat.sent` events, which `retention.events` deletes, and in the
+conversation's rolling summary, which carries over what is still open or true from one
+compaction to the next and is cleared only once every entry it covers is deleted. To keep
+conversation data for at most a given time, set `retention.conversations` and
+`retention.events`, and reset a conversation (`oa chat reset`) to drop its summary.
 
 ## What changes on reload
 

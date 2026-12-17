@@ -31,7 +31,7 @@ jobs:
       - run: npm test
         env:
           OA_REQUIRE_BWRAP: '1' # the bwrap tests fail instead of skipping
-      - run: node packages/cli/dist/main.js validate docs/examples/*.yaml docs/examples/connectors.d/*.yaml
+      - run: node packages/cli/dist/main.js validate docs/examples/*.yaml docs/examples/connectors.d/*.yaml docs/examples/automation-builder/agent.yaml
       - run: node scripts/check-docs.mjs
       # Built as on a host with umask 077 that also checked out and installed under it
       # (issue #211): the tarball and the .deb must still carry 755 and 644.

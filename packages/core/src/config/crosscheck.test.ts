@@ -1,23 +1,30 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import { MAX_SOCKET_PATH } from '../api/socket-path.js';
+import { EXPLICIT_GRANT_META_KEY } from '../connectors/mcp-bridge.js';
 import { resolvePricing } from '../llm/pricing.js';
 import { parseManifest } from './connector.js';
 import {
   agentToolWarnings,
+  EXPLICIT_GRANT_OPS,
+  chatTaskWarnings,
   checkAgentTools,
+  checkChatTasks,
   checkConnectorActions,
   checkLlmTasks,
   checkSandboxes,
   isInside,
+  sentEventWarnings,
+  type ChatCheckContext,
   type LlmCheckContext,
   type SandboxCheckContext,
 } from './crosscheck.js';
-import { Task } from './schema.js';
+import { Retry, Task } from './schema.js';
+import { ChatDefaults, chatContextSettings } from '../actions/chat-config.js';
 
 let dir: string;
 beforeEach(() => {
@@ -119,6 +126,47 @@ describe('checkLlmTasks', () => {
     expect(checkLlmTasks([task({ system_file: 'prompts/missing.md' })], ctx())[0]?.message).toMatch(
       /not found/,
     );
+  });
+
+  it('refuses a system_file or result schema that is one of the protected paths', () => {
+    writeFileSync(join(dir, 'keys.yml'), 'k: v\n');
+    symlinkSync('../keys.yml', join(dir, 'prompts', 'link.md'));
+    mkdirSync(join(dir, 'work'));
+    writeFileSync(join(dir, 'work', 'p.md'), 'x');
+    const guarded = ctx({
+      protected: [
+        { path: join(dir, 'keys.yml'), what: 'secrets file' },
+        { path: join(dir, 'work'), what: 'agent work directory', dir: true },
+      ],
+    });
+    const agent = (over: Record<string, unknown>) =>
+      Task.parse({
+        name: 'a',
+        trigger: { kind: 'manual' },
+        action: {
+          kind: 'agent',
+          connector: 'c',
+          workspace: { kind: 'temp' },
+          tools: ['read'],
+          prompt: 'x',
+          ...over,
+        },
+      });
+    const messages = (t: ReturnType<typeof task>) =>
+      checkLlmTasks([t], guarded).map((i) => `${i.path}: ${i.message}`);
+    expect(messages(task({ system_file: 'keys.yml' }))).toEqual([
+      expect.stringMatching(/^tasks\[0\]\.action\.system_file: .*is the secrets file/),
+    ]);
+    expect(messages(task({ system_file: 'prompts/link.md' }))).toEqual([
+      expect.stringMatching(/system_file: .*is the secrets file/),
+    ]);
+    expect(messages(task({ system_file: 'work/p.md' }))).toEqual([
+      expect.stringMatching(/system_file: .*lies inside the agent work directory/),
+    ]);
+    expect(messages(agent({ result: { schema: 'keys.yml' } }))).toEqual([
+      expect.stringMatching(/result\.schema: .*is the secrets file/),
+    ]);
+    expect(messages(task({ system_file: 'prompts/p.md' }))).toEqual([]);
   });
 
   it('isInside handles the directory itself and prefix look-alikes', () => {
@@ -282,6 +330,85 @@ describe('agentToolWarnings', () => {
         manifests,
       ),
     ).toEqual([]);
+  });
+});
+
+describe('explicit grants', () => {
+  const chat = manifest({
+    name: 'chat',
+    exec: ['247-agent-connector-chat'],
+    ops: ['send', 'ask', 'questions', 'answer'],
+  });
+
+  it("warns when an agent grant names an op that acts in any user's name", () => {
+    expect(
+      agentToolWarnings([agent([{ connector: 'chat', ops: ['send', 'answer'] }])], [chat]),
+    ).toEqual([
+      {
+        path: 'tasks[0].action.mcp_servers[0].ops',
+        task: 'edit',
+        message: expect.stringMatching(
+          /^the agent may call "answer" of connector "chat".*in the name of any user/,
+        ) as string,
+      },
+    ]);
+    // A grant of every op leaves it out (the bridge does), so it gets no warning.
+    expect(agentToolWarnings([agent(['chat'])], [chat])).toEqual([]);
+  });
+
+  it('names what the bundled connectors mark for an explicit grant', async () => {
+    // Loaded by path: the core does not depend on the connector's package.
+    const tools = (await import(
+      new URL('../../../../connectors/chat/src/tools.ts', import.meta.url).href
+    )) as { chatTools: (bot: unknown) => unknown[] };
+    const sdkTesting = '@247-agent/connector-sdk/testing';
+    const testing = (await import(sdkTesting)) as {
+      listTools: (t: unknown[]) => Promise<{ name: string; _meta?: Record<string, unknown> }[]>;
+    };
+    const listed = await testing.listTools(tools.chatTools({}));
+    expect(EXPLICIT_GRANT_OPS['247-agent-connector-chat']).toEqual(
+      listed.filter((t) => t._meta?.[EXPLICIT_GRANT_META_KEY] === true).map((t) => t.name),
+    );
+  });
+});
+
+describe('sentEventWarnings', () => {
+  const chat = (emit_sent: unknown) =>
+    manifest({ name: 'chat', exec: ['247-agent-connector-chat'], config: { emit_sent } });
+  const on = (name: string, trigger: Record<string, unknown>) =>
+    Task.parse({
+      name,
+      trigger: { kind: 'event', ...trigger },
+      action: { kind: 'shell', cmd: ['x'] },
+    });
+
+  it('warns about a wildcard trigger that matches chat.sent while emit_sent is on', () => {
+    const tasks = [
+      on('all_chat', { type: 'chat.*' }),
+      on('any_sent', { type_any: ['email.received', '*.sent'] }),
+      on('exact', { type: 'chat.sent' }),
+      on('messages', { type: 'chat.message' }),
+      on('other', { type: 'email.*' }),
+      shell,
+    ];
+    expect(sentEventWarnings(tasks, [chat(true)])).toEqual([
+      {
+        path: 'tasks[0].trigger.type',
+        task: 'all_chat',
+        message:
+          '"chat.*" matches chat.sent, which connector "chat" emits for every message it ' +
+          'posts (emit_sent: true): if this task posts through it, every message starts the ' +
+          'task again, and neither limits.max_event_depth nor limits.max_runs_per_chain ' +
+          'stops that; list the types the task needs instead of the wildcard',
+      },
+      expect.objectContaining({ path: 'tasks[1].trigger.type_any[1]', task: 'any_sent' }),
+    ]);
+  });
+
+  it('is quiet while emit_sent is off or unset', () => {
+    const tasks = [on('all_chat', { type: 'chat.*' })];
+    expect(sentEventWarnings(tasks, [chat(false)])).toEqual([]);
+    expect(sentEventWarnings(tasks, manifests)).toEqual([]);
   });
 });
 
@@ -500,6 +627,19 @@ describe('checkSandboxes', () => {
     ]);
   });
 
+  it('refuses a bind of /, which shows every protected file', () => {
+    const shellTask = (action: Record<string, unknown>) =>
+      Task.parse({ name: 'sh', trigger: { kind: 'manual' }, action: { kind: 'shell', ...action } });
+    const r = checkSandboxes(
+      [shellTask({ cmd: ['true'], sandbox: { backend: 'bwrap', ro_binds: ['/'] } })],
+      sctx({ manifests: [] }),
+    );
+    expect(r.tasks).toContainEqual({
+      path: 'tasks[0].action.sandbox.ro_binds[0]',
+      message: '/ would expose the database /var/lib/247-agent/state.db to the sandboxed command',
+    });
+  });
+
   it('refuses binds and a work_dir that would show the daemon its own files, and an invisible cwd', () => {
     const r = checkSandboxes(
       [],
@@ -651,5 +791,196 @@ describe('model steps inside a sequence', () => {
         protected: [],
       }).tasks.map((i) => i.path),
     ).toEqual(['tasks[0].action.steps[1].workspace.repo']);
+  });
+});
+
+describe('checkChatTasks and chatTaskWarnings', () => {
+  const chatManifests = [
+    manifest({
+      name: 'tg',
+      exec: ['247-agent-connector-telegram'],
+      ops: ['send', 'ask', 'typing'],
+      config: { emit_sent: true },
+    }),
+    manifest({ name: 'quiet', exec: ['x'], ops: ['send'] }),
+    manifest({ name: 'readonly', exec: ['x'], ops: ['fetch'] }),
+    ...manifests,
+  ];
+  const chat = (action: Record<string, unknown>, extra: Record<string, unknown> = {}) =>
+    Task.parse({
+      name: 'assistant',
+      trigger: { kind: 'event', type: 'chat.message' },
+      retry: { attempts: 3 },
+      action: { kind: 'chat', connector: 'tg', ...action },
+      ...extra,
+    });
+  const chatCtx = (over: Partial<ChatCheckContext> = {}): ChatCheckContext => ({
+    ...ctx(),
+    chatDefaults: ChatDefaults.parse(undefined),
+    defaultRetry: Retry.parse({}),
+    manifests: chatManifests,
+    ...over,
+  });
+
+  it('passes a chat task on an anthropic provider with a priced model and a send op', () => {
+    expect(checkChatTasks([chat({}), shell], chatCtx())).toEqual([]);
+    expect(chatTaskWarnings([chat({})], chatManifests)).toEqual([]);
+  });
+
+  it('refuses context sizes that contradict defaults.chat, and an unpriced summary model (#316)', () => {
+    const d = ChatDefaults.parse({ context: { max_tokens: 50_000, compact_at: 40_000 } });
+    const issues = checkChatTasks(
+      [
+        chat({ context: { compact_at: 30_000 } }), // under the defaults' max: fine
+        chat({ context: { max_tokens: 30_000 } }), // the default compact_at (40000) is over it
+        chat({ context: { keep_recent: 45_000 } }),
+        chat({ context: { summary_model: 'claude-unknown-9' } }),
+      ],
+      chatCtx({ chatDefaults: d }),
+    );
+    expect(issues.map((i) => i.path)).toEqual([
+      'tasks[1].action.context.compact_at',
+      'tasks[2].action.context.keep_recent',
+      'tasks[3].action.context.summary_model',
+    ]);
+    expect(issues[0]?.message).toMatch(
+      /must be below max_tokens \(30000\).*defaults\.chat\.context/,
+    );
+  });
+
+  it('derives compact_at and keep_recent nobody wrote from max_tokens, and refuses only written conflicts', () => {
+    // A window the default compact_at (20000) would have contradicted is valid as written.
+    expect(
+      checkChatTasks(
+        [
+          chat({ context: { max_tokens: 12_000 } }),
+          chat({ context: { max_tokens: 1000 } }),
+          chat({ context: { compact_at: 4000 } }), // keep_recent derived below it
+          chat({ context: { keep_recent: 25_000 } }), // compact_at derived above it
+        ],
+        chatCtx(),
+      ),
+    ).toEqual([]);
+    const d = ChatDefaults.parse({});
+    expect(chatContextSettings({}, d.context)).toMatchObject({
+      max_tokens: 30_000,
+      compact_at: 20_000,
+      keep_recent: 6000,
+    });
+    expect(chatContextSettings({ max_tokens: 12_000 }, d.context)).toMatchObject({
+      compact_at: 8000,
+      keep_recent: 2400,
+    });
+    expect(chatContextSettings({ compact_at: 4000 }, d.context)).toMatchObject({
+      compact_at: 4000,
+      keep_recent: 1200,
+    });
+    expect(chatContextSettings({ keep_recent: 25_000 }, d.context)).toMatchObject({
+      compact_at: 27_500,
+      keep_recent: 25_000,
+    });
+    // Written against written (or the max_tokens default, the hard limit) is refused.
+    expect(
+      checkChatTasks(
+        [
+          chat({ context: { compact_at: 5000 } }), // against the defaults' keep_recent
+          chat({ context: { keep_recent: 30_000 } }),
+          chat({ context: { compact_at: 30_000 } }),
+        ],
+        chatCtx({ chatDefaults: ChatDefaults.parse({ context: { keep_recent: 5000 } }) }),
+      ).map((i) => i.path),
+    ).toEqual([
+      'tasks[0].action.context.keep_recent',
+      'tasks[1].action.context.keep_recent',
+      'tasks[2].action.context.compact_at',
+    ]);
+    expect(() => chat({ context: { compact_at: 5000, keep_recent: 5000 } })).toThrow(
+      /keep_recent \(5000\) must be below compact_at/,
+    );
+  });
+
+  it('refuses a provider without tool use, an unpriced model and a missing system_file', () => {
+    const issues = checkChatTasks(
+      [
+        chat({ provider: 'router' }),
+        chat({ model: 'claude-unknown-9' }),
+        chat({ system_file: 'prompts/none.md' }),
+        chat({ provider: 'nope' }),
+      ],
+      chatCtx(),
+    );
+    expect(issues.map((i) => [i.path, i.message])).toEqual([
+      [
+        'tasks[0].action.provider',
+        expect.stringMatching(/tool use \(type anthropic\); "router" is type openrouter/),
+      ],
+      ['tasks[1].action.model', expect.stringMatching(/no price for model "claude-unknown-9"/)],
+      ['tasks[2].action.system_file', expect.stringMatching(/system_file not found/)],
+      ['tasks[3].action.provider', expect.stringMatching(/unknown provider "nope"/)],
+    ]);
+  });
+
+  it('refuses a task that relies on defaults.retry with a single attempt', () => {
+    const t = Task.parse({
+      name: 'assistant',
+      trigger: { kind: 'event', type: 'chat.message' },
+      action: { kind: 'chat', connector: 'tg' },
+    });
+    expect(checkChatTasks([t], chatCtx({ defaultRetry: Retry.parse({ attempts: 1 }) }))).toEqual([
+      {
+        path: 'tasks[0].retry',
+        message: expect.stringMatching(/at least 2.*defaults.retry has 1/) as string,
+      },
+    ]);
+    expect(checkChatTasks([t], chatCtx({ defaultRetry: Retry.parse({ attempts: 2 }) }))).toEqual(
+      [],
+    );
+  });
+
+  it('refuses a connector without send, an unknown one and one serving no ops', () => {
+    const issues = checkChatTasks(
+      [chat({ connector: 'readonly' }), chat({ connector: 'ghost' }), chat({ connector: 'hook' })],
+      chatCtx(),
+    );
+    expect(issues.map((i) => i.message)).toEqual([
+      expect.stringMatching(/does not allow send/),
+      'unknown connector "ghost"',
+      expect.stringMatching(/serves no ops \(transport none\)/),
+    ]);
+    expect(
+      checkChatTasks([chat({ connector: 'ghost' })], chatCtx({ manifests: undefined })),
+    ).toEqual([]);
+  });
+
+  it('refuses confirm on a connector that does not allow ask (#320)', () => {
+    const issues = checkChatTasks(
+      [
+        chat({ connector: 'quiet', tasks: ['deploy'], confirm: ['deploy'] }),
+        chat({ connector: 'quiet', tasks: ['deploy'] }),
+        chat({ tasks: ['deploy'], confirm: ['deploy'] }),
+      ],
+      chatCtx(),
+    );
+    expect(issues).toEqual([
+      {
+        path: 'tasks[0].action.confirm',
+        message: expect.stringMatching(
+          /connector "quiet" \(.*\) does not allow ask, which confirm posts its question with/,
+        ) as string,
+      },
+    ]);
+  });
+
+  it('warns about a chat without typing or emit_sent', () => {
+    expect(chatTaskWarnings([chat({ connector: 'quiet' })], chatManifests)).toEqual([
+      expect.objectContaining({
+        task: 'assistant',
+        message: expect.stringMatching(/does not allow typing/) as string,
+      }),
+      expect.objectContaining({
+        task: 'assistant',
+        message: expect.stringMatching(/no emit_sent: true/) as string,
+      }),
+    ]);
   });
 });

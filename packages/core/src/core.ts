@@ -3,35 +3,47 @@ import { dirname } from 'node:path';
 
 import { runAgent } from './actions/agent.js';
 import type { AgentDefaultsConfig } from './actions/agent-config.js';
+import { runChat } from './actions/chat-registry.js';
+import { ChatDefaults, type ChatDefaultsConfig } from './actions/chat-config.js';
 import { runConnector } from './actions/connector.js';
 import { runDecide } from './actions/decide.js';
 import { runLlm } from './actions/llm.js';
 import { bwrapUsers, probeBwrap, type BwrapProbeResult } from './actions/bwrap-probe.js';
 import { netProxyDir } from './actions/sandbox-net.js';
 import { runSequence } from './actions/sequence.js';
-import type { SandboxConfig, SandboxHost } from './actions/sandbox.js';
+import type { ProtectedPath, SandboxConfig, SandboxHost } from './actions/sandbox.js';
 import { runShell } from './actions/shell.js';
 import type { ActionRunners, AgentClients, ConnectorClients } from './actions/types.js';
 import { runWait } from './actions/wait.js';
 import { createBus, type EventBus } from './bus/bus.js';
-import { runTaskManually, type ManualInput } from './bus/manual.js';
+import { bindChatControl } from './bus/chat-control.js';
+import { runTaskManually, type ManualChain, type ManualInput } from './bus/manual.js';
 import { listTasks, pauseTask, resumeTask, type TaskEntry, type TaskInfo } from './bus/pause.js';
 import { compileConfig, type CompiledConfig } from './bus/matcher.js';
+import { collectTemplateRefs } from './expr/template.js';
 import { systemClock, type Clock } from './clock.js';
 import type { ConnectorConfig } from './config/connector.js';
 import {
   agentToolWarnings,
+  chatAllowlistWarnings,
+  chatConfirmWarnings,
+  chatEventTurnWarnings,
+  chatSkillWarnings,
+  chatTaskWarnings,
   checkAgentTools,
+  checkChatAllowlists,
+  checkChatTasks,
   checkConnectorActions,
   checkLlmTasks,
   checkSandboxes,
+  sentEventWarnings,
   type SandboxCheckContext,
 } from './config/crosscheck.js';
 import { formatIssue } from './config/format.js';
 import { lintIssues } from './config/lint.js';
 import { loadTasks, type ConfigIssue, type TasksLoadResult } from './config/load.js';
 import type { RetentionPolicy } from './config/retention.js';
-import type { RetryConfig } from './config/schema.js';
+import { Retry, type RetryConfig } from './config/schema.js';
 import { taskActions } from './config/walk.js';
 import { Poller } from './connectors/poller.js';
 import { ConnectorSupervisor, manifestKey, type ApplyResult } from './connectors/supervisor.js';
@@ -58,6 +70,7 @@ import { RetentionJob } from './retention.js';
 import { parseDuration } from './config/duration.js';
 import { CronScheduler } from './scheduler/cron.js';
 import { staticSecrets, type SecretsBackend } from './secrets/secrets.js';
+import { createSkillsPort } from './skills/skills.js';
 import { openStore, type Store } from './store/store.js';
 import type { RunRecord } from './store/types.js';
 import { VERSION } from './version.js';
@@ -86,6 +99,11 @@ export interface CoreOptions {
   stopGrace?: string;
   /** What every sandbox (shell or agent program) hides and shows on this host; fixed for the process. */
   sandboxHost?: SandboxHost;
+  /**
+   * What a `chat` action's skills may never hold or read (`skillProtectedPaths`); defaults
+   * to the sandbox host's protected paths. Fixed for the process.
+   */
+  skillsProtected?: readonly ProtectedPath[];
   /**
    * Whether bwrap can start a sandbox here, run at start and on reload when anything is in
    * bwrap; defaults to `probeBwrap()` (tests pass a stub).
@@ -136,6 +154,8 @@ export interface CoreLlmOptions {
   defaults: LlmDefaultsConfig;
   /** `defaults.decide`; the built-in defaults when omitted. */
   decideDefaults?: DecideDefaultsConfig | undefined;
+  /** `defaults.chat`; the built-in defaults when omitted. */
+  chatDefaults?: ChatDefaultsConfig | undefined;
   budgets: BudgetsConfig;
   /** The agent.yaml directory (`system_file` paths). */
   configDir: string;
@@ -204,8 +224,15 @@ export interface Core {
    * started with.
    */
   reload(next?: CoreReloadOptions): Promise<ReloadResult>;
-  /** `oa run <task>`: queue a run for any task, with an optional input event. */
-  runTask(name: string, input?: ManualInput): { event_id: string; run: RunRecord };
+  /**
+   * `oa run <task>`: queue a run for any task, with an optional input event. `chain` is for
+   * the core's own callers (a `chat` tool), never the API (`runTaskManually`).
+   */
+  runTask(
+    name: string,
+    input?: ManualInput,
+    chain?: ManualChain,
+  ): { event_id: string; run: RunRecord };
   /**
    * `oa runs cancel <id>`: ends a queued, running or waiting run as `cancelled`
    * (`Executor.cancel`). `undefined` for an unknown run.
@@ -243,6 +270,7 @@ export const defaultRunners: ActionRunners = {
   llm: runLlm,
   decide: runDecide,
   agent: runAgent,
+  chat: runChat,
   wait: runWait,
   sequence: runSequence,
 };
@@ -315,6 +343,8 @@ export function createCore(opts: CoreOptions): Core {
   let tasksFiles = opts.tasksFiles;
   let llmOptions = opts.llm;
   let defaultSandbox = opts.defaultSandbox;
+  /** `defaults.retry`, which a chat task without `retry` is judged by. */
+  let defaultRetry = opts.defaultRetry ?? Retry.parse({});
   let startedAt: Date | undefined;
 
   let supervisor: ConnectorSupervisor | undefined;
@@ -380,9 +410,18 @@ export function createCore(opts: CoreOptions): Core {
           pricing: llmOptions.pricing,
           defaults: llmOptions.defaults,
           decideDefaults: llmOptions.decideDefaults,
+          chatDefaults: llmOptions.chatDefaults,
           budgets: llmOptions.budgets,
           factories: llmOptions.factories ?? defaultProviderFactories,
         });
+
+  // Skills are read with the config directory and the protected paths, both fixed for the
+  // process; each turn passes its action's own list, so a reload needs nothing here.
+  const skillsProtected = opts.skillsProtected ?? opts.sandboxHost?.protected ?? [];
+  const skills =
+    llmOptions === undefined
+      ? undefined
+      : createSkillsPort({ configDir: llmOptions.configDir, protected: skillsProtected });
 
   const batchPollMs = (o: CoreLlmOptions): number => parseDuration(o.batches?.poll ?? '1m');
   const batchPoller =
@@ -390,7 +429,7 @@ export function createCore(opts: CoreOptions): Core {
       ? undefined
       : new BatchPoller({ source: llm, log, intervalMs: batchPollMs(llmOptions) });
 
-  const executor = new Executor({
+  const executor: Executor = new Executor({
     store,
     bus,
     clock,
@@ -399,7 +438,22 @@ export function createCore(opts: CoreOptions): Core {
     config: () => compiled,
     runners: opts.runners ?? defaultRunners,
     secrets,
+    configuredSecrets: () => configuredSecretNames(compiled, manifests, llmOptions),
+    nextFire: (task) => scheduler.nextRun(task),
     ...(llm === undefined ? {} : { llm }),
+    chatControl: (run, task, hide) =>
+      bindChatControl(
+        {
+          store,
+          bus,
+          config: () => compiled,
+          cancel: (id): Promise<RunRecord | undefined> => executor.cancel(id),
+        },
+        run,
+        task,
+        hide,
+      ),
+    ...(skills === undefined ? {} : { skills }),
     ...(connectors === undefined ? {} : { connectors }),
     ...(agents === undefined ? {} : { agents }),
     ...(opts.env === undefined ? {} : { env: opts.env }),
@@ -523,10 +577,19 @@ export function createCore(opts: CoreOptions): Core {
     files: string[],
     against: CoreLlmOptions | undefined,
     sandboxes: SandboxCheckContext | undefined,
+    retry: RetryConfig,
   ): TasksLoadResult => {
     let result = loadTasks(files);
     if (result.ok && result.config !== undefined) {
-      result = crossCheck(result, result.config.tasks, against, sandboxes, opts.configFile);
+      result = crossCheck(
+        result,
+        result.config.tasks,
+        against,
+        sandboxes,
+        opts.configFile,
+        retry,
+        skillsProtected,
+      );
     }
     return result;
   };
@@ -547,7 +610,18 @@ export function createCore(opts: CoreOptions): Core {
       }
       const warnings = [
         ...lintIssues(f.config.tasks, result.config.tasks),
+        ...chatAllowlistWarnings(f.config.tasks, result.config.tasks),
+        ...chatConfirmWarnings(f.config.tasks, result.config.tasks),
+        ...chatEventTurnWarnings(f.config.tasks, result.config.tasks),
         ...agentToolWarnings(f.config.tasks, manifests),
+        ...sentEventWarnings(f.config.tasks, manifests),
+        ...chatTaskWarnings(f.config.tasks, manifests),
+        ...(llmOptions === undefined
+          ? []
+          : chatSkillWarnings(f.config.tasks, {
+              configDir: llmOptions.configDir,
+              protected: skillsProtected,
+            })),
       ];
       for (const w of f.locate(warnings)) {
         log.warn('core.config_warning', {
@@ -635,6 +709,7 @@ export function createCore(opts: CoreOptions): Core {
         next.agents ?? agents,
         nextSandbox,
       ),
+      next.defaultRetry ?? defaultRetry,
     );
     if (!result.ok) {
       metrics.configReloads.inc({ result: 'invalid' });
@@ -719,6 +794,7 @@ export function createCore(opts: CoreOptions): Core {
   ): void => {
     tasksFiles = files;
     defaultSandbox = nextSandbox;
+    defaultRetry = next.defaultRetry ?? defaultRetry;
     if (next.llm !== undefined && llm !== undefined) {
       llmOptions = next.llm;
       llm.configure({
@@ -726,6 +802,7 @@ export function createCore(opts: CoreOptions): Core {
         pricing: next.llm.pricing,
         defaults: next.llm.defaults,
         decideDefaults: next.llm.decideDefaults,
+        chatDefaults: next.llm.chatDefaults,
         budgets: next.llm.budgets,
         configDir: next.llm.configDir,
       });
@@ -769,6 +846,7 @@ export function createCore(opts: CoreOptions): Core {
         tasksFiles,
         llmOptions,
         sandboxContext(manifests, agents, defaultSandbox),
+        defaultRetry,
       );
       if (!result.ok) {
         throw new ConfigLoadError(result);
@@ -814,7 +892,7 @@ export function createCore(opts: CoreOptions): Core {
       reloading = run.catch(() => undefined);
       return run;
     },
-    runTask: (name, input) => runTaskManually(bus, store, compiled, name, input),
+    runTask: (name, input, chain) => runTaskManually(bus, store, compiled, name, input, chain),
     cancelRun: (id) => executor.cancel(id),
     listTasks: () => listTasks(taskInfo, compiled),
     pauseTask: (name) => pauseTask(taskInfo, compiled, clock, log, name),
@@ -848,8 +926,23 @@ function crossCheck(
   llm: CoreLlmOptions | undefined,
   sandboxes: SandboxCheckContext | undefined,
   configFile: string | undefined,
+  defaultRetry: RetryConfig,
+  skillsProtected: readonly ProtectedPath[],
 ): TasksLoadResult {
-  const issues = llm === undefined ? [] : checkLlmTasks(tasks, llm);
+  const issues =
+    llm === undefined ? [] : checkLlmTasks(tasks, { ...llm, protected: skillsProtected });
+  if (llm !== undefined) {
+    issues.push(
+      ...checkChatTasks(tasks, {
+        ...llm,
+        chatDefaults: llm.chatDefaults ?? ChatDefaults.parse(undefined),
+        defaultRetry,
+        manifests: sandboxes?.manifests,
+        protected: skillsProtected,
+      }),
+    );
+  }
+  issues.push(...checkChatAllowlists(tasks, tasks));
   const sb = sandboxes === undefined ? undefined : checkSandboxes(tasks, sandboxes);
   issues.push(...(sb?.tasks ?? []));
   if (sandboxes !== undefined) {
@@ -917,4 +1010,33 @@ function diskFree(dir: string): number | undefined {
   } catch {
     return undefined;
   }
+}
+
+/**
+ * Every secret name the configuration references: the tasks' templates, the manifests'
+ * `config` and `env`, the providers' `api_key` and `headers`. A `chat` run redacts their
+ * values from what it records (docs/internal/chat-action.md, "Secrets").
+ */
+function configuredSecretNames(
+  compiled: CompiledConfig,
+  manifests: readonly ConnectorConfig[],
+  llm: CoreLlmOptions | undefined,
+): string[] {
+  const names = new Set<string>();
+  for (const t of compiled.tasks) {
+    for (const n of t.secretNames) {
+      names.add(n);
+    }
+  }
+  for (const m of manifests) {
+    for (const n of collectTemplateRefs({ config: m.config, env: m.env }).secrets) {
+      names.add(n);
+    }
+  }
+  for (const p of Object.values(llm?.providers ?? {})) {
+    for (const n of collectTemplateRefs({ api_key: p.api_key, headers: p.headers }).secrets) {
+      names.add(n);
+    }
+  }
+  return [...names];
 }

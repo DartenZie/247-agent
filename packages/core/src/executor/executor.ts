@@ -1,6 +1,7 @@
 import { setTimeout as sleep } from 'node:timers/promises';
 
 import { workspacePath } from '../actions/agent-workspace.js';
+import { bindChatMetrics } from '../actions/chat-metrics.js';
 import {
   isRetryable,
   NonRetryableError,
@@ -16,6 +17,9 @@ import {
 import type { SandboxConfig, SandboxHost } from '../actions/sandbox.js';
 import { eventView } from '../actions/wait.js';
 import type { EventBus } from '../bus/bus.js';
+import { bindChatAnswer } from '../bus/chat-answer.js';
+import type { ChatControlPort } from '../bus/chat-control.js';
+import { isChatTask, runOrigins } from '../bus/origin.js';
 import {
   compileTask,
   MANUAL_RUN,
@@ -41,7 +45,12 @@ import type { Logger } from '../log.js';
 import { Metrics } from '../metrics.js';
 import { redact, redactions } from '../secrets/redact.js';
 import { SecretError, staticSecrets, type SecretsBackend } from '../secrets/secrets.js';
+import type { SkillsPort } from '../skills/skills.js';
+import { bindNotes } from '../store/chat-notes.js';
+import { bindConversations } from '../store/conversations.js';
+import { bindModelInputs } from '../store/model-inputs.js';
 import type { Store } from '../store/store.js';
+import { bindInspect } from './inspect-port.js';
 import { OutputTail } from './output-tail.js';
 import {
   ACTIVE_STATUSES,
@@ -83,10 +92,28 @@ export interface ExecutorOptions {
    * `secrets.scrub(process.env)`. The daemon passes its own environment scrubbed.
    */
   childEnv?: Record<string, string>;
+  /**
+   * Every secret name the configuration references (tasks, manifests, providers), current
+   * after a reload: a `chat` run redacts their values from what it records.
+   */
+  configuredSecrets?: () => readonly string[];
   /** Model calls for `llm` actions. */
   llm?: LlmPort;
+  /**
+   * Binds the acting port of a `chat` run (`ctx.chatControl`), with the redaction pairs of
+   * every configured secret (`ctx.redactions`).
+   */
+  chatControl?: (
+    run: RunRecord,
+    task: TaskConfig,
+    hide: readonly (readonly [string, string])[],
+  ) => ChatControlPort;
+  /** The skills port of `chat` actions. */
+  skills?: SkillsPort;
   /** ACP sessions for `agent` actions; its `workDir` names `${run.workspace}`. */
   agents?: AgentClients;
+  /** When a task's cron job fires next, for a chat's `list_tasks`; none without it. */
+  nextFire?: (task: string) => Date | null;
   metrics?: Metrics | undefined;
   /**
    * How often a running executor looks in the store for `queued` runs it was never handed
@@ -199,7 +226,9 @@ export function backoffDelay(policy: RetryConfig, attempt: number): number {
 /**
  * Renders a task's `emit` rules (docs/internal/actions.md) into events to publish. Each item
  * of an `each` rule starts its own correlation from `newCorrelation()`; the other rules
- * inherit the trigger's. Throws `NonRetryableError` when a rule cannot be rendered.
+ * inherit the trigger's. `origin` marks every event (a `chat` run's, `bus/origin.ts`);
+ * without it they inherit the trigger's. Throws `NonRetryableError` when a rule cannot be
+ * rendered.
  */
 export function renderEmits(
   rules: readonly EmitRuleConfig[],
@@ -207,6 +236,7 @@ export function renderEmits(
   source: string,
   parentId: string,
   newCorrelation: () => string,
+  origin?: string,
 ): NewEvent[] {
   const out: NewEvent[] = [];
   rules.forEach((rule, i) => {
@@ -234,6 +264,7 @@ export function renderEmits(
           correlation_id: rule.each === undefined ? undefined : newCorrelation(),
           dedup_key: rule.dedup_key === undefined ? undefined : renderText(rule.dedup_key, s),
           payload: rule.payload === undefined ? null : (renderValue(rule.payload, s) as JsonValue),
+          origin,
         });
       }
     } catch (err) {
@@ -324,10 +355,14 @@ export class Executor {
   private readonly sandboxHost: SandboxHost | undefined;
   private defaultRetry: RetryConfig;
   private stopGrace: string;
+  private readonly configuredSecrets: () => readonly string[];
   private readonly secrets: SecretsBackend;
   private readonly connectors: ConnectorClients | undefined;
   private readonly llm: LlmPort | undefined;
+  private readonly chatControl: ExecutorOptions['chatControl'];
+  private readonly skills: SkillsPort | undefined;
   private readonly agents: AgentClients | undefined;
+  private readonly nextFire: ((task: string) => Date | null) | undefined;
   private readonly env: Record<string, string>;
   private readonly childEnv: Record<string, string>;
 
@@ -360,10 +395,14 @@ export class Executor {
     this.sandboxHost = opts.sandboxHost;
     this.defaultRetry = opts.defaultRetry ?? Retry.parse({});
     this.stopGrace = opts.stopGrace ?? '0s';
+    this.configuredSecrets = opts.configuredSecrets ?? (() => []);
     this.secrets = opts.secrets ?? NO_SECRETS;
     this.connectors = opts.connectors;
     this.llm = opts.llm;
+    this.chatControl = opts.chatControl;
+    this.skills = opts.skills;
     this.agents = opts.agents;
+    this.nextFire = opts.nextFire;
     this.env = opts.env ?? {};
     this.childEnv = opts.childEnv ?? this.secrets.scrub(process.env);
     this.metrics = opts.metrics ?? new Metrics();
@@ -741,7 +780,15 @@ export class Executor {
                 event:
                   resume.event_id === null ? undefined : this.store.events.getById(resume.event_id),
               };
-        const performed = await this.perform(current, task, slot, resumeInfo, log, output);
+        const performed = await this.perform(
+          current,
+          task,
+          slot,
+          resumeInfo,
+          log,
+          output,
+          policy.attempts,
+        );
         this.store.attempts.setOutput(run.id, attempt, output.snapshot());
         if (performed === 'cancelled') {
           this.finishCancelled(current, log);
@@ -858,6 +905,7 @@ export class Executor {
     resume: ResumeInfo | undefined,
     log: Logger,
     output: OutputTail,
+    attempts: number,
   ): Promise<Outcome | 'stopped' | 'cancelled' | 'suspended'> {
     if (task === undefined) {
       return fatal(`task "${run.task}" is no longer configured`);
@@ -883,7 +931,11 @@ export class Executor {
     output.addSecrets(secrets);
     // An error message can quote what the command printed (a shell step's stderr tail).
     const hide = redactions(secrets);
-    const timeout = task.config.timeout ?? this.defaultTimeout;
+    // A chat turn has a timeout of its own by default (`defaults.chat.timeout`).
+    const timeout =
+      task.config.timeout ??
+      (isChatTask(task.config) ? this.llm?.chatDefaults.timeout : undefined) ??
+      this.defaultTimeout;
     const attemptController = new AbortController();
     const timer = setTimeout(() => {
       attemptController.abort(new RunTimeoutError(timeout));
@@ -897,8 +949,12 @@ export class Executor {
       env: this.env,
       run: this.runView(run),
     };
+    const chatTask = isChatTask(task.config);
+    const chatHide = chatTask ? this.chatRedactions() : undefined;
     const base: ActionContext = {
       run,
+      attempts,
+      ...(chatHide !== undefined ? { redactions: chatHide } : {}),
       event,
       task: task.config,
       signal,
@@ -913,8 +969,28 @@ export class Executor {
       sandbox: this.defaultSandbox,
       sandboxHost: this.sandboxHost,
       llm: this.llm,
+      skills: this.skills,
       agents: this.agents,
       transcripts: this.store.transcripts,
+      conversations: bindConversations(this.store.conversations, run, {
+        connectorNames: () => this.connectors?.names() ?? [],
+        now: () => this.clock.now().toISOString(),
+      }),
+      ...(chatTask
+        ? {
+            modelInputs: bindModelInputs(this.store.modelInputs, run.id, {
+              hide: () => [...(chatHide ?? []), ...hide].sort((a, b) => b[0].length - a[0].length),
+              now: () => this.clock.now().toISOString(),
+              onError: (err) => {
+                log.warn('chat.input_not_recorded', { error: redact(errorMessage(err), hide) });
+              },
+            }),
+            chatMetrics: bindChatMetrics(this.metrics, run.task),
+            inspect: bindInspect(this.store, this.config, this.nextFire),
+            notes: bindNotes(this.store.state, () => this.clock.now().toISOString()),
+            ...this.chatPorts(run, task.config, chatHide ?? []),
+          }
+        : {}),
       output,
       suspend: (spec, data) => this.suspend(run, trigger, spec, data, log),
       resume,
@@ -946,6 +1022,41 @@ export class Executor {
     } finally {
       clearTimeout(timer);
     }
+  }
+
+  /**
+   * The redaction pairs of every configured secret that resolves. A name that does not
+   * resolve is skipped; the error, which may describe the backend, is not kept.
+   */
+  private chatRedactions(): [string, string][] {
+    const values: Record<string, string> = {};
+    for (const name of this.configuredSecrets()) {
+      try {
+        Object.assign(values, this.secrets.resolve([name]));
+      } catch {
+        // not resolvable now: nothing to redact under that name
+      }
+    }
+    return redactions(values);
+  }
+
+  /** The acting and answering ports of a `chat` run; none without the acting binder. */
+  private chatPorts(
+    run: RunRecord,
+    task: TaskConfig,
+    hide: readonly (readonly [string, string])[],
+  ): Pick<ActionContext, 'chatControl' | 'chatAnswer'> {
+    if (this.chatControl === undefined) {
+      return {};
+    }
+    const chatControl = this.chatControl(run, task, hide);
+    const chatAnswer = bindChatAnswer(
+      { store: this.store, bus: this.bus, config: this.config, connectors: this.connectors },
+      run,
+      task,
+      chatControl,
+    );
+    return { chatControl, chatAnswer };
   }
 
   /**
@@ -1001,12 +1112,13 @@ export class Executor {
     log: Logger,
   ): void {
     const source = taskSource(run.task);
+    const trigger = this.store.events.getById(run.event_id);
+    const origins = runOrigins(task?.config, this.waitOrigin(run, trigger));
     let emitted: NewEvent[] = [];
     let updates: ReturnType<typeof renderStateUpdates> = [];
     let final = outcome;
     if (outcome.ok && task !== undefined) {
       try {
-        const trigger = this.store.events.getById(run.event_id);
         const scope: TemplateScope = {
           event: trigger === undefined ? null : eventView(contextEvent(trigger)),
           result: outcome.result,
@@ -1014,8 +1126,13 @@ export class Executor {
           env: this.env,
           run: this.runView(run),
         };
-        emitted = renderEmits(task.config.emit ?? [], scope, source, run.event_id, () =>
-          newId('cor', this.clock.now()),
+        emitted = renderEmits(
+          task.config.emit ?? [],
+          scope,
+          source,
+          run.event_id,
+          () => newId('cor', this.clock.now()),
+          origins.emit,
         );
         updates = renderStateUpdates(task.config.state_updates, scope);
       } catch (err) {
@@ -1045,6 +1162,7 @@ export class Executor {
           type: `task.${run.task}.succeeded`,
           source,
           parent_id: run.event_id,
+          origin: origins.lifecycle,
           payload: { run_id: run.id, task: run.task, result: final.result },
         });
         for (const e of emitted) {
@@ -1064,6 +1182,7 @@ export class Executor {
           type: `task.${run.task}.failed`,
           source,
           parent_id: run.event_id,
+          origin: origins.lifecycle,
           payload: { run_id: run.id, task: run.task, error: final.error, attempt: run.attempt },
         });
       }
@@ -1084,6 +1203,12 @@ export class Executor {
    */
   private finishCancelled(run: RunRecord, log: Logger): void {
     const finishedAt = this.clock.now().toISOString();
+    // Read before the pin is cleared below; a queued run has none yet.
+    const pinned = this.store.runs.config(run.id) as TaskConfig | undefined;
+    const origins = runOrigins(
+      pinned ?? this.config().byName.get(run.task)?.config,
+      this.waitOrigin(run, this.store.events.getById(run.event_id)),
+    );
     this.store.transaction(() => {
       this.store.waits.delete(run.id);
       this.store.runs.setProgress(run.id, null);
@@ -1101,6 +1226,7 @@ export class Executor {
         type: `task.${run.task}.cancelled`,
         source: taskSource(run.task),
         parent_id: run.event_id,
+        origin: origins.lifecycle,
         payload: {
           run_id: run.id,
           task: run.task,
@@ -1143,6 +1269,17 @@ export class Executor {
         Math.max(0, (Date.parse(finishedAt) - queuedAt) / 1000),
       );
     }
+  }
+
+  /**
+   * The origin a chat-origin event that ended one of the run's waits gave it, when its
+   * trigger has none (`runOrigins`); kept in `runs.wait_origin` across waits, retries and
+   * restarts.
+   */
+  private waitOrigin(run: RunRecord, trigger: EventRecord | undefined): string | undefined {
+    return trigger === undefined || trigger.origin === null
+      ? this.store.runs.waitOrigin(run.id)
+      : undefined;
   }
 
   /** The `run` template scope: ids, attempt, and where an `agent` run's workspace is. */

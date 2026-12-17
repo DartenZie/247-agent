@@ -9,8 +9,24 @@ import {
 } from '../actions/sandbox.js';
 import { netProxySocket } from '../actions/sandbox-net.js';
 import type { AgentActionConfig } from '../actions/agent.js';
+import {
+  listsTask,
+  RUN_OUTCOMES,
+  takenOutcomes,
+  triggerTypes,
+  typePatternsOverlap,
+} from '../actions/chat-allow.js';
+import type { ChatActionConfig } from '../actions/chat.js';
+import {
+  chatContextSettings,
+  contextConflicts,
+  writtenContextSizes,
+  type ChatDefaultsConfig,
+} from '../actions/chat-config.js';
 import type { ShellActionConfig } from '../actions/shell.js';
 import { socketPathProblem } from '../api/socket-path.js';
+import { compileNamePattern, compileTypePattern, isTypePattern } from '../expr/glob.js';
+import { compileFilter } from '../expr/jmespath.js';
 import {
   DecideDefaults,
   type DecideDefaultsConfig,
@@ -18,9 +34,11 @@ import {
   type ProviderConfigParsed,
 } from '../llm/config.js';
 import type { PricingTable } from '../llm/pricing.js';
+import { protectedFileProblemSync } from '../skills/read.js';
+import { checkSkillDirs, skillDirWarnings } from '../skills/skills.js';
 import type { ConnectorConfig } from './connector.js';
 import type { ConfigIssue } from './load.js';
-import type { TaskConfig } from './schema.js';
+import type { RetryConfig, TaskConfig } from './schema.js';
 import { taskActions } from './walk.js';
 
 export interface LlmCheckContext {
@@ -31,6 +49,11 @@ export interface LlmCheckContext {
   decideDefaults?: DecideDefaultsConfig | undefined;
   /** The agent.yaml directory, which `system_file` is relative to. */
   configDir: string;
+  /**
+   * What no skill directory may hold and no `system_file` or result schema may be
+   * (`skillProtectedPaths`): a prompt is sent to a model provider. None when omitted.
+   */
+  protected?: readonly ProtectedPath[] | undefined;
 }
 
 /** True when `target` is `dir` itself or inside it. */
@@ -50,14 +73,9 @@ export function checkLlmTasks(tasks: readonly TaskConfig[], ctx: LlmCheckContext
   const issues: ConfigIssue[] = [];
   const decideDefaults = ctx.decideDefaults ?? DecideDefaults.parse({});
   const fileUnder = (field: string, relative: string, path: string): void => {
-    const abs = resolve(ctx.configDir, relative);
-    if (!isInside(ctx.configDir, abs)) {
-      issues.push({
-        path,
-        message: `${field} must stay under the config directory ${ctx.configDir}`,
-      });
-    } else if (!existsSync(abs) || !statSync(abs).isFile()) {
-      issues.push({ path, message: `${field} not found: ${abs}` });
+    const issue = fileUnderIssue(ctx, field, relative, path);
+    if (issue !== undefined) {
+      issues.push(issue);
     }
   };
   tasks.forEach((task, i) => {
@@ -144,6 +162,222 @@ export function checkLlmTasks(tasks: readonly TaskConfig[], ctx: LlmCheckContext
 }
 
 /**
+ * An issue unless `relative` names a file under the config directory that is none of the
+ * protected paths: its content goes to a model provider.
+ */
+function fileUnderIssue(
+  ctx: Pick<LlmCheckContext, 'configDir' | 'protected'>,
+  field: string,
+  relative: string,
+  path: string,
+): ConfigIssue | undefined {
+  const abs = resolve(ctx.configDir, relative);
+  if (!isInside(ctx.configDir, abs)) {
+    return { path, message: `${field} must stay under the config directory ${ctx.configDir}` };
+  }
+  if (!existsSync(abs) || !statSync(abs).isFile()) {
+    return { path, message: `${field} not found: ${abs}` };
+  }
+  const problem = protectedFileProblemSync(abs, ctx.protected ?? []);
+  if (problem !== undefined) {
+    return {
+      path,
+      message: `${field} "${relative}" ${problem}, which is never sent to a model: name a prompt file of its own`,
+    };
+  }
+  return undefined;
+}
+
+/** What `checkChatTasks` judges a `chat` task against. */
+export interface ChatCheckContext extends LlmCheckContext {
+  /** `defaults.chat`. */
+  chatDefaults: ChatDefaultsConfig;
+  /** `defaults.retry`: the policy of a task without `retry`. */
+  defaultRetry: RetryConfig;
+  /** The manifests; undefined when they are not at hand (one failed to load), so not checked. */
+  manifests?: readonly ConnectorConfig[] | undefined;
+}
+
+/**
+ * A `chat` action's window and compaction, its own fields merged over `defaults.chat`: sizes
+ * that contradict each other, and a summary model without a price.
+ */
+function contextIssues(
+  own: Parameters<typeof chatContextSettings>[0],
+  ctx: ChatCheckContext,
+  providerType: string | undefined,
+  at: (field: string) => string,
+): ConfigIssue[] {
+  const c = chatContextSettings(own, ctx.chatDefaults.context);
+  const issues: ConfigIssue[] = contextConflicts(
+    writtenContextSizes(own, ctx.chatDefaults.context),
+  ).map((i) => ({
+    path: at(`context.${i.path}`),
+    message: `${i.message} (with defaults.chat.context for what the action leaves out)`,
+  }));
+  if (providerType !== undefined && !ctx.pricing.has(c.summary_model)) {
+    issues.push({
+      path: at('context.summary_model'),
+      message: `no price for summary model "${c.summary_model}" (type ${providerType}): add a pricing entry in agent.yaml`,
+    });
+  }
+  return issues;
+}
+
+/** The tool-use providers: only the Anthropic adapter has `converse`. */
+const TOOL_USE_TYPES: readonly string[] = ['anthropic'];
+
+/**
+ * A `chat` task (docs/internal/chat-action.md) that the tasks file alone cannot judge: its
+ * provider exists and is of a type with tool use, its model has a price, its `system_file`
+ * exists under the config directory, its `skills` are skill directories that hold none of
+ * the protected paths and have distinct names (`checkSkillDirs`), its retry policy (its own
+ * or `defaults.retry`) has at least 2 attempts, and its connector is a process `stdio`
+ * connector that allows `send`.
+ * Run at daemon start, on reload and by `oa validate agent.yaml`.
+ */
+export function checkChatTasks(tasks: readonly TaskConfig[], ctx: ChatCheckContext): ConfigIssue[] {
+  const issues: ConfigIssue[] = [];
+  tasks.forEach((task, i) => {
+    const a = task.action;
+    if (a.kind !== 'chat') {
+      return;
+    }
+    const at = (field: string): string => `tasks[${String(i)}].action.${field}`;
+    const providerName = a.provider ?? ctx.chatDefaults.provider ?? ctx.defaults.provider;
+    const model = a.model ?? ctx.chatDefaults.model;
+    const provider = providerName === undefined ? undefined : ctx.providers[providerName];
+    if (providerName === undefined) {
+      issues.push({
+        path: at('provider'),
+        message:
+          'no provider: set action.provider, or defaults.chat.provider or defaults.llm.provider in agent.yaml',
+      });
+    } else if (provider === undefined) {
+      issues.push({
+        path: at('provider'),
+        message: `unknown provider "${providerName}" (not in providers: of agent.yaml)`,
+      });
+    } else if (!TOOL_USE_TYPES.includes(provider.type)) {
+      issues.push({
+        path: at('provider'),
+        message: `chat needs a provider with tool use (type anthropic); "${providerName}" is type ${provider.type}`,
+      });
+    } else if (!ctx.pricing.has(model)) {
+      issues.push({
+        path: at('model'),
+        message: `no price for model "${model}" on provider "${providerName}" (type ${provider.type}): add a pricing entry in agent.yaml`,
+      });
+    }
+    issues.push(...contextIssues(a.context, ctx, provider?.type, at));
+    if (a.system_file !== undefined) {
+      const issue = fileUnderIssue(ctx, 'system_file', a.system_file, at('system_file'));
+      if (issue !== undefined) {
+        issues.push(issue);
+      }
+    }
+    if (a.skills !== undefined) {
+      issues.push(
+        ...checkSkillDirs(
+          a.skills,
+          { configDir: ctx.configDir, protected: ctx.protected ?? [] },
+          at('skills'),
+        ),
+      );
+    }
+    if (task.retry === undefined && ctx.defaultRetry.attempts < 2) {
+      issues.push({
+        path: `tasks[${String(i)}].retry`,
+        message: `a chat task needs retry.attempts of at least 2, so a turn a restart cut short is finished; defaults.retry has ${String(ctx.defaultRetry.attempts)}: set retry on the task`,
+      });
+    }
+    if (ctx.manifests === undefined) {
+      return;
+    }
+    const m = ctx.manifests.find((x) => x.name === a.connector);
+    if (m === undefined) {
+      issues.push({ path: at('connector'), message: `unknown connector "${a.connector}"` });
+    } else if (m.transport !== 'stdio' || m.builtin !== undefined) {
+      issues.push({
+        path: at('connector'),
+        message: `connector "${m.name}" serves no ops (${m.builtin === undefined ? `transport ${m.transport}` : `built-in ${m.builtin}`}); a chat task posts its replies with send`,
+      });
+    } else if (m.ops.length > 0 && !m.ops.includes('send')) {
+      issues.push({
+        path: at('connector'),
+        message: `connector "${m.name}" (${m.file}) does not allow send, which a chat task posts its replies with`,
+      });
+    } else if ((a.confirm ?? []).length > 0 && m.ops.length > 0 && !m.ops.includes('ask')) {
+      issues.push({
+        path: at('confirm'),
+        message: `connector "${m.name}" (${m.file}) does not allow ask, which confirm posts its question with`,
+      });
+    }
+  });
+  return issues;
+}
+
+/**
+ * Warnings, not errors, about a `chat` task's `skills`: a description longer than the
+ * index shows (`skillDirWarnings`). Run by `oa validate agent.yaml` and logged by the core.
+ */
+export function chatSkillWarnings(
+  tasks: readonly TaskConfig[],
+  ctx: { configDir: string; protected: readonly ProtectedPath[] },
+): ConfigIssue[] {
+  return tasks.flatMap((task, i) =>
+    task.action.kind === 'chat' && task.action.skills !== undefined
+      ? skillDirWarnings(task.action.skills, ctx, `tasks[${String(i)}].action.skills`).map((w) => ({
+          ...w,
+          task: task.name,
+        }))
+      : [],
+  );
+}
+
+/**
+ * Warnings, not errors, about a `chat` task's connector: without `typing` in its ops the chat
+ * shows no typing indicator during a turn, and without `emit_sent: true` in its config what
+ * other tasks post to the chat is not part of the conversation. Connectors `checkChatTasks`
+ * refuses get no warning. Run by `oa validate agent.yaml` and logged by the core in
+ * `activate()`.
+ */
+export function chatTaskWarnings(
+  tasks: readonly TaskConfig[],
+  manifests: readonly ConnectorConfig[],
+): ConfigIssue[] {
+  const out: ConfigIssue[] = [];
+  tasks.forEach((task, i) => {
+    const a = task.action;
+    if (a.kind !== 'chat') {
+      return;
+    }
+    const m = manifests.find((x) => x.name === a.connector);
+    if (m?.transport !== 'stdio' || m.builtin !== undefined) {
+      return;
+    }
+    const path = `tasks[${String(i)}].action.connector`;
+    if (m.ops.length > 0 && !m.ops.includes('typing')) {
+      out.push({
+        path,
+        task: task.name,
+        message: triggerTypes(task).some((t) => t !== 'chat.message')
+          ? `connector "${m.name}" (${m.file}) does not allow typing: the chat shows no typing indicator, and an event whose chain did not begin in a chat fails its turn, since the connector's default chat is unknown`
+          : `connector "${m.name}" (${m.file}) does not allow typing: the chat shows no typing indicator while a turn runs`,
+      });
+    }
+    if (m.config.emit_sent !== true) {
+      out.push({
+        path,
+        task: task.name,
+        message: `connector "${m.name}" (${m.file}) has no emit_sent: true in its config: what other tasks post to the chat is not part of the conversation`,
+      });
+    }
+  });
+  return out;
+}
+
+/**
  * An `agent` task's `mcp_servers` (§5.4, §6) name process connectors that serve ops
  * (`transport: stdio`), and any ops they list are in the manifest's own `ops` when it
  * has some: the tool bridge serves nothing else. Run with the manifests at daemon start,
@@ -196,6 +430,17 @@ export function agentToolWarnings(
   agentActions(tasks).forEach(({ action: a, at, task }) => {
     a.mcp_servers.forEach((grant, j) => {
       const m = manifests.find((x) => x.name === grant.connector);
+      const explicit = EXPLICIT_GRANT_OPS[m?.exec?.[0] ?? ''] ?? [];
+      for (const op of grant.ops.filter((o) => explicit.includes(o))) {
+        out.push({
+          path: `${at}.mcp_servers[${String(j)}].ops`,
+          task: task.name,
+          message:
+            `the agent may call "${op}" of connector "${grant.connector}", which acts in the ` +
+            'name of any user its caller names (answering a question in the name of any user, ' +
+            'approvers included); leave it out unless the agent must do that',
+        });
+      }
       if (
         m?.transport !== 'stdio' ||
         m.builtin !== undefined ||
@@ -213,6 +458,65 @@ export function agentToolWarnings(
           'the ops in the manifest or in this grant',
       });
     });
+  });
+  return out;
+}
+
+/**
+ * The ops of the bundled connectors that list themselves for an explicit grant only
+ * (`EXPLICIT_GRANT_META_KEY`, `connectors/mcp-bridge.ts`), by launcher: an agent grant that
+ * names one is warned about, since the op acts in the name of whoever its caller names.
+ * The bridge enforces the marks at run time; this table only lets `oa validate` see them
+ * without starting the connector (`crosscheck.test.ts` keeps it equal to the marks).
+ */
+export const EXPLICIT_GRANT_OPS: Readonly<Record<string, readonly string[]>> = {
+  '247-agent-connector-chat': ['answer'],
+};
+
+/** The event the chat connector emits for each message it posts, with `emit_sent: true`. */
+const SENT_EVENT = 'chat.sent';
+
+/**
+ * Warns about an event trigger whose wildcard pattern matches `chat.sent` while a
+ * connector's config has `emit_sent: true`. A connector event has no parent, so a task on
+ * `chat.*` that also posts would start itself with every message it sends, and neither
+ * the depth guard nor the chain cap would see a chain. An exact `chat.sent` trigger is
+ * taken as meant. A trigger `filter` does not clear the warning: whether it keeps
+ * `chat.sent` out cannot be told without running it. Run by `oa validate agent.yaml` and logged by the core in `activate()`.
+ */
+export function sentEventWarnings(
+  tasks: readonly TaskConfig[],
+  manifests: readonly ConnectorConfig[],
+): ConfigIssue[] {
+  const emitting = manifests.filter((m) => m.config.emit_sent === true).map((m) => m.name);
+  if (emitting.length === 0) {
+    return [];
+  }
+  const by = emitting.map((n) => `"${n}"`).join(', ');
+  const out: ConfigIssue[] = [];
+  tasks.forEach((task, i) => {
+    const t = task.trigger;
+    if (t.kind !== 'event') {
+      return;
+    }
+    const patterns =
+      t.type !== undefined
+        ? [{ p: t.type, path: 'type' }]
+        : (t.type_any ?? []).map((p, j) => ({ p, path: `type_any[${String(j)}]` }));
+    for (const { p, path } of patterns) {
+      if (!isTypePattern(p) || !compileTypePattern(p)(SENT_EVENT)) {
+        continue;
+      }
+      out.push({
+        path: `tasks[${String(i)}].trigger.${path}`,
+        task: task.name,
+        message:
+          `"${p}" matches ${SENT_EVENT}, which connector ${by} emits for every message it ` +
+          'posts (emit_sent: true): if this task posts through it, every message starts the ' +
+          'task again, and neither limits.max_event_depth nor limits.max_runs_per_chain ' +
+          'stops that; list the types the task needs instead of the wildcard',
+      });
+    }
   });
   return out;
 }
@@ -439,4 +743,294 @@ function checkShellSandboxes(
       }
     }
   });
+}
+
+/**
+ * A `chat` action's `tasks` (docs/tasks/chat.md, "Starting things from chat") judged against
+ * every configured task (`all`, across files): an entry without `*` must name a task, and
+ * not a `chat` task (itself included) or one with `chat: false`, which chat can never start.
+ * Run at daemon start, on reload and by `oa validate agent.yaml`.
+ */
+export function checkChatAllowlists(
+  tasks: readonly TaskConfig[],
+  all: readonly TaskConfig[],
+): ConfigIssue[] {
+  const byName = new Map(all.map((t) => [t.name, t]));
+  const issues: ConfigIssue[] = [];
+  tasks.forEach((task, i) => {
+    const a = task.action;
+    if (a.kind !== 'chat') {
+      return;
+    }
+    (a.tasks ?? []).forEach((entry, j) => {
+      if (entry.includes('*')) {
+        return;
+      }
+      const path = `tasks[${String(i)}].action.tasks[${String(j)}]`;
+      const named = byName.get(entry);
+      if (named === undefined) {
+        issues.push({ path, message: `unknown task "${entry}"` });
+      } else if (named.action.kind === 'chat') {
+        issues.push({
+          path,
+          message: `"${entry}" is a chat task: chat never starts a chat task, itself included`,
+        });
+      } else if (named.chat === false) {
+        issues.push({
+          path,
+          message: `task "${entry}" sets chat: false: chat can never start it; remove one or the other`,
+        });
+      }
+    });
+  });
+  return issues;
+}
+
+/**
+ * Warnings about a `chat` action's `tasks`: a pattern that names no task chat could start
+ * (every match is a chat task or has `chat: false`, or nothing matches). And about its
+ * `confirm`: an entry that names no task chat may start (one `tasks` lists, not a chat task,
+ * without `chat: false`), so it never asks anything.
+ */
+export function chatAllowlistWarnings(
+  tasks: readonly TaskConfig[],
+  all: readonly TaskConfig[],
+): ConfigIssue[] {
+  const out: ConfigIssue[] = [];
+  tasks.forEach((task, i) => {
+    const a = task.action;
+    if (a.kind !== 'chat') {
+      return;
+    }
+    (a.tasks ?? []).forEach((entry, j) => {
+      if (!entry.includes('*')) {
+        return;
+      }
+      const startable = all.filter(
+        (t) => compileNamePattern(entry)(t.name) && t.action.kind !== 'chat' && t.chat !== false,
+      );
+      if (startable.length === 0) {
+        out.push({
+          path: `tasks[${String(i)}].action.tasks[${String(j)}]`,
+          task: task.name,
+          message: `"${entry}" names no task chat could start`,
+        });
+      }
+    });
+    (a.confirm ?? []).forEach((entry, j) => {
+      const matches = compileNamePattern(entry);
+      if (!all.some((t) => matches(t.name) && chatReaches(a, t))) {
+        out.push({
+          path: `tasks[${String(i)}].action.confirm[${String(j)}]`,
+          task: task.name,
+          message: `"${entry}" in confirm names no task chat may start, through run_task or an event it may publish (not a chat task, no chat: false): it does nothing`,
+        });
+      }
+    });
+  });
+  return out;
+}
+
+/** Whether the chat action `a` lets `run_task` start `t` (its `tasks`, no chat task, no veto). */
+function chatRuns(a: ChatActionConfig, t: TaskConfig): boolean {
+  return listsTask(a.tasks ?? [], t.name) && t.action.kind !== 'chat' && t.chat !== false;
+}
+
+/** The `events` pattern of `a` that overlaps a type `t`'s trigger takes, with that type. */
+function chatEventStarts(
+  a: ChatActionConfig,
+  t: TaskConfig,
+): { pattern: number; type: string } | undefined {
+  if (t.action.kind === 'chat' || t.chat === false) {
+    return undefined;
+  }
+  for (const [pattern, p] of (a.events ?? []).entries()) {
+    const type = triggerTypes(t).find((x) => typePatternsOverlap(p, x));
+    if (type !== undefined) {
+      return { pattern, type };
+    }
+  }
+  return undefined;
+}
+
+/** Whether chat may start `t` at all: by `run_task`, or by an event `emit_event` may publish. */
+function chatReaches(a: ChatActionConfig, t: TaskConfig): boolean {
+  return chatRuns(a, t) || chatEventStarts(a, t) !== undefined;
+}
+
+/**
+ * Warnings about a `chat` action's `confirm` (docs/tasks/chat.md, "Confirming with a tap"):
+ * - an `events` pattern overlaps the trigger of a task under `confirm`: `emit_event`
+ *   publishes no event that would start it, so those types are refused unless the
+ *   trigger's filter leaves the task out;
+ * - one step removed, which the daemon does not refuse: a task chat may start without a
+ *   tap (by `run_task` or an event) publishes, by `emit` or as its outcome, a type the
+ *   trigger of a task under `confirm` takes. Only the types are judged, not filters or
+ *   `when`. `chat: false` on the confirmed task closes every path.
+ */
+export function chatConfirmWarnings(
+  tasks: readonly TaskConfig[],
+  all: readonly TaskConfig[],
+): ConfigIssue[] {
+  const out: ConfigIssue[] = [];
+  tasks.forEach((task, i) => {
+    const a = task.action;
+    if (a.kind !== 'chat' || (a.confirm ?? []).length === 0) {
+      return;
+    }
+    const confirm = a.confirm ?? [];
+    const guarded = all.filter(
+      (t) => listsTask(confirm, t.name) && t.action.kind !== 'chat' && t.chat !== false,
+    );
+    for (const u of guarded) {
+      const hit = chatEventStarts(a, u);
+      if (hit !== undefined) {
+        out.push({
+          path: `tasks[${String(i)}].action.events[${String(hit.pattern)}]`,
+          task: task.name,
+          message: `"${a.events?.[hit.pattern] ?? ''}" matches ${hit.type}, the trigger of task "${u.name}" in confirm: emit_event publishes no such event unless the filter leaves "${u.name}" out; list narrower types`,
+        });
+      }
+    }
+    const free = all.filter((t) => !listsTask(confirm, t.name) && chatReaches(a, t));
+    for (const u of guarded) {
+      const entry = confirm.findIndex((p) => compileNamePattern(p)(u.name));
+      const matchers = triggerTypes(u).map((p) => compileTypePattern(p));
+      for (const t of free) {
+        const published = [
+          ...(t.emit ?? []).map((r) => r.type),
+          ...RUN_OUTCOMES.map((o) => `task.${t.name}.${o}`),
+        ];
+        const type = published.find((x) => matchers.some((m) => m(x)));
+        if (type !== undefined) {
+          out.push({
+            path: `tasks[${String(i)}].action.confirm[${String(entry)}]`,
+            task: task.name,
+            message: `task "${u.name}" in confirm also starts on ${type}, which task "${t.name}" publishes, and chat may start "${t.name}" without a tap: that path asks nothing. Give "${u.name}" chat: false to close every path from chat`,
+          });
+          break;
+        }
+      }
+    }
+  });
+  return out;
+}
+
+/**
+ * Samples of the daemon's own events a chat trigger may name, with the payload the daemon
+ * gives them, to try the trigger's filter on: their shape is known, so a filter that throws
+ * on one throws on every real one.
+ */
+function sampleEvents(pattern: string): { type: string; source: string; payload: object }[] {
+  const concrete = pattern.replaceAll('*', 'x');
+  const name = concrete.split('.')[1] ?? 'x';
+  const m = /^task\.[^.]+\.(succeeded|failed|cancelled)$/.exec(concrete);
+  if (m !== null) {
+    const base = { run_id: 'run_x', task: name };
+    const payload =
+      m[1] === 'succeeded'
+        ? { ...base, result: null }
+        : m[1] === 'failed'
+          ? { ...base, error: 'x', attempt: 1 }
+          : { ...base, previous_status: 'running', attempt: 1 };
+    return [{ type: concrete, source: `task:${name}`, payload }];
+  }
+  if (concrete === 'chat.refused') {
+    return [
+      {
+        type: concrete,
+        source: 'core',
+        payload: {
+          task: 'x',
+          event_id: 'evt_x',
+          event_type: 'x.y',
+          origin: 'chat:x',
+          run_id: null,
+        },
+      },
+    ];
+  }
+  return [];
+}
+
+/**
+ * Warnings about what a `chat` task's event turns and tools can do
+ * (docs/tasks/chat.md, "Starting things from chat" and "Event turns"):
+ * - its trigger filter throws on one of the daemon's events the trigger names, so those
+ *   events never open a turn (a filter written for `chat.message` alone);
+ * - it lists `tasks` and its trigger takes none of their outcomes, so a run still going when
+ *   `run_task` stops waiting is never reported;
+ * - an `events` pattern matches what a `wait` of a task without `chat: false` waits for:
+ *   chat could give that approval itself.
+ */
+export function chatEventTurnWarnings(
+  tasks: readonly TaskConfig[],
+  all: readonly TaskConfig[],
+): ConfigIssue[] {
+  const out: ConfigIssue[] = [];
+  tasks.forEach((task, i) => {
+    const a = task.action;
+    if (a.kind !== 'chat') {
+      return;
+    }
+    const at = `tasks[${String(i)}]`;
+    const trigger = task.trigger;
+    if (trigger.kind === 'event' && trigger.filter !== undefined) {
+      let filter: ReturnType<typeof compileFilter> | undefined;
+      try {
+        filter = compileFilter(trigger.filter);
+      } catch {
+        filter = undefined;
+      }
+      for (const sample of triggerTypes(task).flatMap(sampleEvents)) {
+        try {
+          filter?.evaluate({ id: 'evt_x', ...sample, parent_id: null, depth: 1, origin: null });
+        } catch (err) {
+          out.push({
+            path: `${at}.trigger.filter`,
+            task: task.name,
+            message: `the filter fails on a ${sample.type} event (${(err as Error).message}), so those events never open a turn: guard what is meant for messages, as in type != 'chat.message' || …`,
+          });
+          break;
+        }
+      }
+    }
+    const listed = (a.tasks ?? []).length > 0;
+    if (listed) {
+      const startable = all.filter(
+        (t) =>
+          (a.tasks ?? []).some((p) => compileNamePattern(p)(t.name)) &&
+          t.action.kind !== 'chat' &&
+          t.chat !== false,
+      );
+      if (
+        startable.length > 0 &&
+        startable.every((t) => takenOutcomes(task, t.name).length === 0)
+      ) {
+        out.push({
+          path: `${at}.trigger`,
+          task: task.name,
+          message:
+            'the trigger takes none of the outcomes of the tasks chat may start (task.<name>.succeeded, .failed, .cancelled): a run still going when run_task stops waiting is never reported',
+        });
+      }
+    }
+    (a.events ?? []).forEach((pattern, j) => {
+      for (const other of all) {
+        if (other.chat === false) {
+          continue;
+        }
+        for (const { action } of taskActions(other, 'action')) {
+          if (action.kind === 'wait' && typePatternsOverlap(pattern, action.for.type)) {
+            out.push({
+              path: `${at}.action.events[${String(j)}]`,
+              task: task.name,
+              message: `"${pattern}" matches ${action.for.type}, which task "${other.name}" waits for: chat could end that wait itself, such as an approval; give "${other.name}" chat: false, or list narrower types`,
+            });
+          }
+        }
+      }
+    });
+  });
+  return out;
 }

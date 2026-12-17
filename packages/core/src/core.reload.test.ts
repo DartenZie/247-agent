@@ -56,6 +56,7 @@ const keepAll: RetentionPolicy = {
   runsMs: undefined,
   ledgerMs: undefined,
   workspacesMs: undefined,
+  conversationsMs: undefined,
   intervalMs: 60 * 60 * 1000,
 };
 const eventsFor1d: RetentionPolicy = { ...keepAll, eventsMs: DAY_MS };

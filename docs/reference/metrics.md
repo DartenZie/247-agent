@@ -58,6 +58,11 @@ All names start with `oa_`. Histograms use the buckets 0.01, 0.05, 0.1, 0.5, 1, 
 | `oa_config_reloads_total` | counter | `result` (`ok`, `invalid`, `failed`) | reloads by outcome |
 | `oa_events_published_total` | counter | `type`, `result` (`inserted`, `duplicate`) | events published, and whether they were stored or dropped as duplicates |
 | `oa_events_dropped_total` | counter | `reason` (`depth`, `chain_runs`) | events that started no run: past `limits.max_event_depth`, or in a chain that reached `limits.max_runs_per_chain` |
+| `oa_events_vetoed_total` | counter | `task`, `kind` (`run`, `wait`) | events whose chain began in chat that a task with `chat: false` refused: no run started, or a wait not ended |
+| `oa_chat_turns_total` | counter | `task`, `kind` (`user`, `event`) | turns of a `chat` task that ended: with a reply, a fixed message, or ended by the daemon before a model call. `user` for a turn a person's message opened, `event` for one that reports an event |
+| `oa_chat_tool_calls_total` | counter | `task`, `tool`, `outcome` (`ok`, `refused`, `invalid`, `unknown`, `error`) | tool calls of `chat` turns; `tool` is `other` for a tool the model named that the turn did not offer |
+| `oa_chat_refusals_total` | counter | `task`, `reason` (`tool`, `limit`, `budget`, `model`) | what a `chat` turn refused or was refused: a tool refused a call, a call past `max_tool_calls`, a budget refused a model call (the budget message), the model refused to answer (the refusal message) |
+| `oa_chat_compactions_total` | counter | `task`, `outcome` (`ok`, `budget`, `failed`) | compactions of chat conversations; `budget` when a budget refused the summary call, `failed` for any other failure. Neither fails the turn |
 | `oa_dispatch_failures_total` | counter | none | dispatcher passes that failed, for example on a database error; events wait until a pass succeeds |
 | `oa_runs_queued_total` | counter | `task` | runs created |
 | `oa_run_attempts_total` | counter | `task` | attempts started, retries included |
@@ -83,7 +88,7 @@ All names start with `oa_`. Histograms use the buckets 0.01, 0.05, 0.1, 0.5, 1, 
 | `oa_model_cost_below_table_usd_total` | counter | `provider`, `model`, `task` | USD by which the table price exceeded the reported cost on those calls |
 | `oa_model_spend_today_usd` | gauge, at scrape | | dollars ledgered since 00:00 UTC |
 | `oa_model_daily_budget_usd` | gauge, at scrape | | `budgets.daily_usd`; absent when unset |
-| `oa_budget_exceeded_total` | counter | `scope` (`daily`, `task`) | calls refused or runs failed over a budget |
+| `oa_budget_exceeded_total` | counter | `scope` (`daily`, `task`, `task_daily`) | calls refused or runs failed over a budget: the global daily cap, a run's budget, or a `chat` task's `budget.daily_usd` |
 | `oa_llm_batches_total` | counter | `provider`, `status` (`submitted`, `succeeded`, `errored`, `expired`, `canceled`, `abandoned`, `poll_failed`) | Message Batches requests by what happened |
 | `oa_llm_batches_pending` | gauge, at scrape | | batches submitted and not settled |
 | `oa_connector_up` | gauge, at scrape | `connector`, `transport` | 1 when the connector is up; a built-in poller is always 1 |
@@ -93,7 +98,7 @@ All names start with `oa_`. Histograms use the buckets 0.01, 0.05, 0.1, 0.5, 1, 
 | `oa_connector_op_duration_seconds` | histogram | `connector`, `op` | seconds per operation call |
 | `oa_connector_health_checks_total` | counter | `connector`, `result` (`ok`, `failed`) | health pings |
 | `oa_sandbox_net_requests_total` | counter | `connector`, `result` (`allowed`, `denied`, `failed`, `dropped`) | what sandboxed agent programs asked their network allowlist proxy for |
-| `oa_retention_deleted_total` | counter | `kind` (`events`, `runs`, `ledger`, `transcripts`, `workspaces`) | rows and directories removed by retention |
+| `oa_retention_deleted_total` | counter | `kind` (`events`, `runs`, `ledger`, `transcripts`, `conversations`, `workspaces`) | rows and directories removed by retention |
 | `oa_retention_runs_total` | counter | `result` (`ok`, `failed`) | retention passes |
 | `oa_retention_workspaces_kept` | gauge | | workspaces past `retention.workspaces` that the last retention pass kept because they hold commits not pushed yet |
 | `oa_retention_last_success_timestamp_seconds` | gauge | | Unix time of the last completed retention pass |
@@ -107,7 +112,7 @@ All names start with `oa_`. Histograms use the buckets 0.01, 0.05, 0.1, 0.5, 1, 
 Labels are bounded by the configuration, never by ids. The `type` label of
 `oa_events_published_total` is the exact type only when the daemon or a task names it:
 the daemon's own types (`cron.tick`, `cron.missed`, `manual.run`, `budget.exceeded`, `llm.batch.ended`,
-`retention.workspace_kept`, every `task.<name>.succeeded`, `.failed` and `.cancelled`), every exact type in a trigger's `type` or
+`retention.workspace_kept`, `loop.detected`, `chat.refused`, every `task.<name>.succeeded`, `.failed` and `.cancelled`), every exact type in a trigger's `type` or
 `type_any`, in a `wait`'s `for.type` and in an `emit` rule. Anything else, including
 types matched only through a wildcard, is counted as `other`. The set is rebuilt on every
 reload. `oa_connector_up`, `oa_cron_next_run_timestamp_seconds` and

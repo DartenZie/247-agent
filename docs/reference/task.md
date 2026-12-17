@@ -11,6 +11,7 @@ A tasks file is a `tasks` list. Unknown keys are rejected.
 ```yaml
 tasks:
   - name: fetch_email                 # [a-z][a-z0-9_]*, unique across every tasks file
+    description: Fetches new mail every two minutes.
     trigger: { kind: cron, schedule: "*/2 * * * *" }
     action: { kind: connector, connector: email, op: fetch_new }
     concurrency: 1
@@ -28,10 +29,11 @@ tasks:
 | Field | Meaning | Default |
 |---|---|---|
 | `name` | The task's name: `[a-z][a-z0-9_]*`, unique across all tasks files. It appears in the automatic `task.<name>.succeeded` and `task.<name>.failed` events, in run records and in logs. | required |
+| `description` | What the task does, in a sentence or two, up to 500 characters. `oa tasks ls` and `GET /v1/tasks` show it, and a [`chat`](../tasks/chat.md) assistant reads it when it lists the tasks. | none |
 | `trigger` | `{ kind: cron }`, `{ kind: event }` or `{ kind: manual }`. See [Triggers](../tasks/triggers.md). | required |
-| `action` | One of [`shell`](../tasks/shell.md), [`connector`](../tasks/connector.md), [`wait`](../tasks/wait.md), [`sequence`](../tasks/sequence.md), [`llm`](../tasks/llm.md), [`decide`](../tasks/decide.md) or [`agent`](../tasks/agent.md). Templates in the action may use `secrets.<name>`. | required |
+| `action` | One of [`shell`](../tasks/shell.md), [`connector`](../tasks/connector.md), [`wait`](../tasks/wait.md), [`sequence`](../tasks/sequence.md), [`llm`](../tasks/llm.md), [`decide`](../tasks/decide.md), [`agent`](../tasks/agent.md) or [`chat`](../tasks/chat.md). Templates in the action may use `secrets.<name>`. | required |
 | `concurrency` | Runs of this task executing at the same time. The daemon's `workers` cap applies on top. | `1` |
-| `timeout` | Wall-clock limit per attempt of active work. Time spent `waiting` does not count. When it expires the attempt is aborted and retried if `retry` allows. | `defaults.timeout`, normally `15m` |
+| `timeout` | Wall-clock limit per attempt of active work. Time spent `waiting` does not count. When it expires the attempt is aborted and retried if `retry` allows. | `defaults.timeout`, normally `15m`; for a `chat` task `defaults.chat.timeout`, normally `5m` |
 | `retry.attempts` | Attempts a run may make, 1 to 100. Attempts belong to one run; `task.<name>.failed` is published once, after the last. | `1` |
 | `retry.backoff` | `fixed` waits `base` between attempts; `exponential` doubles `base` on each attempt, capped at `max`. A run that waits between attempts counts toward `concurrency` but leaves its worker free for other tasks. | `exponential` |
 | `retry.base` | The first wait between attempts. | `30s` |
@@ -39,6 +41,7 @@ tasks:
 | `budget.max_usd` | The most a run may spend on models, summed over all its attempts. | none |
 | `emit` | Rules turning the result into events. See [Routing](../tasks/routing.md). Templates here may not use `secrets`. | none |
 | `state_updates` | `<namespace>.<key>: value`, each part `[a-z0-9_-]+`. Values are templates over the result. Written after a successful run, in the same transaction as the emitted events. Templates here may not use `secrets`. | none |
+| `chat` | `false`: an event whose causal chain began in a `chat` task never starts a run of this task, a `manual.run` included, and never ends one of its waits. See [What chat can start](../concepts/security.md#what-chat-can-start). | `true` |
 
 A task without `retry` uses `defaults.retry` from `agent.yaml`. A task with `retry`
 replaces `defaults.retry` as a whole: each field the task leaves out takes the built-in
@@ -88,7 +91,8 @@ wildcard. Templates are `${ <JMESPath> }`; see [Templates](../tasks/templates.md
   `wait`'s `for.filter`, and only as `secrets.<name>`, never as a whole.
 - Every `emit` type is concrete, `when` is valid JMESPath, and `each` is a single
   whole `${…}` template.
-- Every `state_updates` key follows the grammar.
+- Every `state_updates` key follows the grammar, and none is in a `chat_notes_*`
+  namespace, which holds a [`chat`](../tasks/chat.md#notes) assistant's notes.
 - A `sequence` has only `shell`, `connector`, `wait`, `llm`, `decide` and `agent`
   steps, at most one of them `agent`, each with valid `when`. The checks below for an
   `llm`, `decide` or `agent` action apply to such a step too.
@@ -98,6 +102,11 @@ wildcard. Templates are `${ <JMESPath> }`; see [Templates](../tasks/templates.md
 - An `agent` action lists at least one tool kind, its `result.path` is relative and
   stays inside the workspace, `system_file` contains no `${`, and no connector appears
   twice in `mcp_servers`.
+- A `chat` task has `concurrency: 1`, no `retry.attempts` below 2, and an event trigger
+  that matches `chat.message` but not `chat.sent`; its action has `system` or
+  `system_file` but not both, and no `${` anywhere; its `tools` names only tools the
+  assistant has, each once; its `inspect` holds task name patterns. A `chat` action is
+  not a `sequence` step.
 
 Validated from `agent.yaml`, which follows every tasks file and manifest it names,
 these checks are added:
@@ -106,9 +115,16 @@ these checks are added:
   `defaults`; the provider exists in `providers`.
 - A `decide` action's provider is of type `openrouter`.
 - `batch: true` is only on an `anthropic` provider.
+- A `chat` action has a provider of type `anthropic`, through its own field,
+  `defaults.chat` or `defaults.llm`; its connector is a running-process connector with
+  `transport: stdio` whose manifest lists `send` when it has `ops`; a `chat` task without
+  `retry` needs `defaults.retry.attempts` of at least 2.
 - Every model has a price: in the built-in table, in `pricing`, or by being on an
   `openrouter` provider. An `agent` action's `model`, when set, has a price.
-- `system_file` and `result.schema` exist under the directory of `agent.yaml`.
+- `system_file` and `result.schema` exist under the directory of `agent.yaml` and are
+  not one of the daemon's own files: the database, the socket, `agent.yaml`, the
+  secrets file, a tasks file or manifest, or a file in `work_dir` or the credentials
+  directory.
 - Every `connector` action and `connector` step of a `sequence` names a
   running-process connector with `transport: stdio`, and an op its manifest lists when
   the manifest has `ops`.
@@ -162,3 +178,14 @@ tool the connector exposes, including ones that send, create or delete, so the a
 call all of them. The warning names the task and the connector. To clear it, list the
 ops in the manifest or in the entry, as in `{ connector: email, ops: [fetch_new] }`.
 The daemon logs it too.
+
+It also warns about an event trigger whose wildcard pattern, such as `chat.*`, matches
+`chat.sent` while a connector's config has `emit_sent: true`. If the task posts to the
+chat, every message it sends starts it again, and no chain limit stops that. Name the
+types the task needs instead of the wildcard; a trigger `filter` does not clear the
+warning. See [the chat connector](../connectors/chat.md#chatsent).
+
+A `chat` task gets a warning when its connector's manifest lists `ops` without `typing`
+(the chat shows no typing indicator during a turn), or its config lacks
+`emit_sent: true` (what other tasks post is not part of the conversation). See
+[`chat`](../tasks/chat.md).

@@ -1,3 +1,4 @@
+import type { ChatDefaultsConfig } from '../actions/chat-config.js';
 import type { Logger } from '../log.js';
 import type { PricedBy } from '../store/ledger.js';
 import type { JsonValue, RunRecord } from '../store/types.js';
@@ -132,6 +133,107 @@ export interface BatchPollRequest {
   signal: AbortSignal;
 }
 
+/**
+ * One block of a conversation's static system prompt. The blocks are sent in order;
+ * `cache: true` ends a cacheable prefix there (the adapter places a cache breakpoint).
+ */
+export interface SystemBlock {
+  text: string;
+  cache?: boolean | undefined;
+}
+
+/** A tool the model may call: its input is described by a JSON Schema of `type: object`. */
+export interface ToolDefinition {
+  name: string;
+  description: string;
+  inputSchema: Record<string, unknown>;
+}
+
+/** A tool call the model made; `id` pairs it with its result in the next user turn. */
+export interface ToolCall {
+  id: string;
+  name: string;
+  input: Record<string, JsonValue>;
+}
+
+/** Part of a user turn: text, or the result of one tool call of the previous assistant turn. */
+export type UserPart =
+  | { type: 'text'; text: string }
+  | { type: 'tool_result'; toolCallId: string; content: string; isError?: boolean | undefined };
+
+/**
+ * A provider's own record of an assistant turn, as `converse` returned it: plain JSON, so
+ * it can be stored and sent back unchanged. `format` names the adapter that wrote it
+ * (`anthropic`: the Messages API content blocks); an adapter replays only its own format
+ * and falls back to the turn's text and tool calls otherwise.
+ */
+export interface RawAssistantContent {
+  format: string;
+  content: JsonValue;
+}
+
+export interface ConverseUserMessage {
+  role: 'user';
+  content: UserPart[];
+  /** Ends a cacheable prefix after this turn. */
+  cache?: boolean | undefined;
+}
+
+export interface ConverseAssistantMessage {
+  role: 'assistant';
+  /** The turn's text, joined; what is sent when `raw` cannot be replayed. */
+  text: string;
+  toolCalls: ToolCall[];
+  raw?: RawAssistantContent | undefined;
+  /** Ends a cacheable prefix after this turn. */
+  cache?: boolean | undefined;
+}
+
+export type ConverseMessage = ConverseUserMessage | ConverseAssistantMessage;
+
+/**
+ * `auto` (the default): the model decides whether to call a tool. `none`: it answers in
+ * text only, with `tools` still sent unchanged so the cached prefix and the history's
+ * thinking stay valid (the closing message after `max_tool_calls`).
+ */
+export type ToolChoice = 'auto' | 'none';
+
+/** `tool_use`: the model stopped to have its tool calls run. */
+export type ConverseStopReason = StopReason | 'tool_use';
+
+/** What a provider adapter receives for one call of a tool-use conversation: rendered, secrets resolved. */
+export interface ConverseRequest {
+  model: string;
+  /** Static for the conversation, so its prefix stays cacheable. */
+  system: SystemBlock[];
+  /**
+   * Oldest first; the last turn sent must be a user turn (no assistant prefill), or an
+   * assistant turn with tool calls, which the adapter answers as not run.
+   */
+  messages: ConverseMessage[];
+  tools: ToolDefinition[];
+  toolChoice?: ToolChoice | undefined;
+  maxTokens: number;
+  /** Adapters omit it on models that have no effort parameter. */
+  effort?: Effort | undefined;
+  signal: AbortSignal;
+}
+
+export interface ConverseResponse {
+  /** The text blocks of the response, joined. */
+  text: string;
+  /**
+   * The tool calls the response holds. Run them only on stop reason `tool_use`: after
+   * another stop (`max_tokens` mid call) they may be incomplete. Calls never answered are
+   * sent back as not run, so the turn can be kept either way.
+   */
+  toolCalls: ToolCall[];
+  /** The response as the provider sent it, for replaying the turn (plain JSON). */
+  raw: RawAssistantContent;
+  usage: LlmUsage;
+  stopReason: ConverseStopReason;
+}
+
 /** One provider adapter, built per call from the resolved config. */
 export interface LlmProvider {
   readonly name: string;
@@ -139,6 +241,8 @@ export interface LlmProvider {
   complete(req: LlmRequest): Promise<LlmResponse>;
   /** The Decisions API; only provider types that serve it implement this. */
   decide?(req: DecideRequest): Promise<DecideResponse>;
+  /** One call of a tool-use conversation; only provider types that implement tool use have it. */
+  converse?(req: ConverseRequest): Promise<ConverseResponse>;
   /**
    * A Message Batches API (`batch: true`); only provider types that serve one implement
    * this pair. `submitBatch` returns the batch id; `pollBatch` reports it in progress or
@@ -173,6 +277,30 @@ export interface LlmCall {
   effort?: Effort | undefined;
   /** The run's cap (the smaller of the task's and the action's `budget.max_usd`), if any. */
   maxUsd?: number | undefined;
+  /** The task's own cap per UTC day, if any (`BudgetExceededError('task_daily')`). */
+  taskDailyUsd?: number | undefined;
+}
+
+/** What a conversational action asks the port for: one call of its tool loop. */
+export interface ConverseCall {
+  provider: string;
+  model: string;
+  system: SystemBlock[];
+  messages: ConverseMessage[];
+  tools: ToolDefinition[];
+  toolChoice?: ToolChoice | undefined;
+  maxTokens: number;
+  effort?: Effort | undefined;
+  /** The run's cap, if any. */
+  maxUsd?: number | undefined;
+  /** The task's own cap per UTC day, if any (`BudgetExceededError('task_daily')`). */
+  taskDailyUsd?: number | undefined;
+}
+
+export interface ConverseCallResult extends ConverseResponse {
+  usd: number;
+  priced_by: PricedBy;
+  ledgerId: number;
 }
 
 export interface LlmCallContext {
@@ -246,6 +374,8 @@ export interface AgentTurnResult {
 export interface LlmPort {
   readonly defaults: LlmDefaultsConfig;
   readonly decideDefaults: DecideDefaultsConfig;
+  /** `defaults.chat`: what a `chat` action falls back to, current after every reload. */
+  readonly chatDefaults: ChatDefaultsConfig;
   /** Names of the configured providers. */
   providers(): string[];
   /** Contents of a `system_file` (relative to the agent.yaml directory); `NonRetryableError` when unreadable. */
@@ -257,6 +387,12 @@ export interface LlmPort {
    * when the provider's type does not serve the Decisions API.
    */
   decide(req: DecideCall, ctx: LlmCallContext): Promise<DecideCallResult>;
+  /**
+   * One call of a tool-use conversation, budgeted and ledgered like `call`; the caller runs
+   * the tool calls and calls again with the results. Also `ProviderUnavailableError` when
+   * the provider's type has no tool use.
+   */
+  converse(req: ConverseCall, ctx: LlmCallContext): Promise<ConverseCallResult>;
   /**
    * `batch: true` (docs/internal/model-actions.md): the same checks as `call` with the worst case at the
    * batch price, then one request submitted to the provider's Message Batches API. Nothing

@@ -6,11 +6,12 @@ interface RunRow extends Omit<RunRecord, 'result'> {
   result: string | null;
   progress: string | null;
   config: string | null;
+  wait_origin: string | null;
 }
 
 function rowToRun(row: unknown): RunRecord {
-  // `progress` and `config` are the executor's, read through `progress()` and `config()` only.
-  const { progress: _progress, config: _config, ...r } = row as RunRow;
+  // `progress`, `config` and `wait_origin` are internal, read through their accessors only.
+  const { progress: _progress, config: _config, wait_origin: _origin, ...r } = row as RunRow;
   return { ...r, result: r.result === null ? null : (JSON.parse(r.result) as JsonValue) };
 }
 
@@ -41,6 +42,8 @@ export interface RunPatch {
 
 export class RunStore {
   private readonly db: Database;
+  /** `recent`'s queries: by neither, task, status, both; each reads an index in order. */
+  private readonly recentStmts: Statement[];
   private readonly insertStmt: Statement;
   private readonly hasActiveStmt: Statement;
   private readonly byStatusStmt: Statement;
@@ -56,10 +59,21 @@ export class RunStore {
   private readonly progressStmt: Statement;
   private readonly setProgressStmt: Statement;
   private readonly configStmt: Statement;
+  private readonly waitOriginStmt: Statement;
+  private readonly setWaitOriginStmt: Statement;
   private readonly setConfigStmt: Statement;
+  private readonly activeByOriginStmt: Statement;
 
   constructor(db: Database) {
     this.db = db;
+    this.recentStmts = [
+      '',
+      'WHERE task = @task ',
+      'WHERE status = @status ',
+      'WHERE task = @task AND status = @status ',
+    ].map((where) =>
+      db.prepare(`SELECT * FROM runs ${where}ORDER BY created_at DESC, id DESC LIMIT @limit`),
+    );
     this.insertStmt = db.prepare(
       `INSERT OR IGNORE INTO runs (id, task, event_id, correlation_id, status, created_at)
        VALUES (@id, @task, @event_id, @correlation_id, 'queued', @created_at)`,
@@ -100,7 +114,26 @@ export class RunStore {
     this.progressStmt = db.prepare('SELECT progress FROM runs WHERE id = ?');
     this.setProgressStmt = db.prepare('UPDATE runs SET progress = ? WHERE id = ?');
     this.configStmt = db.prepare('SELECT config FROM runs WHERE id = ?');
+    this.waitOriginStmt = db.prepare('SELECT wait_origin FROM runs WHERE id = ?');
+    this.setWaitOriginStmt = db.prepare(
+      'UPDATE runs SET wait_origin = COALESCE(wait_origin, ?) WHERE id = ?',
+    );
     this.setConfigStmt = db.prepare('UPDATE runs SET config = ? WHERE id = ?');
+    // Through runs_status_created: only active runs are read, each trigger by its key.
+    this.activeByOriginStmt = db.prepare(
+      `SELECT r.* FROM runs r JOIN events e ON e.id = r.event_id
+       WHERE r.status IN (${active}) AND e.origin = ?
+       ORDER BY r.created_at, r.id LIMIT ? OFFSET ?`,
+    );
+  }
+
+  /**
+   * Queued, running and waiting runs whose trigger carries `origin`, oldest first: what a
+   * chat started and is still going. Reads the active runs only, never the history. Pages
+   * with `offset`.
+   */
+  listActiveByOrigin(origin: string, limit = 50, offset = 0): RunRecord[] {
+    return this.activeByOriginStmt.all(origin, limit, offset).map(rowToRun);
   }
 
   /** Inserts a `queued` run. Returns false when `(task, event_id)` already has one. */
@@ -148,6 +181,43 @@ export class RunStore {
       .map(rowToRun);
   }
 
+  /**
+   * The newest `limit` runs (capped at 100), newest first: of every task (`tasks`
+   * undefined) or of the tasks named, in any status or in those named. Each (task, status)
+   * pair is one query that reads an index in order and stops at `limit`, so the cost is
+   * bounded by the pairs, not by how many runs the store holds.
+   */
+  recent(filter: {
+    tasks?: readonly string[] | undefined;
+    statuses?: readonly RunStatus[] | undefined;
+    limit: number;
+  }): RunRecord[] {
+    const limit = Math.min(Math.max(filter.limit, 1), 100);
+    const tasks: (string | undefined)[] =
+      filter.tasks === undefined ? [undefined] : [...new Set(filter.tasks)];
+    const statuses: (RunStatus | undefined)[] =
+      filter.statuses === undefined ? [undefined] : [...new Set(filter.statuses)];
+    const rows: RunRecord[] = [];
+    for (const task of tasks) {
+      for (const status of statuses) {
+        const stmt =
+          this.recentStmts[(task === undefined ? 0 : 1) + (status === undefined ? 0 : 2)];
+        rows.push(...(stmt?.all({ task, status, limit }) ?? []).map(rowToRun));
+      }
+    }
+    return rows
+      .sort((a, b) =>
+        a.created_at === b.created_at
+          ? a.id < b.id
+            ? 1
+            : -1
+          : a.created_at < b.created_at
+            ? 1
+            : -1,
+      )
+      .slice(0, limit);
+  }
+
   getById(id: string): RunRecord | undefined {
     const row: unknown = this.byIdStmt.get(id);
     return row === undefined ? undefined : rowToRun(row);
@@ -189,6 +259,20 @@ export class RunStore {
   config(id: string): unknown {
     const row = this.configStmt.get(id) as { config: string | null } | undefined;
     return row?.config == null ? undefined : (JSON.parse(row.config) as unknown);
+  }
+
+  /**
+   * The origin of the first event with one that ended a wait of the run
+   * (`setWaitOrigin`); `undefined` when none did.
+   */
+  waitOrigin(id: string): string | undefined {
+    const row = this.waitOriginStmt.get(id) as { wait_origin: string | null } | undefined;
+    return row?.wait_origin ?? undefined;
+  }
+
+  /** Records the origin of an event that ended a wait of the run; the first one stays. */
+  setWaitOrigin(id: string, origin: string): void {
+    this.setWaitOriginStmt.run(origin, id);
   }
 
   /** Pins the task definition the run runs under; `null` clears it. */

@@ -9,7 +9,8 @@ SDK. `../model-actions.md` has the port's contract.
    `agent.yaml` with `providers: { x: { type: <new>, api_key: "${secrets.x}" } }` passes
    `oa validate`.
 2. **Write the adapter** `llm/<type>.ts` implementing `LlmProvider` from `llm/types.ts`:
-   `call` (and `decide`, `submitBatch`/`pollBatch` only if the vendor has such APIs).
+   `call` (and `decide`, `submitBatch`/`pollBatch`, `converse` only if the vendor has
+   such APIs; `converse` follows "Tool-use conversations" in `../model-actions.md`).
    Rules: a per-call client with `maxRetries: 0` and an explicit HTTP timeout, because
    retries are the task's `retry` policy and the run's `timeout` is the real bound; the
    system prompt first with a cache marker where the vendor has one, the input as the
@@ -33,7 +34,7 @@ SDK. `../model-actions.md` has the port's contract.
    and in `pricing.ts` so an unpriced model on that type is accepted. Done when `oa
    validate` refuses an unknown model on the type unless `pricing:` names it, or accepts
    it when the type reports cost.
-4. **Cross-checks.** If the type cannot serve `decide` or batches, nothing to do: the
+4. **Cross-checks.** If the type cannot serve `decide`, batches or `converse`, nothing to do: the
    service refuses with `ProviderUnavailableError` when the adapter lacks the method. If
    it can, extend the `decide` provider-type check and the `batch: true` check in
    `config/crosscheck.ts` to accept it. Done when `config/crosscheck.test.ts` covers the

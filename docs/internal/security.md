@@ -84,6 +84,9 @@ Where a value goes, and nowhere else:
   in `args` fresh on every poll.
 - The agent transcript replaces resolved values of 4 characters or more with
   `[secret:<name>]` before a row is written ([`agent-action.md`](agent-action.md)).
+- A `chat` run's model inputs (`model_inputs`, [`store.md`](store.md#model-inputs)) and
+  its conversation summary pass the same replacement, with the run's resolved secrets and
+  the chat redaction pairs, before they are written.
 - There is no secrets endpoint on the API and none may be added: a pull endpoint
   would hand every local process every secret.
 
@@ -232,17 +235,255 @@ child already runs as the daemon's uid and could kill or stall the daemon direct
 bwrap sandbox does not see `/run/systemd`. Sending from the main pid, which would allow
 `NotifyAccess=main`, needs a Unix datagram socket that Node does not offer.
 
+## Chat cannot reach a vetoed task
+
+A task with `chat: false` is never started by an event whose causal chain began in a
+`chat` task, and such an event never ends one of its runs' waits; the dispatcher
+enforces it in code for every event, whatever the model was told
+([`architecture.md`](architecture.md#chat-origin-and-the-veto)). The chain is tracked
+by the event `origin`, which only the core sets. It follows `parent_id`, and a run that a
+chat-origin event resumed publishes with that origin from then on. What a task does
+itself is not an event: a run of a task without the veto that chat resumed runs its
+remaining steps (the push in `approve_general_change` of the reference workflow), so a
+task whose steps after a wait act on the world needs `chat: false` itself.
+
+These carry no origin and pass the veto:
+
+- a chain that leaves the daemon and comes back: a mail an allowed task sends and that
+  is answered, a reply or a webhook a connector publishes as a new root event, a poller
+  that observes an effect chat caused;
+- a state key one task writes and another task reads;
+- `oa emit`, `oa run` or `POST /v1/events` called from a `shell` step, or any API caller
+  that does not name a chat-origin event as `parent_id`;
+- the core's alarms, which are roots: `loop.detected` and `budget.exceeded`, also when a
+  chat chain tripped them;
+- the lifecycle events of a chat turn a person's message opened.
+
+Close those paths in the configuration: give a task that reacts to them `chat: false`
+too, or keep chat's allowlist away from the tasks that open them. A human using `oa
+run`, `oa emit` or the API without a chat-origin parent is not affected by the veto.
+Code that lets chat end a wait or cancel a run outside the dispatcher (a tool that
+answers a question, one that cancels) records the origin on the run with
+`runs.setWaitOrigin` and asks `runVetoesChat` first.
+
+## Chat answering a question
+
+An answer can approve a deploy, so the person it is recorded for is decided in code
+([`chat-action.md`](chat-action.md#answering)):
+
+- The person comes from the conversation the daemon recorded, never from the model or the
+  tool's input: exactly one person with a user id wrote since the assistant's last answer,
+  addressed or not, none of their messages is a forward, and every one came from the
+  action's connector (defence in depth: whoever publishes a `chat.message` sets its
+  source). Two people, a message without a user id, a forward, or a message published
+  with `oa emit` or the API refuse, so nobody gains from another person's words.
+- The connector applies `approvers` to that person, refuses a `tap_only` question and an
+  option that is not exactly one of the question's, and lets the first answer win
+  against a tap.
+- What chat causes never gets past `chat: false`, and what chat did not cause is never
+  marked. The `chat.reply` of an answer carries the op's `ref`, and the core gives a
+  reply whose `ref` is a `chat` run's call, from that run's connector, the chat's origin
+  as it takes the event in (`answerOrigin`). The dispatcher's veto then holds for every
+  task it would start and every wait it would end, pinned or current definition, and a
+  run it resumes publishes with the origin. A tap's reply has no `ref`, so a tap that
+  wins the race stays a human's. Before the answer, the port asks the dispatcher what
+  that reply would reach and refuses when any of it vetoes chat, so a question is not
+  used up for nothing; the origin on the event covers what changes in between. A forged
+  `ref` only adds a restriction.
+- The connector's `answer` op believes the `from` it is given. A `connector` step of any
+  task can call it with any `from`, so whoever can start such a task chooses who
+  answered. An agent never gets it from a grant of every op: the op is marked for an
+  explicit grant (`EXPLICIT_GRANT_META_KEY`), the tool bridge leaves it out unless the
+  task names it in `mcp_servers` `ops`, and `oa validate` warns when one does
+  (`EXPLICIT_GRANT_OPS`, `config/crosscheck.ts`).
+
+## What chat may start directly
+
+The veto says what chat must never reach; the action's `tasks` and `events` say what a
+turn may start or publish itself, and both are empty by default
+([`chat-action.md`](chat-action.md#acting)). The acting port enforces them on every call,
+in code, with the type or name the call carries: a type is checked as it will be
+published, never a pattern against a pattern. These hold whatever text reaches the
+model:
+
+- Only a user turn acts: the port refuses unless the run's logged trigger is a person's
+  `chat.message` the task's trigger takes. An event turn is offered no acting tool, the
+  tools refuse on their own, and the port refuses again, also for a turn resumed after
+  a restart or a tool frozen in an older frame.
+- `run_task` starts only a listed task that exists, is no `chat` task, has no veto and
+  is not paused, checked before the `manual.run` is published, so a refusal leaves no
+  event and no `chat.refused`. An unlisted and an unknown name get the same answer. It
+  passes a payload only to a task that declares `params`, which check it; for any other
+  task the model would choose what `${event.payload…}` renders into its commands.
+- Both the pinned and the current lists must allow: a reload that narrows them, removes
+  the chat task or changes its kind applies to a turn in flight.
+- `emit_event` never publishes a type in the core's namespaces (`task`, `manual`,
+  `cron`, `budget`, `llm`, `retention`, `loop`) or `chat`: those would start an unlisted
+  task (`manual.run`, `cron.tick`), fake an outcome or fake a person.
+- `cancel_run` applies to runs of listed tasks only, never a vetoed one, and tells only
+  the status of a run that already ended: another chat's run's result stays there.
+- An event turn whose chain began in a chat the assistant does not serve opens no turn,
+  rather than reporting in the connector's default chat.
+- A task under `confirm` (the pinned or the current list) starts only with the id of a
+  `chat.reply` that `confirmAnswer` (`actions/chat-confirm.ts`) reads as the approval of
+  the question the port wrote for this call: source the action's connector, no chat
+  origin, the question's chat and, when `ask` reported it, its message, and in the event
+  and its payload the correlation id `confirmCorrelation(dedup key, task, payload)`. A
+  reply under another source (`manual` from `oa emit`, `api` from the API's default, a
+  task's `task:<name>`), from a chain chat began, to another question or call, or for
+  another payload never counts, and a path that forgets the question gets
+  `not_confirmed`. The core does not check who sets `source`: a process on the socket can
+  publish a `chat.reply` under the connector's name (`oa emit --source`), as it can `oa
+  run` the task itself ([chat-action.md](chat-action.md#confirmation)).
+- The port publishes no event that the dispatcher would start a task under `confirm`
+  with (its trigger's type and filter, the veto, the loop guard), and the dispatcher
+  starts no such task from an event a chat turn published (`chat_confirm`), against the
+  configuration it dispatches with. An event that ends a wait in a run of such a task is
+  published: that starts nothing.
+
+The allowlist governs direct starts only. What an allowed task or event causes reaches
+whatever listens to it, except tasks with `chat: false`; an event chat publishes also
+**ends the waits** of other runs that match it, so a type a run waits on as an approval
+(`deploy.approved`) lets chat approve it unless that run's task has `chat: false`. List
+only types whose every listener and waiter may follow a person's request in the chat.
+`confirm` follows the same line: a task chat may start without a tap, whose `emit` or
+outcome starts a task under `confirm`, starts it without a question. That routing is the
+operator's; `chatConfirmWarnings` warns where the types show it, and `chat: false` on the
+confirmed task closes every path.
+
+## What the chat assistant reads and keeps
+
+The read tools show a `chat` model only the tasks its action's `inspect` names: a task,
+a run and a task name outside it get the answer of something that does not exist, and
+no structured field of a tool result (a trigger, a wait, an event in a result) names one
+([`chat-action.md`](chat-action.md#read-tools)). `inspect` hides tasks and runs; it is
+not a confidentiality boundary for text. What a visible run printed or returned (errors,
+output, results) is shown as it is, may name a hidden task and may quote untrusted
+text; the preamble marks it as data, and the tools it could misuse are bounded by
+configuration, not by the prompt. A run of a chat task is shown without its result,
+output and trigger unless it belongs to the conversation of the turn, so one person's
+conversation does not reach another's.
+
+A note persists into every later turn, so a note is where an injected instruction would
+live on. Notes are written by the assistant only in a turn a person's message opened,
+are shown as data the assistant wrote down, never as instructions, and are state a
+person can read and delete with `oa state`
+([`chat-action.md`](chat-action.md#notes-and-history-search)). `oa validate` refuses a
+task's `state_updates` into `chat_notes_*`, so no task template writes an event's text
+there. Other writers of state remain: a connector can write any namespace through the
+core socket (`putState`), and anyone with the API socket can, as with all state.
+## What a chat skill can read
+
+A `chat` action's `skills` are read by the daemon itself, outside any sandbox, and what
+they hold reaches the model. A skill is the author's text, followed as instructions, but
+it grants nothing: no tool, no permission, no budget. Reading is confined to the real
+directory of a listed skill: a link, `..` or an absolute path never leads out. The
+daemon's own files (`skillProtectedPaths`: the `protectedPaths()` set, the database's
+journals, the configuration directory, the tasks files, the manifests, `work_dir`, the
+credentials directory) are refused as written and as their targets, and by identity, so a
+hard link or another spelling of one does not reach them either. A listed directory that
+is or holds one of them, lies in a protected directory or is a kernel file system gives no
+skill, and `oa validate`, a start and a reload refuse it. A file the daemon does not know,
+such as an environment file beside a unit, is protected only by not being listed. The
+checks and the race they close are in [`chat-action.md`](chat-action.md#skills).
+
+A prompt file is read the same way and goes to a model provider: the `system_file` of an
+`llm`, `agent` or `chat` action and an agent's `result.schema` may not be one of the same
+paths, by path, link or identity, nor lie in a protected directory or a kernel file
+system (`protectedFileProblemSync`, `skills/read.ts`). `oa validate`, a start and a
+reload refuse such a file.
+
+## Comparing a configuration someone else wrote
+
+`oa diff` is what a person reads before approving a configuration change, often one an
+`agent` action wrote. It treats both trees as untrusted: it parses nothing that leads out
+of a tree, never follows a symlink while it lists files, never opens the secrets file or
+the credentials directory, masks every value that may be a secret, and quotes and
+escapes every name, path and value it prints, in text and JSON, so text in a tree cannot
+pass for its own lines. Masking is best effort and never hides what a command does; a
+credential written into a configuration is a mistake `oa diff` cannot be relied on to
+hide. Every changed value is shown, by a line that says what it does or else with its
+old and new value and `needs reading`. A task is compared step by step by what each step
+can do, with steps paired so that one that only moved is silent, and permissions by effect on each tree's tasks with the daemon's own
+decision functions (`commandAllowed` in `actions/agent-policy.ts`, `chatStartVerdict` and
+the type patterns in `actions/chat-allow.ts`), so a new task that an old allowlist pattern
+matches, or a default that loosens an action without its own setting, shows as widened.
+What it cannot order, such as a changed `exec`, extra sandbox arguments, a `post` gate
+(an unsandboxed command run as the daemon user over what the agent wrote) or the secrets
+backend, is widened; a changed command, prompt or filter needs reading, and so does a
+step, task or secret reference that went away, since it may have been a check. A file it cannot
+read is never counted as unchanged. The rules and where they live are in
+[`config.md`](config.md#comparing-two-configurations).
+
+## The automation builder
+
+`docs/examples/automation-builder/` (user page `docs/recipes/automation-builder.md`) lets
+chat get a configuration change written and applied. It is an example, not engine code,
+and it trades one boundary away on purpose: the configuration directory becomes writable
+by the daemon's group (`ReadWritePaths=`, `UMask=0007`, `core.sharedRepository=group`),
+undoing for that server the root-owned config of #117. A package upgrade resets the modes of
+`/etc/247-agent`, `tasks.d` and `connectors.d` (`scripts/install.sh`, dpkg), so the recipe's
+mode block is repeated after each upgrade. Every process running as the
+daemon's uid can then change what the next reload runs, and git in that directory runs
+hooks and config that uid wrote, so the admin runs git there only as that uid. What holds:
+
+- The model in chat publishes one exact event type; the request reaches the agent only
+  as prompt data, never in a command line (the commit message names the run).
+- The agent runs under `sandbox: bwrap` with only `/etc/247-agent/.git` bound read-only:
+  the live tree, the secrets file, the database and the socket are masked. Without the
+  sandbox the agent would run as the daemon's uid with write access to the live tree, so
+  the recipe requires it.
+- The agent runs no commands (`tools` has no `execute`). The gates run as the daemon:
+  `git add`, then the live copy of the script (`check`, never the worktree's copy, which
+  the agent can write), then `git commit`. `check` runs `oa diff`, not `oa validate`, on a
+  checkout of the index into a temp dir outside the agents' `work_dir`: `oa validate`
+  follows a path the agent wrote in `agent.yaml` to any file the daemon can read and
+  quotes it in a YAML error, which a gate's stderr carries into `run.error`, the store and
+  the retry prompt; `oa diff` refuses a tree under `work_dir` when `db` is absolute. Temp
+  paths are stripped from what it prints.
+- `scripts/automation-builder.mjs` compares checkouts of two commits (`read-tree` plus
+  `checkout-index` into temporary directories, not the live tree, not `git archive`,
+  which `export-ignore` could thin out). A change may touch only an allowlist of
+  directories (`--allow`), no path with a component starting with a dot and none of the
+  builder's own files (`--protect`); both lists are parameters, anchored once in the
+  tasks file. It refuses symlinks, submodules, non-UTF-8 blobs, ignored paths, added lines
+  that look like a literal credential, and any file whose checkout bytes differ from its
+  blob (an attribute or filter would make what lands differ from what was shown).
+  Protection is by path, not by effect: a new task listening to `automation.proposed` is
+  shown in full and the person decides. Text is escaped with the rule of
+  `packages/core/src/text-escape.ts` (`unsafeCodePoint`, copied; a test keeps the two
+  equal over every code point), paths included.
+- The question is `tap_only` and the wait takes only the chat connector's own reply to
+  that message (`payload.ref == null`): a tap or the person's own reply naming an option,
+  never an answer the assistant recorded. `approvers` on the connector limits who that
+  is. A change longer than one question is `send` first (the connector splits and the
+  `ref` makes a repeat post only what is missing); a failed post means no question.
+- `settle` applies only the commit it showed: fast-forward from the commit it was made
+  on (`--ff-only --no-overwrite-ignore`), with git hooks and fsmonitor off, refusing while
+  the live tree has uncommitted or untracked files, on the first attempt and on a retry
+  that finds `main` already at the commit. A failed `oa validate` or reload moves `main`
+  back with `reset --keep`. Every final outcome but a too-long change moves the agent
+  branch back to its base so retention can sweep the worktree.
+
 ## Invariants a change must keep
 
 - Nothing that runs as the daemon's uid executes untrusted content outside a sandbox.
 - A secret value reaches exactly the process or call that named it, once, and is never
   written to the store, a log, an event, a transcript or an error message. No child of
   the daemon inherits the daemon's environment unfiltered.
-- The protected set stays masked in every sandbox; a new daemon file that holds state
-  or a credential is added to `protectedPaths()`.
+- The protected set stays masked in every sandbox and out of every chat skill; a new
+  daemon file that holds state or a credential is added to `protectedPaths()`.
 - Only `acp` manifests take `sandbox`; `config` is refused on them; no `acp` connector
   gets the core socket.
 - A wildcard allowlist entry never resolves to a non-public address; an added entry
   grammar keeps that rule.
 - The API gains no secrets endpoint and no authentication substitute for the uid
   boundary.
+- A new permission field of the `chat` action gets a row in `CHAT_PERMISSIONS`
+  (`config/compare-chat.ts`), and a new setting that loosens an action becomes a fact in
+  `profileTask` (`config/compare-facts.ts`), so `oa diff` reports it as widened rather
+  than as a bare change. A new field of a task, a manifest or `agent.yaml` is used in the
+  tree of `compare-leaves.test.ts`, which fails until it is.
+- Only the core sets an event's `origin`: no API body, connector message or manifest
+  field carries one, and every new way to publish a child event goes through
+  `publishEvent`, which inherits it.

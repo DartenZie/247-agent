@@ -41,6 +41,11 @@ const common = {
   pending_limit: z.number().int().min(1).default(200),
   /** Timeout per API call in milliseconds; the long poll gets `poll_timeout` on top. */
   timeout: z.number().int().min(1).default(30_000),
+  /**
+   * Emit `chat.sent` for every message `send` and `ask` post. Off by default: a task
+   * triggered by `chat.*` that also posts would start itself again with every message.
+   */
+  emit_sent: z.boolean().default(false),
 };
 
 const telegram = z.object({

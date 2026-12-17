@@ -1,4 +1,5 @@
 /** The slice of the Telegram Bot API types the connector reads (core.telegram.org/bots/api). */
+import type { JsonValue } from '@247-agent/connector-sdk';
 
 export interface TgUser {
   id: number;
@@ -23,6 +24,10 @@ export interface TgMessage {
   text?: string;
   caption?: string;
   reply_to_message?: TgMessage;
+  /** Set on a forwarded message (Bot API 7.0); only its presence is read. */
+  forward_origin?: unknown;
+  /** The same before Bot API 7.0. */
+  forward_date?: number;
 }
 
 export interface TgCallbackQuery {
@@ -51,6 +56,7 @@ export interface From {
   id: number | string | null;
   name: string;
   username: string | null;
+  [key: string]: JsonValue;
 }
 
 /** Payload of a `chat.message` event. */
@@ -70,6 +76,11 @@ export interface ChatMessagePayload {
    * The question stays open.
    */
   reply_to_question: string | null;
+  /**
+   * Whether the message is a forward of someone else's (Telegram's `forward_origin`);
+   * always false on Matrix, which marks no forward.
+   */
+  forwarded: boolean;
   [key: string]: unknown;
 }
 
@@ -88,5 +99,35 @@ export interface ChatReplyPayload {
   chat_id: string;
   /** The answering message's id for a text reply; null for a button tap or a reaction. */
   answer_message_id: number | string | null;
+  /** The `ref` of the `answer` op that gave the answer; null for a tap, a reaction or a reply. */
+  ref: string | null;
+  [key: string]: unknown;
+}
+
+/**
+ * Payload of a `chat.sent` event: one message the connector posted through `send` or
+ * `ask`, one event per part of a split message. Emitted only with `emit_sent: true`.
+ */
+export interface ChatSentPayload {
+  /** `question` for an `ask`, `message` for a `send`. */
+  kind: 'message' | 'question';
+  /** This part's text; for a question, the text `ask` received, without the option list. */
+  text: string;
+  message_id: number | string;
+  chat_id: string;
+  /** The question's options; null for a message. */
+  options: string[] | null;
+  /** Whether the question may be answered only by a tap; false for a message. */
+  tap_only: boolean;
+  correlation_id: string | null;
+  /** The `ref` the op received, unchanged; null without one. */
+  ref: string | null;
+  /** What the message quotes; only the first part of a split message quotes. */
+  reply_to: number | string | null;
+  /** This part's number, from 1, and how many parts the message has. */
+  part: number;
+  parts: number;
+  /** When the first part went out. */
+  date: string;
   [key: string]: unknown;
 }

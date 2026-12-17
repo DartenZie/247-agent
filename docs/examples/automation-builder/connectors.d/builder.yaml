@@ -1,0 +1,18 @@
+# The agent program of the automation builder (docs/recipes/automation-builder.md): Claude
+# Code over ACP, like ../../connectors.d/claude.yaml, kept apart so that its sandbox shows
+# it the configuration repository's history and nothing else of the configuration.
+#
+# The `automation_build` task opens a worktree of /etc/247-agent/.git under work_dir, so the
+# sandbox binds that .git directory read-only: the worktree's .git link points into it. The
+# live files beside it (agent.yaml, the secrets file) stay out of reach, and so does every
+# other path the daemon's user may write. The post gates commit as the daemon, outside the
+# sandbox. Never commit a secret to the repository: the agent can read all of its history.
+name: builder
+exec: ["npx", "-y", "@agentclientprotocol/claude-agent-acp"]
+transport: acp
+env: { ANTHROPIC_API_KEY: "${secrets.anthropic_api_key}" }
+sandbox:
+  backend: bwrap
+  ro_binds: [/etc/247-agent/.git]
+  network: { allow: [api.anthropic.com, registry.npmjs.org] }
+restart: { base: 1s, max: 60s }

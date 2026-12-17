@@ -1,4 +1,3 @@
-import { readFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 
 import { parse as parseYaml } from 'yaml';
@@ -6,25 +5,36 @@ import { parse as parseYaml } from 'yaml';
 import { netProxyDir } from '../actions/sandbox-net.js';
 import { errorMessage } from '../errors.js';
 import { PricingError, resolvePricing } from '../llm/pricing.js';
+import { skillProtectedPaths } from '../skills/skills.js';
 import { parseAgent, protectedPaths } from './agent.js';
 import { loadManifestFile, looksLikeManifest } from './connector.js';
 import {
   agentToolWarnings,
+  chatSkillWarnings,
+  chatTaskWarnings,
   checkAgentTools,
+  chatAllowlistWarnings,
+  chatConfirmWarnings,
+  chatEventTurnWarnings,
+  checkChatAllowlists,
+  checkChatTasks,
   checkConnectorActions,
   checkLlmTasks,
   checkSandboxes,
+  sentEventWarnings,
   type SandboxCheckContext,
 } from './crosscheck.js';
 import { formatIssue } from './format.js';
 import { lintIssues } from './lint.js';
 import { loadConnectors, loadTasks, parseTasks, type ConfigIssue } from './load.js';
+import { readConfigText } from './read-file.js';
 
 export type FileKind = 'tasks' | 'agent' | 'connector' | 'unknown';
 
 /**
  * One validated file, as `oa validate` reports it. `warnings` (`config/lint.ts`, and for
- * a tasks file checked through agent.yaml `agentToolWarnings`) never fail the file.
+ * a tasks file checked through agent.yaml `agentToolWarnings` and `sentEventWarnings`)
+ * never fail the file.
  */
 export type FileCheck =
   | { ok: true; file: string; kind: FileKind; summary: string; warnings?: ConfigIssue[] }
@@ -39,7 +49,7 @@ export type FileCheck =
 export function checkConfigFile(path: string): FileCheck[] {
   let text: string;
   try {
-    text = readFileSync(path, 'utf8');
+    text = readConfigText(path);
   } catch (err) {
     const message = errorMessage(err);
     return [fail(path, 'unknown', [{ path: '', message: `cannot read file: ${message}` }])];
@@ -118,6 +128,8 @@ export function checkConfigFile(path: string): FileCheck[] {
   if (hostIssues.agent.length > 0) {
     out[0] = fail(path, 'agent', hostIssues.agent);
   }
+  // What no skill, prompt or result schema may be or hold.
+  const skillProtected = skillProtectedPaths(sandboxes.protected, r.config, process.env);
   const tasks = loadTasks(r.config.tasks);
   // Event cycles may span files: each file's lint looks at the tasks of all of them.
   const allTasks = tasks.files.flatMap((f) => (f.ok ? f.config.tasks : []));
@@ -135,7 +147,21 @@ export function checkConfigFile(path: string): FileCheck[] {
       defaults: r.config.defaults.llm,
       decideDefaults: r.config.defaults.decide,
       configDir: dirname(r.config.file),
+      protected: skillProtected,
     });
+    issues.push(
+      ...checkChatTasks(f.config.tasks, {
+        providers: r.config.providers,
+        pricing,
+        defaults: r.config.defaults.llm,
+        configDir: dirname(r.config.file),
+        chatDefaults: r.config.defaults.chat,
+        defaultRetry: r.config.defaults.retry,
+        manifests: connectors.ok ? sandboxes.manifests : undefined,
+        protected: skillProtected,
+      }),
+    );
+    issues.push(...checkChatAllowlists(f.config.tasks, allTasks));
     issues.push(...checkSandboxes(f.config.tasks, sandboxes).tasks);
     // A manifest that failed to load is reported under its own file; without the full list
     // every connector reference would read as unknown.
@@ -143,9 +169,22 @@ export function checkConfigFile(path: string): FileCheck[] {
       issues.push(...checkAgentTools(f.config.tasks, sandboxes.manifests));
       issues.push(...checkConnectorActions(f.config.tasks, sandboxes.manifests));
     }
-    const warnings = lintIssues(f.config.tasks, allTasks);
+    const warnings = [
+      ...lintIssues(f.config.tasks, allTasks),
+      ...chatAllowlistWarnings(f.config.tasks, allTasks),
+      ...chatConfirmWarnings(f.config.tasks, allTasks),
+      ...chatEventTurnWarnings(f.config.tasks, allTasks),
+    ];
+    warnings.push(
+      ...chatSkillWarnings(f.config.tasks, {
+        configDir: dirname(r.config.file),
+        protected: skillProtected,
+      }),
+    );
     if (connectors.ok) {
       warnings.push(...agentToolWarnings(f.config.tasks, sandboxes.manifests));
+      warnings.push(...sentEventWarnings(f.config.tasks, sandboxes.manifests));
+      warnings.push(...chatTaskWarnings(f.config.tasks, sandboxes.manifests));
     }
     out.push({
       ...(issues.length === 0

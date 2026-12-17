@@ -16,7 +16,7 @@ to run it by hand. The user documentation for each is under `docs/connectors/`.
 |---|---|---|---|
 | `email` | [`docs/connectors/email.md`](../docs/connectors/email.md) | none itself; a cron task fans `fetch_new` out as `email.received` | `fetch_new`, `mark_read`, `send` |
 | `ftp` | [`docs/connectors/ftp.md`](../docs/connectors/ftp.md) | none; a task fans `list` out | `list`, `stat`, `read`, `write`, `delete`, `rename`, `mkdir`, `sync` over SFTP, FTP or FTPS, confined to a `root` |
-| `chat` | [`docs/connectors/chat.md`](../docs/connectors/chat.md) | `chat.message`, `chat.reply` (the answer to an `ask`, with the `correlation_id`) | `send`, `ask`; Telegram, or Matrix with `backend: matrix` |
+| `chat` | [`docs/connectors/chat.md`](../docs/connectors/chat.md) | `chat.message`, `chat.reply` (the answer to an `ask`, with the `correlation_id`), `chat.sent` (with `emit_sent: true`) | `send`, `ask`, `typing`; Telegram, or Matrix with `backend: matrix` |
 | `webhook` | [`docs/connectors/webhook.md`](../docs/connectors/webhook.md) | one per verified request, per route: `<event>` or `<event>.<type header>` | none (`transport: none`) |
 | `github` | [`docs/connectors/github.md`](../docs/connectors/github.md) | via the poller | pull requests, issues, comments, commits, workflow runs, search, labels; confined to `repos` |
 | `jira` | [`docs/connectors/jira.md`](../docs/connectors/jira.md) | via the poller | `search` (JQL), issues, comments, transitions; confined to `projects` |

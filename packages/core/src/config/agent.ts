@@ -1,4 +1,3 @@
-import { readFileSync } from 'node:fs';
 import { isIPv4, isIPv6 } from 'node:net';
 import { dirname, resolve } from 'node:path';
 
@@ -6,6 +5,7 @@ import { parse as parseYaml } from 'yaml';
 import { z } from 'zod';
 
 import { AgentDefaults } from '../actions/agent-config.js';
+import { ChatDefaults } from '../actions/chat-config.js';
 import { netProxyDir } from '../actions/sandbox-net.js';
 import { Sandbox, type ProtectedPath } from '../actions/sandbox.js';
 import { socketPathProblem } from '../api/socket-path.js';
@@ -24,6 +24,7 @@ import { timerDuration } from './duration.js';
 import { issuesFromZod, type ConfigIssue } from './load.js';
 import { Retention } from './retention.js';
 import { Retry } from './schema.js';
+import { readConfigText } from './read-file.js';
 
 export const LOG_LEVELS = ['debug', 'info', 'warn', 'error'] as const;
 
@@ -114,6 +115,8 @@ export const AgentFile = z.strictObject({
       decide: DecideDefaults,
       /** For `agent` actions; `work_dir` defaults to `work/` next to the database. */
       agent: AgentDefaults,
+      /** For `chat` actions: model, budgets, debounce, window size, fixed messages. */
+      chat: ChatDefaults,
     })
     .prefault({}),
   secrets: SecretsConfig.prefault({ backend: 'env' }),
@@ -233,7 +236,7 @@ export function parseAgent(text: string, file: string): AgentLoadResult {
 export function loadAgentFile(path: string): AgentLoadResult {
   let text: string;
   try {
-    text = readFileSync(path, 'utf8');
+    text = readConfigText(path);
   } catch (err) {
     const message = errorMessage(err);
     return {

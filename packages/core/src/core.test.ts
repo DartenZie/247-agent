@@ -428,6 +428,7 @@ describe('createCore exposes health metrics (#90)', () => {
       parent_id: null,
       dedup_key: null,
       depth: 0,
+      origin: null,
       payload: {},
     });
     return id;

@@ -37,7 +37,8 @@ export class FakeTelegram {
   readonly updates: TgUpdate[][] = [];
   private nextMessageId = 100;
   private readonly responders = new Map<string, Responder>();
-  private readonly failures = new Map<string, ApiFailure[]>();
+  /** Per method, one entry per coming call: a failure, or `undefined` to let it through. */
+  private readonly failures = new Map<string, (ApiFailure | undefined)[]>();
 
   constructor(cfg: TelegramConfig = config()) {
     this.api = createTelegramApi({
@@ -56,6 +57,13 @@ export class FakeTelegram {
   failNext(method: string, code: number, description: string, retry_after?: number): void {
     const queue = this.failures.get(method) ?? [];
     queue.push({ code, description, ...(retry_after === undefined ? {} : { retry_after }) });
+    this.failures.set(method, queue);
+  }
+
+  /** Lets the next call of `method` through, so a queued failure hits a later one. */
+  passNext(method: string): void {
+    const queue = this.failures.get(method) ?? [];
+    queue.push(undefined);
     this.failures.set(method, queue);
   }
 

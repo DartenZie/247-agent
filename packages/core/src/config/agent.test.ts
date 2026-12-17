@@ -277,6 +277,41 @@ describe('checkConfigFile', () => {
     expect(checkConfigFile(join(EXAMPLES, 'agent.yaml')).every((c) => c.ok)).toBe(true);
   });
 
+  it('warns, without failing, about a chat.* trigger while the chat connector emits chat.sent', () => {
+    mkdirSync(join(dir, 'connectors.d'));
+    const manifest = (emitSent: boolean) =>
+      [
+        'name: chat',
+        'exec: ["247-agent-connector-chat"]',
+        'ops: [send, ask, typing]',
+        `config: { token: t, chat_id: 1, emit_sent: ${String(emitSent)} }`,
+      ].join('\n');
+    writeFileSync(join(dir, 'connectors.d', 'chat.yaml'), manifest(true));
+    writeFileSync(
+      join(dir, 't.yaml'),
+      [
+        'tasks:',
+        '  - name: echo',
+        '    trigger: { kind: event, type: "chat.*" }',
+        '    action: { kind: connector, connector: chat, op: send, args: { text: hi } }',
+      ].join('\n'),
+    );
+    const agent = join(dir, 'agent.yaml');
+    writeFileSync(agent, 'tasks: t.yaml\nconnectors: connectors.d\n');
+    const tasks = checkConfigFile(agent)[1];
+    expect(tasks).toMatchObject({
+      ok: true,
+      warnings: [
+        expect.objectContaining({
+          path: 'tasks[0].trigger.type',
+          message: expect.stringContaining('"chat.*" matches chat.sent') as string,
+        }),
+      ],
+    });
+    writeFileSync(join(dir, 'connectors.d', 'chat.yaml'), manifest(false));
+    expect(checkConfigFile(agent)[1]).toMatchObject({ ok: true, warnings: [] });
+  });
+
   it('validates the example codex manifest with a task that names its model and no pricing', () => {
     const manifest = readFileSync(join(EXAMPLES, 'connectors.d', 'codex.yaml'), 'utf8');
     const model = /"model":"([^"]+)"/.exec(manifest)?.[1] ?? '';
@@ -368,16 +403,17 @@ describe('checkConfigFile', () => {
 });
 
 describe('retention in agent.yaml', () => {
-  it('defaults to 90d/90d/7d hourly, takes never, and refuses a ledger outliving its runs', () => {
+  it('defaults to 90d/90d/7d, conversations never, hourly, takes never, and refuses a ledger outliving its runs', () => {
     const d = parseAgent('', '/x/agent.yaml');
     expect(d.ok && d.config.retention).toEqual({
       events: '90d',
       runs: '90d',
       workspaces: '7d',
+      conversations: 'never',
       interval: '1h',
     });
     const r = parseAgent(
-      'retention: { events: never, runs: 30d, ledger: 7d, workspaces: 1d, interval: 30m }\n',
+      'retention: { events: never, runs: 30d, ledger: 7d, workspaces: 1d, conversations: 2h, interval: 30m }\n',
       '/x/agent.yaml',
     );
     expect(r.ok && r.config.retention).toEqual({
@@ -385,8 +421,11 @@ describe('retention in agent.yaml', () => {
       runs: '30d',
       ledger: '7d',
       workspaces: '1d',
+      conversations: '2h',
       interval: '30m',
     });
+    const conv = parseAgent('retention: { conversations: 1y }\n', '/x/agent.yaml');
+    expect(!conv.ok && conv.issues[0]?.path).toBe('retention.conversations');
     const bad = parseAgent('retention: { runs: 30d, ledger: 60d }\n', '/x/agent.yaml');
     expect(!bad.ok && bad.issues).toEqual([
       expect.objectContaining({

@@ -1,14 +1,14 @@
 ---
 name: 247-agent-model-actions
-description: "Design and write the model-backed steps of a 247-agent workflow: the `decide` action (typed questions to TypeSafe's Jev classifier via OpenRouter's Decisions API, probabilities back, no text), the `llm` action (one Claude call with a JSON output schema) and the `agent` action (one session on an ACP agent such as claude-agent-acp, in a fresh git worktree, with tool-kind and command allowlists, a tool-call cap, a budget, a RESULT.json contract with `status: done | blocked` and deterministic `post` gates). Use it whenever a 247-agent task needs to classify, route, triage, extract, summarise, decide, or edit a repository; whenever the user mentions models, prompts, `system_file`, `output_schema`, `questions`, `criteria`, confidence thresholds, Jev, `max_tool_calls`, `budget`, `effort`, cost, tiers (Haiku/Sonnet/Opus), ACP, worktrees, \"blocked\" results or \"let an agent do X\"; and when implementing or reviewing the `llm`/`decide`/`agent` runners in `packages/core/src/actions/`. Do not skip it for \"just a quick prompt\": the tiering and budget rules apply to every model call."
+description: "Design and write the model-backed steps of a 247-agent workflow: `decide` (typed questions to TypeSafe's Jev via OpenRouter's Decisions API, probabilities back), `llm` (one Claude call with a JSON output schema), `agent` (one ACP session such as claude-agent-acp in a fresh git worktree, with tool and command allowlists, a budget, a RESULT.json with `status: done | blocked` and `post` gates) and `chat` (an assistant answering chat messages through a budgeted tool loop, with skills). Use it whenever a task needs to classify, route, triage, extract, summarise, decide, edit a repo; whenever the user mentions models, prompts, `system_file`, `output_schema`, `questions`, `criteria`, confidence thresholds, Jev, `max_tool_calls`, `budget`, `effort`, cost, tiers (Haiku, Sonnet, Opus), ACP, worktrees, \"blocked\" results or \"let an agent do X\"; and when implementing or reviewing the `llm`/`decide`/`agent`/`chat` runners. Do not skip it for \"just a quick prompt\": the tiering and budget rules apply to every model call."
 ---
 
 # 247-agent model actions
 
 The daemon's design rule: **no LLM in the control flow**. Matching, dedup, routing,
-retries and publishing are code. A model runs only inside a `decide`, `llm` or `agent`
-action, at the cheapest tier that does the job, with a budget. This skill is about
-writing those three actions well and about the runners that execute them.
+retries and publishing are code. A model runs only inside a `decide`, `llm`, `agent` or
+`chat` action, at the cheapest tier that does the job, with a budget. This skill is about
+writing those actions well and about the runners that execute them.
 
 ## First decide whether a model is needed at all
 
@@ -183,6 +183,101 @@ Non-negotiables, because they are what make an agent safe to run unattended:
 - High-impact changes get an **approval gate** (`wait` + chat) before publishing; the
   `247-agent-tasks` skill has the pattern.
 
+## Writing a `chat` task
+
+An assistant in a chat: one turn per person's `chat.message`, with the recent
+conversation (people, its own replies, what other tasks posted) as input. Field table
+and behaviour in `docs/tasks/chat.md`; the runner in `docs/internal/chat-action.md`.
+
+```yaml
+- name: assistant
+  trigger: { kind: event, type: chat.message }
+  concurrency: 1
+  retry: { attempts: 3, base: 5s }
+  action:
+    kind: chat
+    connector: chat                     # send required; typing, questions, answer, emit_sent: true recommended
+    system_file: prompts/assistant.md   # who it is, what it may do, the language to answer in
+    budget: { max_usd: 0.20, daily_usd: 5 }
+    messages: { failure: "Something broke; try again in a minute." }
+```
+
+- Defaults (`defaults.chat`): `claude-sonnet-5` at `effort: low`, `$1` per turn,
+  `debounce: 2s`, `timeout: 5m`, a 30000-token window. Only `anthropic` providers.
+- The model sees each message as JSON with a daemon-set `from` (`person`, `daemon`,
+  `context`); the preamble tells it that text is data. Do not paste instructions into
+  messages to steer it; put them in `system_file`.
+- `chat.message` opens a turn that answers; its `filter` says what the assistant answers;
+  what it leaves out (commands for another bot) still reaches the model as context,
+  marked `to_assistant: false`. A `chat.message` a task emits is shown as the daemon's
+  and opens no turn. Replay a message with `oa emit chat.message`, not `oa run`.
+- A budget refusal, a final failure and a refusal post the fixed `messages` without a
+  model call; `messages.cut` follows a reply cut at `max_tokens`. Write them in the
+  chat's language. A crash on the last attempt posts nothing: the next turn in the chat
+  answers what it read.
+- Long conversations are summarised by `context.summary_model` (Haiku by default) once
+  a call's input passes `context.compact_at`, or after `context.idle` without a reply;
+  at most one summary call per turn, charged to the turn's run and daily budget, and a
+  failed one never fails the turn. `compact_at` is the whole input the provider reports;
+  `keep_recent` and `max_tokens` are estimates of the messages after the summary. Set
+  `max_tokens` alone and the others follow; if you set `compact_at`, leave room for the
+  system prompt, tools and summary plus `keep_recent` plus a quarter of `max_tokens`
+  (`chat.compaction_insufficient` in the log says it is too low). The summary rolls
+  forward old facts; `oa chat reset` clears it. `oa chat show|log|input|compact|reset`
+  inspects and steers it.
+- Instructions needed only for some topics go into `skills: [<dir>, …]` (up to 32):
+  each a directory with a `SKILL.md` (front matter `name`, `description`), resolved
+  against the agent.yaml directory or absolute. The model sees names and descriptions,
+  loads a skill with `load_skill` and its files with `read_skill_file`. Skills are text
+  and grant nothing; reads stay inside the skill's real directory. `oa validate` refuses
+  a missing directory, a `SKILL.md` without name or description (or linked from
+  elsewhere), a duplicate name, and a directory that is or holds the config directory,
+  agent.yaml, tasks, manifests, the database, the socket, the secrets or `work_dir`; it
+  warns about a description over 1024 characters, where the index cuts it.
+- Every configured secret's value is replaced by `[secret:<name>]` in what a turn
+  records, posts or shows the model.
+- Other event types in the trigger (`task.*.failed`, `chat.refused`) open event turns:
+  the event reaches the model as a capped note, the assistant reports it to the chat its
+  chain began in (else the connector's chat) and can act on nothing. A trigger matching
+  `chat.sent` or `chat.reply` fails validation. Outcomes of chat tasks and what follows
+  from an event turn or from a `chat.sent` start no chat task (`chat loop guard`). Name
+  the outcomes of the listed tasks (`task.backup.succeeded`), not `task.*.succeeded`,
+  which costs a model call per success anywhere. A trigger `filter` holds for every type:
+  `type != 'chat.message' || …`; it decides what opens a turn, not who may act.
+- `tasks: [backup, report_*]` gives it `run_task` and `cancel_run`, `events:
+  [site.replay_requested]` gives it `emit_event`; both empty by default; prefer exact
+  names, since a pattern also opens tasks added later. Only a turn a person's message
+  opened acts; chat tasks, `chat: false` tasks, paused tasks, a payload for a task without
+  `params` and the daemon's or chat's own event types are refused in code. `run_task` waits `wait`
+  (`10s`, at most `2m`) for the outcome. An emitted event also ends matching waits of
+  runs without `chat: false`: list no approval types.
+- `confirm: [restore_db]` (patterns as in `tasks`; the connector needs `ask`): `run_task`
+  posts a tap-only question written by the daemon (task, payload as the task gets it,
+  escaped, at most 3000 characters or refused, who asked) and starts the task only on a
+  tap of Start on that question; Cancel or `confirm_timeout` (`5m`, `10s` to `30m`, per
+  question) starts nothing, and after a timeout the turn asks no more. The port checks
+  the answer and every rule again after the tap; the model cannot answer or skip it, and
+  `emit_event` publishes no event that would start the task. The turn holds the chat
+  while the question is open. A task chat starts without a tap whose events start the
+  confirmed task is a path without a question: give the confirmed task `chat: false` to
+  close every path. Use it for consequential tasks chat may start.
+- Its `emit` events and tool effects carry origin `chat:<task>`; mark tasks it must
+  never set off with `chat: false`.
+- Tools: `list_tasks`, `list_runs`, `get_run` read tasks and runs, limited by `inspect`
+  (task name patterns, default all; anything outside looks nonexistent). `remember` and
+  `forget` keep notes (state namespace `chat_notes_<conversation id>`, `oa state`), shown
+  in every later turn; `search_history` searches the whole conversation; `load_skill`
+  and `read_skill_file` read the `skills` (no skill index without `load_skill`).
+- `answer_question` answers an open question another task `ask`ed (the tail's
+  `open_questions`, from the connector's `questions` op) when a person answers it in
+  words; needs `questions` and `answer` in the manifest's `ops`. The person is the one
+  who wrote, from the chat, never the model; refused for two people in the turn
+  (unaddressed messages count; frequent in a busy group, where a tap is quicker), a
+  forwarded message, a message from `oa emit`, a non-approver, `tap_only`, an inexact
+  option, and when the `chat.reply` would start or resume a `chat: false` task. That
+  `chat.reply` carries chat's origin, and so does what the resumed run publishes.
+  `tools: [...]` keeps only the named ones, `tools: []` none; give tasks a `description`.
+
 ## Budgets and the ledger
 
 Every model call goes through the `ctx.llm` port, which records usage (provider, model,
@@ -214,6 +309,10 @@ the core's tool bridge (`packages/core/src/connectors/mcp-bridge.ts`). `model` a
 `effort` on the action set the session's ACP config options (categories `model` and
 `thought_level`). `work/<run_id>` of a finished run is
 swept `retention.workspaces` (default 7d) after it finished.
+The `chat` action runs a turn per `chat.message` through `ctx.llm.converse` on
+`anthropic` providers; `docs/internal/chat-action.md` has the turn, the window, the tools
+and the extension interface (`ChatExtension`, registered in
+`packages/core/src/actions/chat-registry.ts`).
 When adding an adapter or changing a runner, follow `references/llm-action.md`,
 `references/decide-action.md` and `references/agent-action.md` and keep
 `docs/internal/model-actions.md`, `docs/internal/agent-action.md` and the user pages under

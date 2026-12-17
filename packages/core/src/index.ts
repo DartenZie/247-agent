@@ -63,6 +63,16 @@ export {
   scrubEnv,
 } from './secrets/secrets.js';
 export { formatIssue, formatLoadResult } from './config/format.js';
+export { loadConfigTree, type ConfigTree, type TreeLoad } from './config/compare-tree.js';
+export { compareConfigTrees, type ConfigComparison } from './config/compare.js';
+export { escapeJson, escapeText } from './text-escape.js';
+export {
+  CHANGE_LEVELS,
+  CHANGE_SECTIONS,
+  type ChangeLevel,
+  type ChangeSection,
+  type ConfigChange,
+} from './config/compare-format.js';
 export {
   dryRun,
   parseStubs,
@@ -115,17 +125,29 @@ export {
   LLM_BATCH_ENDED,
   RETENTION_WORKSPACE_KEPT,
   LOOP_DETECTED,
+  CHAT_REFUSED,
   type CompiledConfig,
   type CompiledTask,
 } from './bus/matcher.js';
 export { Dispatcher, type DispatchResult, type QueuedListener } from './bus/dispatcher.js';
 export {
   runTaskManually,
+  ChainLimitError,
   InvalidParamsError,
   TaskPausedError,
+  TaskVetoedError,
   UnknownTaskError,
+  type ManualChain,
   type ManualInput,
 } from './bus/manual.js';
+export {
+  chatOrigin,
+  chatVetoes,
+  isChatTask,
+  runOrigins,
+  runVetoesChat,
+  type RunOrigins,
+} from './bus/origin.js';
 export { listTasks, pauseTask, resumeTask, type TaskEntry, type TaskInfo } from './bus/pause.js';
 export type { EventExplanation, SkipReason, TaskMatch } from './bus/explain.js';
 export type { MatchVerdict, NoMatchReason } from './bus/matcher.js';
@@ -243,8 +265,10 @@ export {
   PricingError,
   batchPrice,
   costUsd,
+  estimateConverseUsage,
   estimateInputTokens,
   resolvePricing,
+  TOOL_USE_SYSTEM_TOKENS,
   startOfUtcDay,
   utcDay,
   type ModelPrice as ResolvedModelPrice,
@@ -264,9 +288,11 @@ export {
   type LlmServiceOptions,
   type LlmServiceSettings,
 } from './llm/service.js';
+export { toolLoopStart } from './llm/conversation.js';
 export {
   anthropicProvider,
   createAnthropicProvider,
+  NOT_RUN,
   type AnthropicAdapterOptions,
 } from './llm/anthropic.js';
 export { createOpenAiProvider, openaiProvider } from './llm/openai.js';
@@ -282,6 +308,14 @@ export type {
   BatchStatus,
   BatchSubmitRequest,
   BatchSubmitResult,
+  ConverseAssistantMessage,
+  ConverseCall,
+  ConverseCallResult,
+  ConverseMessage,
+  ConverseRequest,
+  ConverseResponse,
+  ConverseStopReason,
+  ConverseUserMessage,
   DecideAnswer,
   DecideCall,
   DecideCallResult,
@@ -299,14 +333,22 @@ export type {
   LlmUsage,
   ProviderFactories,
   ProviderFactory,
+  RawAssistantContent,
   ResolvedProvider,
   StopReason,
+  SystemBlock,
+  ToolCall,
+  ToolChoice,
+  ToolDefinition,
+  UserPart,
 } from './llm/types.js';
 export {
+  fakeConverseResponse,
   fakeLlmPort,
   fakeProviderFactory,
   recordingFetch,
   type CapturedRequest,
+  type ConverseScript,
   type FakePort,
   type FakeProvider,
   type RecordingFetch,
@@ -419,6 +461,19 @@ export {
   type EventTasksBody,
   type TranscriptBody,
 } from './api/routes.js';
+export type {
+  ConversationBody,
+  ConversationChangeBody,
+  ConversationEntriesBody,
+  ConversationListBody,
+  RunInputsBody,
+} from './api/conversations.js';
+export type {
+  ConversationEntry,
+  ConversationRecord,
+  ConversationRole,
+} from './store/conversations.js';
+export type { ModelInput, ModelInputRecord } from './store/model-inputs.js';
 export { createApiServer, type ApiServer, type ApiServerOptions } from './api/server.js';
 export {
   ApiClient,

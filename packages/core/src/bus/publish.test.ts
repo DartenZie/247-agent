@@ -28,6 +28,7 @@ describe('publishEvent', () => {
         parent_id: null,
         dedup_key: null,
         depth: 0,
+        origin: null,
         payload: { x: 1 },
       });
       expect(r.event.id).toMatch(/^evt_/);
@@ -92,5 +93,37 @@ describe('publishEvent', () => {
     const dup = env.lines.find((l) => l.msg === 'event.duplicate');
     expect(dup).toMatchObject({ dedup_key: 'email:1' });
     expect(JSON.stringify(env.lines)).not.toContain('secret');
+  });
+
+  it('inherits origin through parent_id, sets it only when given, and clears it with null', () => {
+    const pub = (input: Parameters<typeof publishEvent>[3]) => {
+      const r = publishEvent(env.store, env.clock, env.log, input);
+      if (r.status !== 'inserted') {
+        throw new Error('unexpected');
+      }
+      return r.event;
+    };
+    const root = pub({ type: 'a.b', source: 'test' });
+    expect(root.origin).toBeNull();
+    const marked = pub({
+      type: 'a.c',
+      source: 'task:chat',
+      parent_id: root.id,
+      origin: 'chat:chat',
+    });
+    expect(marked.origin).toBe('chat:chat');
+    const hop1 = pub({ type: 'a.d', source: 'task:x', parent_id: marked.id });
+    const hop2 = pub({ type: 'a.e', source: 'api', parent_id: hop1.id, correlation_id: 'cor_x' });
+    expect([hop1.origin, hop2.origin]).toEqual(['chat:chat', 'chat:chat']);
+    expect(env.store.events.getById(hop2.id)?.origin).toBe('chat:chat');
+    // A chat task's own lifecycle event: a child of a chat-origin event, without the origin.
+    const own = pub({
+      type: 'task.chat.succeeded',
+      source: 'task:chat',
+      parent_id: hop1.id,
+      origin: null,
+    });
+    expect(own.origin).toBeNull();
+    expect(pub({ type: 'a.f', source: 'task:y', parent_id: own.id }).origin).toBeNull();
   });
 });

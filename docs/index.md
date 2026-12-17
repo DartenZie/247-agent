@@ -41,6 +41,7 @@ that does the job, and every call is recorded with its cost.
 | `decide` | ask typed questions of a classification-only model, get probabilities back | one call, very cheap |
 | `llm` | one model call with a JSON answer: classify, extract, summarise | one call |
 | `agent` | an agent session in a sandboxed workspace, with tool and command allowlists | a budgeted loop |
+| `chat` | an assistant that answers what people write in a chat, with the conversation in view | a budgeted loop per message |
 
 ## Where to start
 
@@ -50,6 +51,8 @@ that does the job, and every call is recorded with its cost.
    event, and the commands that show you what happened. Fifteen minutes.
 3. [Your first workflow](getting-started/first-workflow.md): a mailbox, one model
    call, and a reply. Connectors, secrets and a budget.
+4. [Your first chat assistant](getting-started/chat-assistant.md): a Telegram bot that
+   answers with a Claude model, on the packaged configuration.
 
 Then:
 

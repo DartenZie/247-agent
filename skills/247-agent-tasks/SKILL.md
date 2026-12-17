@@ -1,6 +1,6 @@
 ---
 name: 247-agent-tasks
-description: "Write, edit and review 247-agent task definitions (the `tasks:` YAML files the daemon runs). Use this whenever the user wants a new workflow or automation on the 247-agent daemon, wants to change a trigger (cron, event, manual), an action (`shell`, `connector`, `wait`, `sequence`, `llm`, `decide`, `agent`), an `emit` routing rule, `state_updates`, a `${…}` template or a JMESPath `filter`/`when`, or asks why a task never runs or emits the wrong thing. Also use it when the user says \"add a task\", \"run X every N minutes\", \"when an email arrives do Y\", \"approval gate\", \"chain these steps\", or edits any file under `tasks.d/`, `tasks.yaml` or `docs/examples/*.yaml`."
+description: "Write, edit and review 247-agent task definitions (the `tasks:` YAML files the daemon runs). Use this whenever the user wants a new workflow or automation on the 247-agent daemon, wants to change a trigger (cron, event, manual), an action (`shell`, `connector`, `wait`, `sequence`, `llm`, `decide`, `agent`, `chat`), an `emit` routing rule, `state_updates`, a `${…}` template or a JMESPath `filter`/`when`, or asks why a task never runs or emits the wrong thing. Also use it when the user says \"add a task\", \"run X every N minutes\", \"when an email arrives do Y\", \"approval gate\", \"chain these steps\", or edits any file under `tasks.d/`, `tasks.yaml` or `docs/examples/*.yaml`."
 ---
 
 # 247-agent tasks
@@ -22,10 +22,11 @@ never invent a way for one task to reference another by name.
    runnable example is `docs/examples/hello-world/hello-world.yaml`.
 2. **Decide the tier before writing anything.** If the step can be done by a command or a
    connector operation, it is `shell` or `connector`. A model is called only inside a
-   `decide` (typed questions, probabilities out, no text), an `llm` (one call, JSON out)
-   or an `agent` (tool loop in a worktree) action, and only where judgement is needed.
-   Filtering, dedup, routing, retries and publishing are never model work. For
-   `decide`/`llm`/`agent` specifics, read the `247-agent-model-actions` skill.
+   `decide` (typed questions, probabilities out, no text), an `llm` (one call, JSON out),
+   an `agent` (tool loop in a worktree) or a `chat` (an assistant answering in a chat)
+   action, and only where judgement is needed. Filtering, dedup, routing, retries and
+   publishing are never model work. For `decide`/`llm`/`agent`/`chat` specifics, read the
+   `247-agent-model-actions` skill.
 3. **Put relevance checks in the trigger `filter`**, not in a prompt or a script. The
    filter is a bare JMESPath over the whole event (`payload.from == 'x@y.cz'`), it is
    cheap, and a non-match costs nothing.

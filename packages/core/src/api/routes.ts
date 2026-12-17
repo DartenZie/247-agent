@@ -7,6 +7,7 @@ import { z } from 'zod';
 import { InvalidParamsError, TaskPausedError, UnknownTaskError } from '../bus/manual.js';
 import type { EventExplanation, TaskMatch } from '../bus/explain.js';
 import type { TaskEntry } from '../bus/pause.js';
+import { answerOrigin } from '../bus/chat-answer.js';
 import { InvalidEventError, type PublishResult } from '../bus/publish.js';
 import type { Clock } from '../clock.js';
 import { DURATION, parseDuration } from '../config/duration.js';
@@ -14,6 +15,7 @@ import { validateTypePattern } from '../expr/glob.js';
 import { issuesFromZod, type ConfigIssue } from '../config/load.js';
 import { NonRetryableError } from '../actions/types.js';
 import type { ConnectorStatus } from '../connectors/supervisor.js';
+import { conversationRoute } from './conversations.js';
 import type { Core } from '../core.js';
 import {
   checkHealth,
@@ -253,7 +255,10 @@ function health(ctx: RouteContext): ApiResponse {
 }
 
 function emit(ctx: RouteContext, body: unknown): ApiResponse {
-  const input = parse(EmitBody, body, 'event');
+  const parsed = parse(EmitBody, body, 'event');
+  // The `chat.reply` of an answer a chat run gave carries that chat's origin (#321).
+  const origin = answerOrigin(ctx.core.store, ctx.core.config(), parsed);
+  const input = origin === undefined ? parsed : { ...parsed, origin };
   let result: PublishResult;
   try {
     result = ctx.core.bus.publish(input);
@@ -699,6 +704,10 @@ export function route(ctx: RouteContext, req: ApiRequest): ApiResponse | Promise
   if (stateNs?.[1] !== undefined) {
     const ns = decodeURIComponent(stateNs[1]);
     return only(method, 'GET', () => listState(ctx, ns));
+  }
+  const conversations = conversationRoute(ctx, req);
+  if (conversations !== undefined) {
+    return conversations;
   }
   throw new ApiError(404, `no route for ${method} ${path}`);
 }

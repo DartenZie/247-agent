@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { issuesFromZod } from './load.js';
-import { EmitRule, Retry, Task } from './schema.js';
+import { EmitRule, Retry, Task, TasksFile } from './schema.js';
 
 const base = {
   name: 'a',
@@ -117,6 +117,17 @@ describe('Task schema: emit, retry, state_updates and templates', () => {
     ]);
   });
 
+  it("refuses state_updates into a chat's notes, which would put an event's text in front of the model", () => {
+    expect(
+      issues({ ...base, state_updates: { 'chat_notes_7.menu': '${event.payload.text}' } }),
+    ).toEqual([
+      expect.stringMatching(
+        /^state_updates\.chat_notes_7\.menu: "chat_notes_\*" holds a chat's notes/,
+      ),
+    ]);
+    expect(issues({ ...base, state_updates: { 'chat_notesx.a': 1 } })).toEqual([]);
+  });
+
   it('checks templates inside the action and refuses whole-object secrets', () => {
     expect(issues({ ...base, action: { kind: 'shell', cmd: ['${ event[ }'] } })).toEqual([
       expect.stringMatching(/^action: invalid JMESPath/),
@@ -154,6 +165,149 @@ describe('Task schema: emit, retry, state_updates and templates', () => {
     ).toEqual([]);
     expect(issues({ ...base, action: { kind: 'wait', for: { type: 'chat reply' } } })).toEqual([
       expect.stringMatching(/^action\.for\.type/),
+    ]);
+  });
+});
+
+describe('chat tasks', () => {
+  const parse = (over: Record<string, unknown> = {}, action: Record<string, unknown> = {}) =>
+    TasksFile.safeParse({
+      tasks: [
+        {
+          name: 'assistant',
+          trigger: { kind: 'event', type: 'chat.message' },
+          action: { kind: 'chat', connector: 'tg', ...action },
+          ...over,
+        },
+      ],
+    });
+  const messages = (r: ReturnType<typeof parse>): string[] =>
+    r.success ? [] : r.error.issues.map((i) => i.message);
+
+  it('accepts a chat task and leaves its fields to defaults.chat', () => {
+    const r = parse();
+    expect(r.success).toBe(true);
+    expect(r.data?.tasks[0]?.action).toEqual({ kind: 'chat', connector: 'tg' });
+  });
+
+  it('refuses concurrency above 1, a single retry attempt and a trigger other than an event', () => {
+    expect(messages(parse({ concurrency: 2 }))).toEqual([
+      'a chat task runs one turn at a time: concurrency must be 1',
+    ]);
+    expect(messages(parse({ retry: { attempts: 1 } }))).toEqual([
+      expect.stringMatching(/retry.attempts of at least 2/),
+    ]);
+    expect(messages(parse({ trigger: { kind: 'manual' } }))).toEqual([
+      expect.stringMatching(/use trigger kind event/),
+    ]);
+  });
+
+  it('refuses a trigger that matches chat.sent or chat.reply, and takes other events for event turns', () => {
+    expect(messages(parse({ trigger: { kind: 'event', type: 'chat.*' } }))).toEqual([
+      expect.stringMatching(/"chat\.\*" matches chat\.sent/),
+    ]);
+    expect(
+      messages(parse({ trigger: { kind: 'event', type_any: ['chat.message', 'chat.sent'] } })),
+    ).toEqual([expect.stringMatching(/"chat\.sent" matches chat\.sent/)]);
+    expect(messages(parse({ trigger: { kind: 'event', type: 'chat.reply' } }))).toEqual([
+      expect.stringMatching(/"chat\.reply" matches chat\.reply: an answer to a task's question/),
+    ]);
+    expect(messages(parse({ trigger: { kind: 'event', type: '*.reply' } }))).toEqual([
+      expect.stringMatching(/matches chat\.reply/),
+    ]);
+    // Any other event opens an event turn.
+    expect(
+      messages(
+        parse({
+          trigger: {
+            kind: 'event',
+            type_any: ['chat.message', 'deploy.failed', 'task.*.failed', 'chat.refused'],
+          },
+        }),
+      ),
+    ).toEqual([]);
+    expect(messages(parse({ trigger: { kind: 'event', type: '*.message' } }))).toEqual([]);
+    expect(messages(parse({ trigger: { kind: 'event', type_any: ['chat.message'] } }))).toEqual([]);
+  });
+
+  it('takes tasks and events lists, refusing core types and bad patterns', () => {
+    expect(
+      messages(
+        parse(
+          {},
+          { tasks: ['deploy', 'report_*', '*'], events: ['ops.go', 'replay.*', '*.*'], wait: '0s' },
+        ),
+      ),
+    ).toEqual([]);
+    expect(messages(parse({}, { tasks: ['Deploy'] }))).toEqual([
+      expect.stringMatching(/task name patterns are a-z/),
+    ]);
+    expect(
+      messages(parse({}, { events: ['chat.message', 'task.*.succeeded', 'manual.run', 'cron.*'] })),
+    ).toEqual([
+      expect.stringMatching(/chat never publishes chat\.\* events/),
+      expect.stringMatching(/chat never publishes task\.\* events/),
+      expect.stringMatching(/chat never publishes manual\.\* events/),
+      expect.stringMatching(/chat never publishes cron\.\* events/),
+    ]);
+    expect(messages(parse({}, { events: ['ops go'] }))).toEqual([
+      expect.stringMatching(/invalid segment/),
+    ]);
+    expect(messages(parse({}, { wait: '3m' }))).toEqual([expect.stringMatching(/at most 2m/)]);
+  });
+
+  it('refuses templates, system with system_file, and unknown fields', () => {
+    expect(messages(parse({}, { system: 'Hi ${event.payload.text}' }))).toEqual([
+      expect.stringMatching(/static: nothing in it is rendered/),
+    ]);
+    expect(messages(parse({}, { system: 'a', system_file: 'b.md' }))).toEqual([
+      'use either "system" or "system_file", not both',
+    ]);
+    expect(messages(parse({}, { prompt: 'x' }))).toEqual([expect.stringMatching(/prompt/)]);
+  });
+
+  it('takes a tools list of registered tools, and refuses an unknown or repeated name', () => {
+    expect(messages(parse({}, { tools: ['list_tasks', 'search_history'] }))).toEqual([]);
+    expect(messages(parse({}, { tools: [] }))).toEqual([]);
+    expect(messages(parse({}, { tools: ['list_task'] }))).toEqual([
+      expect.stringMatching(/^unknown tool "list_task": the tools are .*list_tasks/),
+    ]);
+    expect(messages(parse({}, { tools: ['get_run', 'get_run'] }))).toEqual([
+      '"get_run" is listed twice',
+    ]);
+  });
+
+  it('takes inspect patterns of task names', () => {
+    expect(messages(parse({}, { inspect: ['backup', 'site_*', '*'] }))).toEqual([]);
+    expect(messages(parse({}, { inspect: ['Backup'] }))).toEqual([
+      expect.stringMatching(/task name patterns/),
+    ]);
+    expect(messages(parse({}, { inspect: ['task.*'] }))).toEqual([
+      expect.stringMatching(/task name patterns/),
+    ]);
+  });
+
+  it('is not a sequence step', () => {
+    const r = TasksFile.safeParse({
+      tasks: [
+        {
+          name: 's',
+          trigger: { kind: 'manual' },
+          action: { kind: 'sequence', steps: [{ id: 'c', kind: 'chat', connector: 'tg' }] },
+        },
+      ],
+    });
+    expect(r.success).toBe(false);
+  });
+});
+
+describe('Task schema: description', () => {
+  it('takes a short description, trimmed', () => {
+    const r = Task.safeParse({ ...base, description: '  Backs up the database.  ' });
+    expect(r.data?.description).toBe('Backs up the database.');
+    expect(issues({ ...base, description: '' })).toEqual([expect.stringMatching(/^description:/)]);
+    expect(issues({ ...base, description: 'x'.repeat(501) })).toEqual([
+      expect.stringMatching(/^description:/),
     ]);
   });
 });

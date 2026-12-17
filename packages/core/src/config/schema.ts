@@ -1,12 +1,16 @@
 import { z } from 'zod';
 
 import { AgentAction } from '../actions/agent.js';
+import { ChatAction } from '../actions/chat.js';
+import { CHAT_TOOL_NAMES } from '../actions/chat-tool-names.js';
+import { NOTES_PREFIX } from '../store/chat-notes.js';
 import { ConnectorAction } from '../actions/connector.js';
 import { DecideAction } from '../actions/decide.js';
 import { LlmAction } from '../actions/llm.js';
 import { SequenceAction } from '../actions/sequence.js';
 import { ShellAction } from '../actions/shell.js';
 import { WaitAction } from '../actions/wait.js';
+import { compileTypePattern } from '../expr/glob.js';
 import { collectTemplateRefs } from '../expr/template.js';
 import { Budget } from '../llm/config.js';
 import { timerDuration } from './duration.js';
@@ -23,6 +27,8 @@ import {
 const NAME = /^[a-z][a-z0-9_]*$/;
 const OWN_LIFECYCLE = /^task\.([a-z][a-z0-9_]*)\.(succeeded|failed|cancelled)$/;
 const STATE_KEY = /^[a-z0-9_-]+\.[a-z0-9_-]+$/;
+/** The longest task `description`. */
+export const DESCRIPTION_CHARS = 500;
 
 export const CronTrigger = z
   .strictObject({
@@ -100,6 +106,7 @@ export const Action = z.discriminatedUnion('kind', [
   LlmAction,
   DecideAction,
   AgentAction,
+  ChatAction,
 ]);
 
 /** docs/internal/actions.md: one domain event (or one per `each` item) after a successful run. */
@@ -175,72 +182,159 @@ function checkTemplates(
   }
 }
 
-export const Task = z
-  .strictObject({
-    name: z.string().regex(NAME, 'task names are [a-z][a-z0-9_]*'),
-    trigger: Trigger,
-    action: Action,
-    concurrency: z.number().int().positive().default(1),
-    /** Wall-clock limit per attempt of active work; time spent `waiting` does not count. */
-    timeout: timerDuration({ hint: 'durations look like 30s, 15m, 24h', zero: false }).optional(),
-    /** Overrides `defaults.retry` from agent.yaml. */
-    retry: Retry.optional(),
-    /** Per run, for model-backed actions; the smaller of this and the action's own applies. */
-    budget: Budget.optional(),
-    /** Not a policy: rejected below with a pointer to `task.<name>.failed`. */
-    on_failure: z.unknown().optional(),
-    emit: z.array(EmitRule).optional(),
-    /** `<namespace>.<key>: <value or template>`, applied after a successful run. */
-    state_updates: z.record(z.string(), z.unknown()).optional(),
-  })
-  .superRefine((task, ctx) => {
-    if (task.on_failure !== undefined) {
-      ctx.addIssue({
-        code: 'custom',
-        path: ['on_failure'],
-        message: `on_failure is not supported: trigger another task on the "task.${task.name}.failed" event instead`,
-      });
-    }
-    checkTemplates(task.action, ['action'], ctx, { secrets: true });
-    task.emit?.forEach((rule, i) => {
-      checkTemplates(
-        { each: rule.each, dedup_key: rule.dedup_key, payload: rule.payload },
-        ['emit', i],
-        ctx,
-        { secrets: false },
-      );
+const TaskShape = z.strictObject({
+  name: z.string().regex(NAME, 'task names are [a-z][a-z0-9_]*'),
+  /** What the task does, in a sentence or two: shown by `oa tasks ls`, the API and `list_tasks`. */
+  description: z.string().trim().min(1).max(DESCRIPTION_CHARS).optional(),
+  trigger: Trigger,
+  action: Action,
+  concurrency: z.number().int().positive().default(1),
+  /** Wall-clock limit per attempt of active work; time spent `waiting` does not count. */
+  timeout: timerDuration({ hint: 'durations look like 30s, 15m, 24h', zero: false }).optional(),
+  /** Overrides `defaults.retry` from agent.yaml. */
+  retry: Retry.optional(),
+  /** Per run, for model-backed actions; the smaller of this and the action's own applies. */
+  budget: Budget.optional(),
+  /** Not a policy: rejected below with a pointer to `task.<name>.failed`. */
+  on_failure: z.unknown().optional(),
+  emit: z.array(EmitRule).optional(),
+  /** `<namespace>.<key>: <value or template>`, applied after a successful run. */
+  state_updates: z.record(z.string(), z.unknown()).optional(),
+  /**
+   * `false`: no event whose chain began in chat starts a run of the task or ends one of
+   * its waits, however many hops away (`bus/origin.ts`). `true` is the default.
+   */
+  chat: z.boolean().optional(),
+});
+
+export const Task = TaskShape.superRefine((task, ctx) => {
+  if (task.on_failure !== undefined) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['on_failure'],
+      message: `on_failure is not supported: trigger another task on the "task.${task.name}.failed" event instead`,
     });
-    if (task.state_updates !== undefined) {
-      for (const key of Object.keys(task.state_updates)) {
-        if (!STATE_KEY.test(key)) {
-          ctx.addIssue({
-            code: 'custom',
-            path: ['state_updates', key],
-            message: 'state keys are <namespace>.<key>, each [a-z0-9_-]+',
-          });
-        }
-      }
-      checkTemplates(task.state_updates, ['state_updates'], ctx, { secrets: false });
-    }
-    if (task.trigger.kind !== 'event') {
-      return;
-    }
-    const patterns =
-      task.trigger.type !== undefined ? [task.trigger.type] : (task.trigger.type_any ?? []);
-    patterns.forEach((p, i) => {
-      const m = OWN_LIFECYCLE.exec(p);
-      if (m?.[1] === task.name) {
+  }
+  checkTemplates(task.action, ['action'], ctx, { secrets: true });
+  task.emit?.forEach((rule, i) => {
+    checkTemplates(
+      { each: rule.each, dedup_key: rule.dedup_key, payload: rule.payload },
+      ['emit', i],
+      ctx,
+      { secrets: false },
+    );
+  });
+  if (task.state_updates !== undefined) {
+    for (const key of Object.keys(task.state_updates)) {
+      if (!STATE_KEY.test(key)) {
         ctx.addIssue({
           code: 'custom',
-          path:
-            task.trigger.kind === 'event' && task.trigger.type !== undefined
-              ? ['trigger', 'type']
-              : ['trigger', 'type_any', i],
-          message: `a task never triggers on its own "${p}" event`,
+          path: ['state_updates', key],
+          message: 'state keys are <namespace>.<key>, each [a-z0-9_-]+',
+        });
+      } else if (key.startsWith(NOTES_PREFIX)) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['state_updates', key],
+          message: `"${NOTES_PREFIX}*" holds a chat's notes, which only its assistant writes`,
+        });
+      }
+    }
+    checkTemplates(task.state_updates, ['state_updates'], ctx, { secrets: false });
+  }
+  if (task.action.kind === 'chat') {
+    checkChatTask(task, ctx);
+  }
+  if (task.trigger.kind !== 'event') {
+    return;
+  }
+  const patterns =
+    task.trigger.type !== undefined ? [task.trigger.type] : (task.trigger.type_any ?? []);
+  patterns.forEach((p, i) => {
+    const m = OWN_LIFECYCLE.exec(p);
+    if (m?.[1] === task.name) {
+      ctx.addIssue({
+        code: 'custom',
+        path:
+          task.trigger.kind === 'event' && task.trigger.type !== undefined
+            ? ['trigger', 'type']
+            : ['trigger', 'type_any', i],
+        message: `a task never triggers on its own "${p}" event`,
+      });
+    }
+  });
+});
+
+/**
+ * A `chat` task (docs/internal/chat-action.md): a person's `chat.message` opens a turn, one
+ * turn at a time, and a crash mid-turn needs a second attempt to finish it.
+ */
+function checkChatTask(task: z.infer<typeof TaskShape>, ctx: z.RefinementCtx): void {
+  const action = task.action;
+  if (action.kind === 'chat' && action.tools !== undefined) {
+    const known = CHAT_TOOL_NAMES;
+    action.tools.forEach((name, i) => {
+      if (!known.includes(name)) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['action', 'tools', i],
+          message: `unknown tool "${name}": the tools are ${known.join(', ')}`,
         });
       }
     });
-  });
+  }
+  if (task.concurrency !== 1) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['concurrency'],
+      message: 'a chat task runs one turn at a time: concurrency must be 1',
+    });
+  }
+  if (task.retry !== undefined && task.retry.attempts < 2) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['retry', 'attempts'],
+      message:
+        'a chat task needs retry.attempts of at least 2, so a turn a restart cut short is finished',
+    });
+  }
+  const t = task.trigger;
+  if (t.kind !== 'event') {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['trigger', 'kind'],
+      message: 'a chat task is started by chat.message and other events: use trigger kind event',
+    });
+    return;
+  }
+  const patterns =
+    t.type !== undefined
+      ? [{ p: t.type, path: ['trigger', 'type'] }]
+      : (t.type_any ?? []).map((p, i) => ({ p, path: ['trigger', 'type_any', i] }));
+  // A person's `chat.message` opens a user turn, any other event an event turn. The chat
+  // events the conversation reads as context never open one: `chat.sent` would start a turn
+  // on every reply the task posts, `chat.reply` would start one on a person's answer to a
+  // task's question, which is not addressed to the assistant.
+  for (const { p, path } of patterns) {
+    if (validateTypePattern(p) !== null || p === 'chat.message') {
+      continue;
+    }
+    const matches = compileTypePattern(p);
+    if (matches('chat.sent')) {
+      ctx.addIssue({
+        code: 'custom',
+        path,
+        message: `"${p}" matches chat.sent: every reply the chat task posts would start it again; name chat.message instead`,
+      });
+    } else if (matches('chat.reply')) {
+      ctx.addIssue({
+        code: 'custom',
+        path,
+        message: `"${p}" matches chat.reply: an answer to a task's question is part of the conversation as context and opens no turn; name chat.message instead`,
+      });
+    }
+  }
+}
 
 export const TasksFile = z.strictObject({ tasks: z.array(Task).min(1) }).superRefine((f, ctx) => {
   const seen = new Map<string, number>();

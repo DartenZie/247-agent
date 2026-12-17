@@ -193,6 +193,132 @@ export const MIGRATIONS: readonly string[] = [
     PRIMARY KEY (run_id, attempt)
   );
   `,
+  `
+  -- \`chat:<task>\` when the event's causal chain began in that \`chat\` task, inherited
+  -- through parent_id; NULL otherwise, and on every row older than this migration.
+  ALTER TABLE events ADD COLUMN origin TEXT;
+  -- The origin of the first event with one that ended a wait of the run: what the run
+  -- publishes afterwards carries it when its trigger has none. Kept until the run is deleted.
+  ALTER TABLE runs ADD COLUMN wait_origin TEXT;
+  `,
+  `
+  -- Conversations of the \`chat\` action (#314): one per connector and chat. \`cursor\` is the
+  -- seq of the last chat event read; \`held_by\` the run whose turn holds it. No foreign key
+  -- to runs: retention deletes runs, and a hold left by a run that is gone can be taken over.
+  CREATE TABLE conversations (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    connector     TEXT    NOT NULL,
+    chat_id       TEXT    NOT NULL,
+    cursor        INTEGER NOT NULL,
+    summary       TEXT,
+    summary_upto  INTEGER,
+    held_by       TEXT,
+    input_tokens  INTEGER,
+    last_activity TEXT    NOT NULL,
+    created_at    TEXT    NOT NULL,
+    UNIQUE (connector, chat_id)
+  );
+  -- Append-only; retention deletes old ones. run_id and event_id may outlive their rows.
+  CREATE TABLE conversation_entries (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    conversation_id INTEGER NOT NULL REFERENCES conversations(id),
+    role            TEXT    NOT NULL,
+    kind            TEXT    NOT NULL,
+    text            TEXT,
+    content         TEXT,
+    raw             TEXT,
+    message_id      TEXT,
+    ref             TEXT,
+    event_id        TEXT,
+    run_id          TEXT,
+    tool_call_id    TEXT,
+    ts              TEXT    NOT NULL
+  );
+  CREATE INDEX conversation_entries_conversation ON conversation_entries(conversation_id, id);
+  CREATE INDEX conversation_entries_run ON conversation_entries(conversation_id, run_id);
+  CREATE INDEX conversation_entries_ts ON conversation_entries(ts);
+  -- Recording is idempotent: on the chat message id, on the ref of what a runner appended
+  -- (its chat.sent events, one per part, are that entry), on the event read, on a tool call.
+  CREATE UNIQUE INDEX conversation_entries_message
+    ON conversation_entries(conversation_id, message_id) WHERE message_id IS NOT NULL;
+  CREATE UNIQUE INDEX conversation_entries_ref
+    ON conversation_entries(conversation_id, ref) WHERE ref IS NOT NULL AND event_id IS NULL;
+  CREATE UNIQUE INDEX conversation_entries_event
+    ON conversation_entries(conversation_id, event_id) WHERE event_id IS NOT NULL;
+  CREATE UNIQUE INDEX conversation_entries_tool
+    ON conversation_entries(conversation_id, tool_call_id, kind) WHERE tool_call_id IS NOT NULL;
+  CREATE TRIGGER conversation_entries_append_only BEFORE UPDATE ON conversation_entries
+  BEGIN
+    SELECT RAISE(ABORT, 'conversation entries are append-only');
+  END;
+  -- Who answers a person's message that a run read and was then cancelled before it could:
+  -- the run of a later message that took the hold. Replaced when that one is cancelled too.
+  CREATE TABLE conversation_handovers (
+    entry_id INTEGER PRIMARY KEY REFERENCES conversation_entries(id) ON DELETE CASCADE,
+    run_id   TEXT    NOT NULL
+  );
+  -- History search: case and diacritics folded, so "zlutoucky kun" finds "žluťoučký kůň".
+  CREATE VIRTUAL TABLE conversation_entries_fts USING fts5(
+    text, content = 'conversation_entries', content_rowid = 'id',
+    tokenize = 'unicode61 remove_diacritics 2'
+  );
+  CREATE TRIGGER conversation_entries_fts_insert AFTER INSERT ON conversation_entries
+  WHEN new.text IS NOT NULL
+  BEGIN
+    INSERT INTO conversation_entries_fts (rowid, text) VALUES (new.id, new.text);
+  END;
+  CREATE TRIGGER conversation_entries_fts_delete AFTER DELETE ON conversation_entries
+  WHEN old.text IS NOT NULL
+  BEGIN
+    INSERT INTO conversation_entries_fts (conversation_entries_fts, rowid, text)
+      VALUES ('delete', old.id, old.text);
+  END;
+  `,
+  // What the chat action needs to read a conversation. `addressed` says whether a person's
+  // message passed the reading task's trigger (0: context only), judged when it was read,
+  // since the event may be gone later. `conversation_message_ids` maps the chat's message
+  // ids of what a runner sent (each part) to its entry: the proof it was delivered, and how
+  // a reply quoting it resolves. What runners appended before it is taken as delivered.
+  `
+  ALTER TABLE conversation_entries ADD COLUMN addressed INTEGER;
+  CREATE TABLE conversation_message_ids (
+    conversation_id INTEGER NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+    message_id      TEXT    NOT NULL,
+    entry_id        INTEGER NOT NULL REFERENCES conversation_entries(id) ON DELETE CASCADE,
+    PRIMARY KEY (conversation_id, message_id)
+  );
+  CREATE INDEX conversation_message_ids_entry ON conversation_message_ids(entry_id);
+  INSERT INTO conversation_message_ids (conversation_id, message_id, entry_id)
+    SELECT conversation_id, 'legacy:' || id, id FROM conversation_entries
+    WHERE role = 'assistant' AND event_id IS NULL AND COALESCE(text, '') <> '';
+  `,
+  // The newest runs, of every task or of one (with a status or not), read in index order
+  // with a LIMIT instead of sorting every run: `oa runs ls` and the chat's `list_runs`.
+  // The (task, status) index is widened, since it is a prefix of the new one.
+  `
+  DROP INDEX runs_task_status;
+  CREATE INDEX runs_task_status_created ON runs(task, status, created_at, id);
+  CREATE INDEX runs_task_created ON runs(task, created_at, id);
+  CREATE INDEX runs_created ON runs(created_at, id);
+  `,
+  // Compaction and inspection of chat conversations (#316). `compact_requested_at`: the API
+  // asked for a compaction, which the conversation's next turn makes. `model_inputs`: what
+  // each model call of a run was sent, kept with the run. A row holds only the messages
+  // past the first `keep` of row `base` (an earlier call of the same run), and its system
+  // and tools only when they differ from the base's, so a turn's history is stored once.
+  `
+  ALTER TABLE conversations ADD COLUMN compact_requested_at TEXT;
+  CREATE TABLE model_inputs (
+    id     INTEGER PRIMARY KEY AUTOINCREMENT,
+    run_id TEXT    NOT NULL REFERENCES runs(id),
+    name   TEXT    NOT NULL,
+    ts     TEXT    NOT NULL,
+    base   INTEGER,
+    keep   INTEGER NOT NULL DEFAULT 0,
+    input  TEXT    NOT NULL,
+    UNIQUE (run_id, name)
+  );
+  `,
 ];
 
 /**

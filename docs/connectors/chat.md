@@ -6,8 +6,13 @@ Telegram by default, or on Matrix with `backend: matrix`. It is a **push-style**
 connector: it long-polls the chat service and emits every message in the configured chat
 as a `chat.message` event. `send` posts a message; `ask` posts a question with options and
 emits the answer as a `chat.reply` event carrying the correlation id the asking task
-passed in, which is what a [`wait`](../tasks/wait.md) step matches on. Ops and events
-are the same on both backends, so a task file does not change when the backend does.
+passed in, which is what a [`wait`](../tasks/wait.md) step matches on. `typing` shows
+that the bot is working. With `emit_sent: true`, every message the bot posts also
+becomes a `chat.sent` event. Ops and events are the same on both backends, so a task
+file does not change when the backend does.
+
+To have a model answer what people write in the chat, add a [`chat`](../tasks/chat.md)
+task on top of this connector.
 
 ## Set up Telegram
 
@@ -60,8 +65,8 @@ on the next start (Telegram keeps them for 24 hours), except on the very first s
 name: chat
 exec: ["247-agent-connector-chat"]
 transport: stdio
-emits: [chat.message, chat.reply]
-ops: [send, ask]
+emits: [chat.message, chat.reply, chat.sent]
+ops: [send, ask, typing, questions, answer]
 config:
   backend: telegram                     # telegram (default) | matrix
   token: "${secrets.chat_token}"        # the bot token from BotFather
@@ -74,6 +79,7 @@ config:
   pending_limit: 200                    # unanswered questions remembered
   api_base: https://api.telegram.org    # only a local Bot API server changes this
   timeout: 30000                        # per API call, ms
+  emit_sent: false                      # true: a chat.sent event for every message the bot posts
 ```
 
 The same connector on Matrix:
@@ -82,8 +88,8 @@ The same connector on Matrix:
 name: chat
 exec: ["247-agent-connector-chat"]
 transport: stdio
-emits: [chat.message, chat.reply]
-ops: [send, ask]
+emits: [chat.message, chat.reply, chat.sent]
+ops: [send, ask, typing, questions, answer]
 config:
   backend: matrix
   homeserver: https://matrix.example.org   # the client API base of the bot's homeserver
@@ -96,6 +102,7 @@ config:
   ask_options: [Approve, Reject]           # at most 10 on Matrix
   pending_limit: 200
   timeout: 30000
+  emit_sent: false
 ```
 
 > [!WARNING]
@@ -118,8 +125,9 @@ Both backends:
 | `approvers` | unset | the users who may answer an `ask`. Telegram: numeric user ids (`from.id`). Matrix: user ids `@…:server`. Unset, anyone in an allowed chat may answer. See [Restrict who can answer](#restrict-who-can-answer) |
 | `initial` | `none` | on the first start with no stored cursor, `none` skips the backlog, `all` delivers it |
 | `ask_options` | `[Approve, Reject]` | the options of an `ask` without its own; the first means "approved". 1 to 20 on Telegram, 1 to 10 on Matrix |
-| `pending_limit` | `200` | how many unanswered questions are kept in state, newest first |
+| `pending_limit` | `200` | how many questions are kept in state, newest first; an older question can no longer be answered |
 | `timeout` | `30000` | per API call, in milliseconds; a long poll adds `poll_timeout` on top |
+| `emit_sent` | `false` | emit a [`chat.sent`](#chatsent) event for every message `send` and `ask` post |
 
 Telegram only: `poll_timeout` (`30`, 0 to 50 seconds; 0 is short polling) and `api_base`
 (`https://api.telegram.org`). Matrix only: `homeserver` (required) and `poll_timeout`
@@ -134,11 +142,37 @@ args: { text: "Published: ${event.payload.summary}", parse_mode: HTML, reply_to:
 ```
 
 Posts `text` to the configured chat, or to a `chat_id` from `allowed_chat_ids`. Result
-`{ message_id, chat_id }`. `parse_mode` is `HTML`, `Markdown` or `MarkdownV2`; plain text
+`{ message_id, chat_id, message_ids }`. `parse_mode` is `HTML`, `Markdown` or `MarkdownV2`; plain text
 when unset. With a parse mode, special characters in templated values must be escaped by
 the task. `reply_to` quotes a message: a message id on Telegram, an event id (`$…`) on
 Matrix; the wrong kind is refused. On Matrix, `HTML` becomes the room's formatted body
 with a tag-stripped plain text; the Markdown modes are sent as typed.
+
+| Arg | Meaning |
+|---|---|
+| `text` | the message, required |
+| `parse_mode` | `HTML`, `Markdown` or `MarkdownV2`; plain text when unset |
+| `reply_to` | the message to quote |
+| `chat_id` | the configured chat when unset, or one of `allowed_chat_ids` |
+| `correlation_id` | carried by the [`chat.sent`](#chatsent) event, which threads under it |
+| `ref` | an idempotency key, up to 200 characters; see [Send once with `ref`](#send-once-with-ref) |
+
+**Long messages.** Plain text over the backend's limit goes out as several messages:
+4096 characters on Telegram, and on Matrix 61,184 bytes of the text written as a JSON
+string, so a quote or a line break counts two bytes and `é` counts two. A Matrix event
+may be 65,536 bytes; the connector leaves 4,352 bytes of that for the rest of the
+message's content and for what the homeserver adds around it. The text is cut at the
+last blank line that fits, otherwise at the last line break, otherwise at the last
+space, otherwise exactly at the limit. Only the first part quotes `reply_to`. When the
+service rate-limits a part, the connector waits as long as it asks and posts the part
+again, up to 4 attempts and 20 seconds of waiting per call. A longer wait fails the
+call.
+`message_id` is the first part's id and `message_ids` lists every part in order; for a
+message that fits, `message_ids` has one element.
+
+Text with a `parse_mode` is never split, because a cut could fall inside a tag or a
+code block. It goes out as one message. If it is over the limit, the backend refuses it
+and the run fails without retry. Shorten such a text, or send it without a parse mode.
 
 ### `ask`
 
@@ -152,7 +186,19 @@ args:
 Posts the question with its options and remembers it in state under the connector's
 `pending` key. Result `{ message_id, chat_id, options }`. The answer arrives later as a
 `chat.reply` event. Pass `correlation_id: ${event.correlation_id}` so the waiting task can
-match its own question.
+match its own question. `ask` takes `text`, `parse_mode`, `reply_to`, `chat_id` and
+`ref` as `send` does, and:
+
+| Arg | Meaning |
+|---|---|
+| `correlation_id` | carried by the `chat.reply` with the answer, and by the question's `chat.sent` |
+| `options` | the options, 1 to 20 on Telegram and 1 to 10 on Matrix; `ask_options` when unset |
+| `tap_only` | `true` marks a question that only a tap answers; see below |
+
+A question is never split. `tap_only: true` is stored with the question and carried by
+its `chat.sent` event, for an assistant that answers questions on the human's behalf:
+such an assistant must leave a tap-only question to the human. A tap, a reaction and
+the human's own reply naming an option still answer it.
 
 - **Telegram** shows one inline button per option (up to three in a row). Tap one, or
   reply to the question with the text of an option, case-insensitively.
@@ -160,6 +206,134 @@ match its own question.
   reacts to its own message with those keycaps, so answering is one tap on a reaction.
   Replying to the question (or in its thread) with an option's text, its number or its
   keycap answers too. At most 10 options.
+
+### `typing`
+
+```yaml
+args: {}                               # or { chat_id: "-1001234" }
+```
+
+Shows "typing…" under the bot's name in the configured chat, or in a `chat_id` from
+`allowed_chat_ids`, for about five seconds. The bot's next message through `send` or
+`ask` clears it sooner. Result `{ chat_id }`. To keep the indicator up during longer
+work, call `typing` again every four seconds.
+
+### `questions`
+
+```yaml
+args: {}                               # or { chat_id: "-1001234" }
+```
+
+Lists the open questions of the configured chat, or of a `chat_id` from
+`allowed_chat_ids`, oldest first. A question is open until someone answers it, or until
+`pending_limit` newer questions push it out. Result:
+
+```json
+{ "chat_id": "123456789",
+  "questions": [ { "message_id": 815, "chat_id": "123456789", "text": "Deploy the site?",
+                   "options": ["Approve", "Reject"], "tap_only": false,
+                   "correlation_id": "cor_01J…", "asked_at": "2026-06-01T08:00:00.000Z" } ] }
+```
+
+`text` is the question's first 500 characters, or `null` for a question asked before the
+connector kept its text.
+
+### `answer`
+
+```yaml
+args:
+  message_id: 815
+  option: Approve
+  from: { id: 987654321, name: "Miro P", username: miro }
+```
+
+Answers an open question for the user in `from`, as if that user had tapped `option`. A
+[`chat` task](../tasks/chat.md#answering-questions) calls it when a person answers a
+question in their own words. The answer goes through the same checks as a tap:
+
+- The question must be open in the chat (`chat_id`, or the configured chat).
+- A `tap_only` question is refused.
+- With `approvers` set, `from.id` must be one of them.
+- `option` must be one of the question's options, written exactly as listed. `approve`
+  for `Approve` is refused.
+
+Each refusal fails the call without retry and changes nothing. Otherwise the first answer
+wins, as with a tap: a [`chat.reply`](#chatreply) is emitted with `from`,
+`answer_message_id` and the call's `ref`, the buttons are removed, and the bot posts
+`Recorded <name> (<handle>)'s answer: <option>` in reply to the question. The handle is
+the Telegram `@username`, or `id <id>` without one, or the Matrix user id. Line breaks and
+other control characters in the name are shown escaped, such as `\u000a`, so a name cannot
+fake a second line. Result `{ message_id, chat_id, choice, approved, correlation_id, from }`.
+
+| Arg | Meaning |
+|---|---|
+| `message_id` | the question's `message_id`, as `ask` or `questions` gave it |
+| `option` | one of the question's options |
+| `from` | the user the answer is recorded for: `id`, `name`, `username` as in a `chat.message` |
+| `chat_id` | the question's chat; the configured chat when unset |
+| `answer_message_id` | the message whose words were the answer; carried by the `chat.reply` |
+| `ref` | makes a repeat safe: a call with a `ref` that already answered returns that first result and answers nothing |
+
+The connector stores the answer with the question before it emits the `chat.reply`. If
+the connector stops in between, the repeat with the same `ref`, or the next tap on the
+question, emits it, removes the buttons and posts the confirmation. The question then
+stays in `pending`, marked answered, until newer questions push it out. Answered
+questions go first, so they never push out an open one.
+
+> [!WARNING]
+> The connector believes the `from` it is given. Whatever calls `answer` can answer any
+> question in the name of any user, approvers included. A [`connector`
+> step](../tasks/connector.md) that calls it records the answer for the `from` its task
+> passes, so whoever can start that task chooses who answered. An
+> [agent](../tasks/agent.md#connector-operations-as-tools) never gets `answer` from a
+> grant of every operation, only when its task names it in `ops`, and `oa validate`
+> warns then. The `chat` action takes the user from the chat, never from the model
+> ([Security](#security)).
+
+### Send once with `ref`
+
+A `ref` makes `send` and `ask` safe to call again. A call that repeats a `ref` the
+connector remembers returns the first call's result and posts nothing. Use one `ref` per
+message, built from something stable, such as the run id and a counter. The connector
+remembers the newest 500 refs in its state, so they survive a restart. A `ref` that
+`send` used is refused for `ask`, and the other way round.
+
+With each `ref` the connector stores a hash of the message, never its text. The hash
+covers the parts as split, the chat, `options`, `tap_only`, `correlation_id`,
+`reply_to` and `parse_mode`. What a repeat does depends on it:
+
+- **The same message.** The repeat posts the parts that are missing, if a split message
+  failed partway, and emits the `chat.sent` events again; the daemon drops those it
+  already has. Each part is remembered as soon as it is posted. On Matrix, the repeat
+  of a question that is still open also adds the keycap reactions a crash left out.
+- **Another message, the first one complete.** The repeat returns the first call's
+  result, posts nothing, emits nothing and logs that the `ref` was reused.
+- **Another message, the first one incomplete.** The call fails without retry, and
+  nothing is posted: parts of two texts never end up in one message. A text that now
+  splits otherwise, because the limit changed, counts as another message.
+
+What a repeat after a crash can still post twice depends on the backend:
+
+- **Matrix.** The transaction id of each message derives from the `ref`. When the
+  connector posted a message but died before it remembered the `ref`, the repeat sends
+  the same transaction id, and the homeserver answers with the first message instead of
+  posting it again. Synapse remembers a transaction id for at least 30 minutes. A repeat
+  that comes after the homeserver forgot the transaction id, or after the bot's access
+  token changed, posts again. For the same reason, a timeout or a `5xx` on a `send` or
+  `ask` with a `ref` is transient, and the run is retried under the task's `retry`
+  policy.
+- **Telegram.** The Bot API has no transaction id. Between the moment Telegram accepts
+  a message and the moment the connector stores the `ref` in the daemon, a crash leaves
+  the message posted and the `ref` unknown. The repeat then posts the message, or the
+  part of a split message, again. For a question, the connector saves it as open
+  before it stores the `ref`. A crash before the question is saved leaves a first copy
+  whose taps get "already answered"; the repeat's buttons work. A crash between the two
+  leaves both copies open: each answers once, so the question can produce two
+  `chat.reply` events with its `correlation_id`. A task that waits for the reply takes
+  the first.
+
+Without a `ref`, a repeat always posts again, and a split message that fails after its
+first part fails the run without retry.
 
 ### Restrict who can answer
 
@@ -176,8 +350,9 @@ The connector logs a line with the question and the user id. A button tap gets "
 not answer this question." A text reply from that user becomes an ordinary `chat.message`
 with `reply_to_question: null`, so it does not end a `wait` on feedback either.
 
-Each question is answered once: the first answer removes it from state and the buttons
-from the message, and the bot confirms with `Recorded: <choice>`. Later taps get "already
+Each question is answered once: the first answer closes it and removes the buttons from
+the message, and the bot confirms with `Recorded: <choice>`, or with `Recorded <name>
+(<handle>)'s answer: <choice>` for an [`answer`](#answer). Later taps get "already
 answered".
 
 ### Errors
@@ -185,12 +360,14 @@ answered".
 Telegram or a homeserver that cannot be reached, a rate limit (`429`) and `503` are
 [transient](../tasks/connector.md#failures): the calling run is retried under the task's `retry` policy. A timeout, a broken
 connection or another `5xx` after `send` or `ask` went out fails the run instead, since
-the message may already be in the chat. Every other error, such as a `chat_id` that is not allowed or a
+the message may already be in the chat. On Matrix, a `send` or `ask` with a `ref` is the
+exception: the homeserver drops the repeat, so these errors are transient there too
+([Send once with `ref`](#send-once-with-ref)). Every other error, such as a `chat_id` that is not allowed or a
 chat the bot cannot post to, fails the calling run without retry.
 
 ## Events
 
-Both events carry a `dedup_key`, so a replayed update never produces a second event.
+Every event carries a `dedup_key`, so a replayed update never produces a second event.
 The event's `source` is the manifest's `name`.
 
 ### `chat.message`
@@ -201,8 +378,12 @@ bots and the bot's own messages are ignored. `dedup_key: chat:message:<chat_id>:
 ```json
 { "text": "Please also update the opening hours", "message_id": 812, "chat_id": "123456789",
   "from": { "id": 987, "name": "Miro P", "username": "miro" },
-  "date": "2026-06-01T08:00:00.000Z", "reply_to": null, "reply_to_question": null }
+  "date": "2026-06-01T08:00:00.000Z", "reply_to": null, "reply_to_question": null,
+  "forwarded": false }
 ```
+
+`forwarded` is true for a message forwarded from somewhere else on Telegram: its text is
+not its sender's own words. Matrix marks no forward, so it is always `false` there.
 
 `reply_to_question` is the `correlation_id` of the open question that the message replies
 to without naming one of its options. It is `null` for any other message, and for a reply
@@ -231,13 +412,61 @@ the `wait` filter. `dedup_key: chat:reply:<chat_id>:<question message_id>`.
 ```json
 { "correlation_id": "cor_01J…", "approved": true, "choice": "Approve", "text": "Approve",
   "from": { "id": 987, "name": "Miro P", "username": "miro" },
-  "message_id": 815, "chat_id": "123456789", "answer_message_id": null }
+  "message_id": 815, "chat_id": "123456789", "answer_message_id": null, "ref": null }
 ```
 
 `approved` is true when the chosen option is the first one, so with custom options such
 as `[Deploy now, Tomorrow, Cancel]` you get `approved: true` for `Deploy now` and read
 `choice` for the rest. `text` is the option label, or the typed text of a reply, whose own
-id is then `answer_message_id`.
+id is then `answer_message_id`. `ref` is the `ref` of the [`answer`](#answer) call that
+recorded it, and `null` for a tap or a reply. The daemon gives a `chat.reply` that a
+[`chat` task](../tasks/chat.md#answering-questions) caused that chat's origin, so a task
+with `chat: false` neither starts nor resumes on it.
+
+### `chat.sent`
+
+Emitted only with `emit_sent: true`: one event for every message `send` and `ask` post,
+and one for each part of a split message. It records what the bot said, including the
+notifications and questions of other tasks. The event's `correlation_id` is the one the
+op received, when it received one. `dedup_key: chat:sent:<chat_id>:<message_id>`.
+
+```json
+{ "kind": "question", "text": "Deploy the site?", "message_id": 815, "chat_id": "123456789",
+  "options": ["Approve", "Reject"], "tap_only": false, "correlation_id": "cor_01J…",
+  "ref": null, "reply_to": null, "part": 1, "parts": 1, "date": "2026-06-01T08:00:00.000Z" }
+```
+
+| Field | Meaning |
+|---|---|
+| `kind` | `message` for `send`, `question` for `ask` |
+| `text` | this part's text; for a question, the `text` given to `ask`, without the option list Matrix adds |
+| `message_id`, `chat_id` | the posted message, as the op's result names it |
+| `options` | the question's options; `null` for a message |
+| `tap_only` | the question's `tap_only`; `false` for a message |
+| `correlation_id` | the op's `correlation_id`, or `null` |
+| `ref` | the op's `ref`, unchanged, or `null`; every part of a split message carries it |
+| `reply_to` | what the message quotes; `null` from the second part on |
+| `part`, `parts` | this part's number, from 1, and the number of parts |
+| `date` | when the first part was posted |
+
+The event is emitted after the message is posted. If the daemon cannot take the event,
+the connector logs it and the op still succeeds. A crash between posting and emitting
+loses the event, unless the op is repeated with the same `ref`: the repeat emits the
+events again, and the daemon drops the ones it already has. A question's `chat.sent`
+comes before its `chat.reply`.
+
+> [!WARNING]
+> A `chat.sent` event has no parent, so the daemon's limits on event chains do not see a
+> loop through it. A task triggered by `chat.*` that posts to the chat would start
+> itself again with every message it sends. Name the types a task needs, as in
+> `type_any: [chat.message, chat.reply]`. `oa validate agent.yaml` warns about a trigger
+> whose wildcard matches `chat.sent` while a connector has `emit_sent: true`, whatever
+> its filter.
+
+A `wait` on `chat.*` sees `chat.sent` too. A question's own `chat.sent` carries the
+question's `correlation_id`, so a filter such as `payload.correlation_id == '…'` ends
+the wait on the question itself, before anyone answers. Match `type == 'chat.reply'` in
+the filter, or wait on `chat.reply` alone.
 
 ## Security
 
@@ -248,7 +477,13 @@ id is then `answer_message_id`.
   With `approvers` set, only those users can answer. Without it, anyone in an allowed
   chat can approve, so set it when the chat has more than one member.
 - The manifest's `ops` list is the boundary: a copy of the manifest for an agent should
-  list neither `send` nor `ask`.
+  list neither `send`, `ask` nor `answer`.
+- `answer` records an answer for whichever user its caller names, and `approvers` is
+  checked against that user. The daemon's `chat` action names the person who wrote in
+  the chat. A `connector` step of any task can name anyone, so whoever can start a task
+  that calls `answer` decides who approves. An agent gets `answer` only when its task
+  names it in `mcp_servers` `ops`.
+- `chat.sent` events, like `chat.message`, store what was said in the database.
 
 ## Tasks
 
@@ -303,11 +538,12 @@ tasks:
 |---|---|---|
 | `offset` | Telegram | the next update id to ask for; written after every handled update, so a restart does not replay |
 | `since` | Matrix | the sync token; written after every handled batch, `null` after the homeserver rejected it |
-| `pending` | both | the open questions, newest `pending_limit` kept, with their options and correlation id |
+| `pending` | both | the open questions, newest `pending_limit` kept, with their text, options, correlation id and `tap_only`; a question an `answer` closed stays, marked answered, until newer ones push it out, before any open one |
+| `refs` | both | the newest 500 `ref`s of `send` and `ask`, each with its chat, message ids, number of parts, options and the hash of the message; an entry of another shape is dropped with a log line |
 
 Inspect them with `GET /v1/state/chat`. Deleting `offset` with `initial: all` replays the
-last 24 hours of Telegram updates; the events are deduplicated, but answered questions
-are gone from `pending`, so their taps only get "already answered". An update whose
+last 24 hours of Telegram updates; the events are deduplicated, and taps on answered
+questions only get "already answered". An update whose
 handling fails is retried on the next poll; after three attempts it is skipped with a log
 line. While the daemon's socket is unreachable, as during a start, stop or restart, the
 update waits for the daemon and the attempts are not counted. Telegram keeps an update

@@ -36,7 +36,22 @@ stripped, the side room's id), while a notice, an edit and the history are not d
 `correlation_id`, confirmed by the bot's `Recorded: …` notice; a reply to an answered
 question is an ordinary message and the question is answered once. Last, `oa connector
 restart`: nothing is replayed (the `since` cursor is in the core) and a question asked
-before the restart is still answerable (so is `pending`). Telegram has no server one can
+before the restart is still answerable (so is `pending`). Then, with `emit_sent` on:
+every `send` and `ask` emitted `chat.sent`; a `send` with a `ref` repeated returns the
+first result, and after the `refs` state is dropped and the connector restarted (a crash
+before the ref was stored), Synapse answers the ref-derived transaction id with the first
+event and the room holds the message once; a 45,000-byte text arrives as three messages
+with three numbered `chat.sent`; a `tap_only` question is reported as such and a tap
+still answers it; `typing` shows in the human's sync and the next message clears it.
+Last, `questions` and `answer`, with the human as the one approver: `questions` lists the
+open questions with their text and `tap_only`; an inexact option, another user and a
+tap-only question are refused and answer nothing; the human's message is not marked
+`forwarded`; `answer` for the human emits one `chat.reply` with the words'
+`answer_message_id` and the call's `ref`, and the bot says whose answer it recorded,
+with the user id; the same `ref` returns the first outcome, also after a restart, while another
+answer is refused, a later tap is ignored, and the question leaves the list.
+The Synapse config turns off its `/sync` response cache so the repeated syncs see the
+indicator change. Telegram has no server one can
 run, so that backend stays on the unit tests' fake Bot API.
 
 **email** (`connectors/email/test/smoke/`): GreenMail 2.1 serves IMAP, POP3 and SMTP in

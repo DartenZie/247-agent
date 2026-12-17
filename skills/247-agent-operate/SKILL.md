@@ -26,6 +26,7 @@ failure, 2 usage.
 
 ```
 oa validate <file>...                          # tasks files, manifests, agent.yaml (follows references)
+oa diff <old> <new> [--json] [--max-chars n]   # compare two agent.yaml (or their dirs): widened permissions first, no secret values; exit 1 if a tree is invalid
 oa run <task> [--event f.json] [--type t] [--correlation id] [--wait] [--json]
 oa emit <type> [payload.json|-] [--source s] [--dedup-key k] [--parent evt] [--correlation id] [--json]   # warns when no task would run
 oa runs ls [--status s] [--task t] [-n N] [--json]   # newest runs: id, task, status, created, duration, error
@@ -36,7 +37,11 @@ oa tasks ls [--json]                           # configured tasks: trigger, acti
 oa tasks pause|resume <name> [--json]          # stop or restart new runs of a task; in-flight runs carry on; survives restarts
 oa events tail [--type t] [-n N] [--follow] [--json]   # newest events in order; --type takes a trigger pattern
 oa events show <id> [--json]                   # the event, the run it started per task, and why each other task did not run
+oa chat ls|show <id>|log <id> [--after n] [-n N|--last N] [--json]   # chat conversations: summary, notes, entries (with the answering run)
+oa chat input <run> [--call name] [--json]     # what each model call of a chat run was sent (secrets redacted)
+oa chat compact|reset <id> [--json]            # summarise at the next turn (keeps keep_recent); start afresh when the assistant is confused (refused while a turn, a waiting one too, holds it)
 oa cost [--by task|model|provider|day] [--since 7d] [--json]
+oa state ls <ns> | get <ns> <key> | set <ns> <key> <json> | rm <ns> <key> [--json]   # the state KV; a value starting with "-": options first, then -- <value>
 oa connector list [--json]                     # state, pid, restarts per connector
 oa connector restart <name> [--json]           # kill, re-resolve secrets, respawn; exit 1 if not up after
 oa reload [--json]                             # re-read agent.yaml + manifests + tasks, all or nothing; exit 1 when refused
@@ -54,6 +59,10 @@ To see what happened to a run: `oa runs ls --status failed`, then `oa runs show 
 for the error, cost and trigger event, and `oa runs logs <id>` for an agent run's
 transcript (what it was asked, said, ran, and which permissions were refused).
 `oa events tail --type 'task.*.failed' --follow` watches failures live.
+
+A `chat` assistant's remembered notes are state in `chat_notes_<conversation id>`; the
+id is `conversation.id` in the result of any turn of the chat task (`oa runs show`).
+`oa state ls chat_notes_3` lists them, `oa state rm chat_notes_3 <key>` deletes a wrong one.
 
 The API has more than the CLI exposes; use `scripts/oa-api.mjs` (Node, no
 dependencies) or `curl --unix-socket`. Endpoints in `references/api.md`.
