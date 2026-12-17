@@ -215,6 +215,11 @@ and behaviour in `docs/tasks/chat.md`; the runner in `docs/internal/chat-action.
   model call; `messages.cut` follows a reply cut at `max_tokens`. Write them in the
   chat's language. A crash on the last attempt posts nothing: the next turn in the chat
   answers what it read.
+- Long conversations are summarised by `context.summary_model` (Haiku by default) once
+  a call's input passes `context.compact_at`, or after `context.idle` without a reply;
+  the summary is charged to the turn's run and daily budget, and a failed one never
+  fails the turn. Keep `keep_recent < compact_at < max_tokens`; `oa validate` refuses
+  the rest. `oa chat show|log|input|compact|reset` inspects and steers it.
 - Every configured secret's value is replaced by `[secret:<name>]` in what a turn
   records, posts or shows the model.
 - Its `emit` events carry origin `chat:<task>`; mark tasks it must never set off with

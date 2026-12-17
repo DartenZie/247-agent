@@ -126,7 +126,8 @@ writes no row.
 ## A task's daily cap
 
 `LlmCall.taskDailyUsd` and `ConverseCall.taskDailyUsd` set a cap per UTC day for one task.
-The action that makes the call sets it (the `chat` action's per-day budget). The precheck
+The action that makes the call sets it (the `chat` action's per-day budget, on its turns and
+on the summary call a compaction makes, [`chat-action.md`](chat-action.md#compaction)). The precheck
 (`checkTaskDaily()`) adds up the task's ledger rows since UTC midnight
 (`LedgerStore.sumForTaskSince`, index `ledger_task_ts`), the worst case its calls hold in
 flight (`inFlight` entries carry their task) and what its batches reserve

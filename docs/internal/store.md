@@ -142,10 +142,16 @@ flight is kept by retention instead, and a batch whose run is gone is still sett
 **`conversations`**: `id INTEGER PRIMARY KEY AUTOINCREMENT`, `connector`, `chat_id`,
 `cursor` (the `seq` of the last chat event the conversation read), `summary`,
 `summary_upto` (the id of the last entry the summary covers), `held_by` (the run whose turn
-holds it, or null), `input_tokens` (what the provider reported for the last model call),
-`last_activity`, `created_at`, `UNIQUE (connector, chat_id)`. One per chat of a `chat`
+holds it, or null), `input_tokens` (what the provider reported for the last model call;
+null after a summary or a reset), `compact_requested_at` (the API asked for a compaction
+the next turn makes, migration 17), `last_activity`, `created_at`, `UNIQUE (connector,
+chat_id)`. One per chat of a `chat`
 action's connector. No foreign key to `runs`: retention deletes runs, and a hold whose run
 is gone is simply free.
+
+**`model_inputs`** (migration 17): `id INTEGER PRIMARY KEY AUTOINCREMENT`, `run_id
+REFERENCES runs(id)`, `name` (`reply:<n>`, `summary:<reason>`), `ts`, `base`, `keep`,
+`input TEXT` (JSON), `UNIQUE (run_id, name)`. See [Model inputs](#model-inputs).
 
 **`conversation_entries`**: `id INTEGER PRIMARY KEY AUTOINCREMENT`, `conversation_id
 REFERENCES conversations(id)`, `role` (`user`, `assistant`, `tool`, `daemon`), `kind`,
@@ -249,6 +255,15 @@ so a check and the write that depends on it cannot be split by another turn.
 - `delivered(id, entryId, messageIds)` records the ids a `send` returned for an entry.
 - `undelivered(id, from, upto, runId)` lists the assistant texts in `from..upto` of runs
   other than `runId` that have no message id: what the chat never confirmed.
+- `setSummary(id, summary, upto)` (holder only) writes the summary and the last entry it
+  covers, and clears `input_tokens` (it measured the window before) and
+  `compact_requested_at`. `entries(id, { after, upto })` bounds a read on both sides.
+- The API's two writes are on the store, not the port. `reset(id, upto)` clears the
+  summary, `input_tokens` and the request and moves `summary_upto`; it throws
+  `ConversationBusyError` while a `queued`, `running` or `waiting` run holds the
+  conversation, checked in the transaction of the write, so it never lands inside a
+  turn. `requestCompaction(id, now)` sets `compact_requested_at` (keeping an earlier
+  time); it needs no guard, as the turn that reads it makes the compaction under its hold.
 - `keyFor(eventId, connector)` resolves an event to the conversation whose chat event is the
   root of its chain (`events.root_id`), for an event turn.
 
@@ -264,6 +279,25 @@ answers them. A run of such a message that already ended with `read` before the 
 failed is not woken: its message is answered by the next turn in the chat, whose holder
 takes it over. A message that arrives after the holder's last `catchUp` stays
 unread until its own run takes the hold.
+
+## Model inputs
+
+`store/model-inputs.ts`. A `chat` run records each model call's input through
+`ctx.modelInputs` (`bindModelInputs()`, given to `chat` runs only) just before the call;
+`GET /v1/runs/{id}/inputs` and `oa chat input` read them back whole (`forRun()`).
+
+The calls of one turn repeat its history, so a `converse` row stores only the delta on
+`base`, the newest earlier `converse` row of the same run: its first `keep` messages are
+the base's, `messages` holds the rest, and `system` or `tools` is null when equal to the
+base's. The prefix is compared message by message, so the rebuild is exact whatever
+changed (a moved cache mark makes one message differ, not the window). A `call` row (a
+summary) is stored whole and is never a base. Recording a name again replaces the row in
+place; a row that used it as base is first rewritten whole.
+
+The port redacts every string with the chat redaction pairs plus the run's secrets before
+writing, and logs (`chat.input_not_recorded`) instead of throwing. Rows go with their run
+in retention step 1, so they outlive `retention.conversations`: they hold their own text,
+not entry ids.
 
 ## Ids
 
@@ -285,7 +319,7 @@ the write lock for long. The order and the conditions:
 
 1. **Runs** older than `runs` (`finished_at < cutoff`), in a terminal status, with no
    `llm_batches` row: for each batch, their `ledger` rows, their `transcripts`, their
-   `run_attempts`, their `waits` row, then the runs. Active runs are never selected.
+   `run_attempts`, their `model_inputs`, their `waits` row, then the runs. Active runs are never selected.
 2. **Ledger** rows older than `ledger` whose run is not `queued`, `running` or
    `waiting`.
 3. **Conversation entries** older than `conversations` (default `never`, `ts < cutoff`),

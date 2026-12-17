@@ -84,6 +84,9 @@ Where a value goes, and nowhere else:
   in `args` fresh on every poll.
 - The agent transcript replaces resolved values of 4 characters or more with
   `[secret:<name>]` before a row is written ([`agent-action.md`](agent-action.md)).
+- A `chat` run's model inputs (`model_inputs`, [`store.md`](store.md#model-inputs)) and
+  its conversation summary pass the same replacement, with the run's resolved secrets and
+  the chat redaction pairs, before they are written.
 - There is no secrets endpoint on the API and none may be added: a pull endpoint
   would hand every local process every secret.
 
