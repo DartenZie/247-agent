@@ -201,6 +201,7 @@ interface ChatTurn {
   readonly conversation: { readonly id: number; readonly connector: string; readonly chat_id: string };
   readonly trigger: EventRecord;
   people(): readonly ChatPerson[];
+  readonly marks?: { has(key: string): boolean; add(key: string): void };
 }
 
 interface ChatPerson {
@@ -217,7 +218,7 @@ interface ChatPerson {
 | `tools` | when the turn object is built: every attempt and every resume | what the runner can execute, kept to the action's `tools` list when it has one. The definitions the model is shown are those of the first call, frozen in the frame; a call runs only when its tool is both in the frame and in this set (`offered()`), so a tool gone since, or one added after the frame was made, gets an `unknown` result |
 | `system` | once, when the frame is made | each string one system block, after the author's prompt and before the summary, in registration order; not cached as part of the static prefix |
 | `tail` | once, when the frame is made; may be async | fields merged into the tail; a field replaces a built-in one of the same name (`from` excepted), later extensions win |
-| `beforeTurn` | under the hold, after the first `catchUp`, before the frame; again only after a crash before the frame was saved | `{end}` ends the turn: no model call, no reply, the hold released, the run succeeds with `{reply: null, ended_by, reason}`. A throw fails the attempt like any error |
+| `beforeTurn` | under the hold, after the first `catchUp`, before the frame, in registration order; again only after a crash before the frame was saved | `{end}` ends the turn: no model call, no reply, the hold released, the run succeeds with `{reply: null, ended_by, reason}`, and the later extensions' `beforeTurn` is not called. A throw fails the attempt like any error |
 | `afterReply` | after the final reply or the refusal message is sent, before the release | may run again after a crash between it and the release, so it must be safe to repeat; a throw is logged (`chat.after_reply_failed`) and never fails the turn. Not called for a budget or failure message, or a turn `beforeTurn` ended |
 
 `turn.people()` lists the people whose messages the turn answers: every person's message
@@ -225,6 +226,15 @@ addressed to the assistant (`addressed` not 0) after the last final assistant en
 another run, one per user id, with their newest message. It reads the store each time, so
 it sees messages read mid-turn. `turn.trigger` is only the run's own trigger, the first of
 those messages.
+
+A `ChatTurn` object lives for one attempt up to a park: the turn resumed after a tool's wait,
+and a retried attempt, get a new one. An extension that must do something at most once per
+turn keeps the flag in `turn.marks`, which the runner stores in `runs.progress`.
+
+`CHAT_EXTENSIONS` runs `inspect`, `acting`, `skills`, `memory`, `compaction`: system text
+that rarely changes first, what changes from turn to turn last. `compaction` is last so
+that a turn another `beforeTurn` ends (`acting`, on an event already reported) pays for no
+summary (`chat-registry.test.ts`).
 
 ## Event turns
 
@@ -329,7 +339,8 @@ Every effect throws `ChatActError(reason, message)`, which the tools turn into a
   `cancelled`, or an `emit_event` result whose `skipped` names the `chat.refused`'s task
   with `chat_veto`. It counts only when the same run later recorded a final reply the
   chat confirmed (not in `undelivered`): a turn that crashed before its answer went out
-  told nobody. A result that said `running` or `waiting` does not count. When the run ends while the turn that started it is parked on it, the
+  told nobody. A result that said `running` or `waiting` does not count. It reads the
+  entries, not the window, so a result a compaction folded into the summary still counts. When the run ends while the turn that started it is parked on it, the
   lifecycle event both resumes that turn and starts an event turn; the event turn finds
   the conversation held and waits, so by the time it reads the entries the tool result
   is there. When the wait ran out just before, the result says `running` and the event
@@ -351,12 +362,16 @@ changed.
 | the newest assistant entry of another run is older than `context.idle` | `beforeTurn` | `idle` |
 | `input_tokens` (input + cache read + cache write of the last call) > `context.compact_at` | `beforeTurn` (the last turn's call), else `afterReply` (this turn's) | `size` |
 
-The order is the table's. A turn makes at most one summary call, whatever the reason (a
-`WeakSet` of the attempt's `ChatTurn`): a request that fails before the reply is not paid
+The order is the table's. A turn makes at most one summary call, whatever the reason, also across
+its parks and attempts (the mark `compaction:attempted` in `turn.marks`): a request that fails before the reply is not paid
 for again after it, and stays for the next turn. A compaction that finds nothing worth
 folding makes no call and does not count. The size check in `beforeTurn` runs on the new
 turn's fresh `max_usd`, so a size compaction the last reply's spending refused is tried
 again before anything else is spent.
+
+An event turn compacts like a user turn, with its own budget, and its reply is an assistant
+entry that restarts the `idle` clock; an event turn `acting` ended writes none and makes no
+summary call, and a pending request stays for the next turn.
 
 `planFold(entries, opts)` decides the cut over the entries after the summary (at most
 5000, oldest first):

@@ -249,6 +249,8 @@ interface Progress {
   frame?: Frame;
   /** The `ref`s whose `send` returned. */
   sent?: string[];
+  /** `ChatTurn.marks`. */
+  marks?: string[];
 }
 
 /** The fixed messages, by why they were sent. */
@@ -444,6 +446,15 @@ class Turn {
       trigger: ctx.event,
       // An event turn answers nobody: a person's message read meanwhile is another run's.
       people: () => (kind === 'user' ? this.people() : []),
+      marks: {
+        has: (key) => (this.progress.marks ?? []).includes(key),
+        add: (key) => {
+          if (!(this.progress.marks ?? []).includes(key)) {
+            this.progress.marks = [...(this.progress.marks ?? []), key];
+            this.save();
+          }
+        },
+      },
     };
     // The action's `tools` list, when set, is the one switch over every extension's tools.
     const listed = cfg.tools === undefined ? undefined : new Set(cfg.tools);

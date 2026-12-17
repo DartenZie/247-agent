@@ -119,6 +119,10 @@ A turn compacts the conversation at most once, with one model call at most:
 - After its reply, when its own last model call read more than `context.compact_at`
   tokens (20000 by default), as the provider reported them. The reply is already posted.
 
+A report of an event ([Event turns](#event-turns)) compacts the same way. A report the
+daemon leaves out because the conversation already gave the outcome makes no model call at
+all, not even a summary.
+
 A compaction keeps at least the newest `context.keep_recent` tokens (6000 by default) of
 the conversation as they are, and never folds a message the assistant has not answered
 yet. It does not fold the middle of a tool call either. A compaction because of the size

@@ -371,10 +371,28 @@ export function minFold(why: CompactionReason, maxTokens: number): number {
   return why === 'requested' ? 0 : why === 'size' ? share : Math.min(MIN_FOLD_TOKENS, share);
 }
 
-/** The turns (one attempt each) that already made a summary call: at most one per turn. */
-const attempted = new WeakSet<ChatTurn>();
+/**
+ * A per-turn flag. A turn resumed after a park (a tool's wait) or retried is a new `ChatTurn`
+ * object, so the flag is also kept with the run (`ChatTurn.marks`); the `WeakSet` serves a
+ * turn built by hand without marks.
+ */
+function turnFlag(key: string): { has(turn: ChatTurn): boolean; add(turn: ChatTurn): void } {
+  const turns = new WeakSet<ChatTurn>();
+  return {
+    has: (turn) => turns.has(turn) || turn.marks?.has(key) === true,
+    add: (turn) => {
+      turns.add(turn);
+      turn.marks?.add(key);
+    },
+  };
+}
+
+/** The turns that already made a summary call: at most one per turn, across its parks. */
+const attempted = turnFlag('compaction:attempted');
 /** The turns that follow a compaction: their input should be under `compact_at` again. */
-const following = new WeakSet<ChatTurn>();
+const following = turnFlag('compaction:following');
+/** The turns that logged `chat.compaction_insufficient`: once is enough. */
+const warned = turnFlag('compaction:warned');
 
 /** Why this conversation is due for a compaction now, in order: asked, idle, size. */
 function due(
@@ -431,8 +449,8 @@ export const compaction: ChatExtension = {
       return;
     }
     const c = chatContextSettings(action.context, llm.chatDefaults.context);
-    if (following.has(turn) && (conv.input_tokens ?? 0) > c.compact_at) {
-      following.delete(turn);
+    if (following.has(turn) && !warned.has(turn) && (conv.input_tokens ?? 0) > c.compact_at) {
+      warned.add(turn);
       ctx.log.warn('chat.compaction_insufficient', {
         conversation: conv.id,
         input_tokens: conv.input_tokens,

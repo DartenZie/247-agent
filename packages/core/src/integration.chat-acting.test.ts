@@ -13,6 +13,7 @@ import { z } from 'zod';
 
 import { createChatRunner, type ChatRunnerOptions } from './actions/chat.js';
 import { actingExtension } from './actions/chat-acting.js';
+import { compaction } from './actions/chat-compaction.js';
 import { chatInspect } from './actions/chat-inspect.js';
 import type { ChatExtension } from './actions/chat-extension.js';
 import { defineChatTool, type ChatTool } from './actions/chat-tools.js';
@@ -25,7 +26,7 @@ import {
   type ConverseScript,
   type FakeProvider,
 } from './llm/testing.js';
-import type { ConverseRequest, ConverseResponse } from './llm/types.js';
+import type { ConverseRequest, ConverseResponse, LlmRequest, LlmResponse } from './llm/types.js';
 import { createLogger } from './log.js';
 import type { EventRecord, JsonValue, RunRecord } from './store/types.js';
 
@@ -52,6 +53,8 @@ interface RigOptions {
   connectors?: string;
   /** More fields for the chat connector's config, as YAML flow entries. */
   chatConfig?: string;
+  /** Answers the summary calls of a compaction. */
+  summarize?: (req: LlmRequest) => LlmResponse;
   /** More extensions after the acting one. */
   extensions?: readonly ChatExtension[];
   /** Leave the acting extension out (a test registers its own). */
@@ -121,7 +124,7 @@ class Rig {
       `anthropic_api_key: "${API_KEY}"\ndeploy_token: "${DEPLOY_TOKEN}"\n`,
       { mode: 0o600 },
     );
-    this.model = fakeProviderFactory(undefined, undefined, undefined, o.script);
+    this.model = fakeProviderFactory(o.summarize, undefined, undefined, o.script);
   }
 
   async boot(onStep?: ChatRunnerOptions['onStep']): Promise<void> {
@@ -1065,5 +1068,157 @@ describe('list_tasks with acting', () => {
       why_not: 'task "unlisted" is not one chat may start; a person can start it with oa run',
     });
     expect(by.get('assistant')).toMatchObject({ chat_may_start: false });
+  });
+});
+
+describe('acting with compaction', () => {
+  const CONTEXT =
+    '{ debounce: 0s, context: { max_tokens: 4000, compact_at: 2000, keep_recent: 0, idle: never } }';
+  const summary = (): LlmResponse => ({
+    output: null,
+    text: 'Summary.',
+    usage: { input: 900, output: 60, cacheRead: 0, cacheWrite: 0 },
+    stopReason: 'end',
+  });
+  const conversationId = async (): Promise<number> =>
+    (await rig?.api.listConversations())?.[0]?.id ?? 0;
+
+  it('does not report again a run whose tool result a compaction folded', async () => {
+    let asked = false;
+    rig = new Rig({
+      chat: CONTEXT,
+      types: ['task.quick.succeeded'],
+      action: 'tasks: [quick]',
+      extensions: [compaction],
+      summarize: summary,
+      script: (req) => {
+        if (isEventTurn(req)) {
+          return reply('Report');
+        }
+        if (afterTools(req)) {
+          return reply(`Result: ${lastResult(req)}`);
+        }
+        if (!asked && personText(req) === 'run quick') {
+          asked = true;
+          return call('run_task', { task: 'quick' });
+        }
+        return reply('ok');
+      },
+    });
+    await rig.boot();
+    await rig.say('run quick');
+    const [quick] = await rig.finished(1, 'quick');
+    await rig.settled();
+    const id = await conversationId();
+    await rig.api.compactConversation(id);
+    await rig.say('and now something else');
+    await until(async () => ((await rig?.runs()) ?? []).length >= 3);
+    await rig.settled();
+    // The compaction folded the turn that gave the outcome out of the window.
+    const conv = (await rig.api.getConversation(id)).conversation;
+    expect(conv.summary).toBe('Summary.');
+    const { entries } = await rig.api.getConversationEntries(id, { limit: 500 });
+    const result = entries.find((e) => e.kind === 'tool_result');
+    expect(result?.id).toBeLessThanOrEqual(conv.summary_upto ?? 0);
+    const calls = rig.model.converses.length;
+    const summaries = rig.model.requests.length;
+    // acting's beforeTurn ends the event turn before compaction's: no summary is paid for.
+    await rig.api.compactConversation(id);
+    // The same run's outcome again, as an event turn would get it.
+    await rig.api.emit({
+      type: 'task.quick.succeeded',
+      source: 'task:quick',
+      payload: { run_id: quick?.id ?? '', task: 'quick', result: 'hi' },
+    });
+    await until(async () => ((await rig?.runs()) ?? []).length >= 4);
+    await rig.settled();
+    const last = (await rig.runs()).at(-1);
+    expect(last?.result).toMatchObject({ reply: null, ended_by: 'acting' });
+    expect(rig.model.converses).toHaveLength(calls);
+    expect(rig.model.requests).toHaveLength(summaries);
+    expect((await rig.api.getConversation(id)).conversation.compact_requested_at).not.toBeNull();
+    expect(await rig.posted()).not.toContain('Report');
+  });
+
+  it('compacts in an event turn, and counts the turn by kind', async () => {
+    rig = new Rig({
+      chat: CONTEXT,
+      types: ['ops.alert'],
+      extensions: [compaction],
+      summarize: summary,
+      script: userCalls(),
+    });
+    await rig.boot();
+    await rig.say(`hello ${'filler '.repeat(600)}`);
+    await rig.finished(1);
+    await rig.settled();
+    await rig.api.compactConversation(await conversationId());
+    await rig.api.emit({ type: 'ops.alert', source: 'api', payload: { disk: 'full' } });
+    await rig.finished(2);
+    await rig.settled();
+    const report = (await rig.runs())[1];
+    const { inputs } = await rig.api.getRunInputs(report?.id ?? '');
+    expect(inputs.map((i) => i.name)).toEqual(['summary:requested', 'reply:1']);
+    expect(await rig.posted()).toContain('Report: ops.alert');
+    const metrics = await rig.api.metrics();
+    expect(metrics).toContain('oa_chat_turns_total{task="assistant",kind="event"} 1');
+    expect(metrics).toContain('oa_chat_turns_total{task="assistant",kind="user"} 1');
+  });
+
+  it('makes one summary call in a turn that run_task parked, every input under its own name', async () => {
+    let asked = false;
+    rig = new Rig({
+      chat: CONTEXT,
+      action: 'tasks: [slower]',
+      tasks: `  - name: slower
+    trigger: { kind: manual }
+    action: { kind: shell, cmd: [sleep, "3"] }
+`,
+      extensions: [compaction],
+      summarize: summary,
+      script: (req) => {
+        if (afterTools(req)) {
+          return reply(`Result: ${lastResult(req)}`);
+        }
+        if (!asked && personText(req) === 'run slower') {
+          asked = true;
+          return call('run_task', { task: 'slower' });
+        }
+        return reply('ok');
+      },
+    });
+    await rig.boot();
+    await rig.say(`hello ${'filler '.repeat(600)}`);
+    await rig.finished(1);
+    await rig.settled();
+    const id = await conversationId();
+    await rig.api.compactConversation(id);
+    await rig.say('run slower');
+    // While run_task waits for the run, someone asks for another compaction.
+    await until(async () => (await rig?.runs('slower'))?.length === 1);
+    await rig.api.compactConversation(id);
+    await rig.finished(2);
+    await rig.settled();
+    const turn = (await rig.runs())[1];
+    const { inputs } = await rig.api.getRunInputs(turn?.id ?? '');
+    expect(inputs.map((i) => i.name)).toEqual(['summary:requested', 'reply:1', 'reply:2']);
+    expect(rig.model.requests).toHaveLength(1);
+    // The request made meanwhile stays for the next turn.
+    expect((await rig.api.getConversation(id)).conversation.compact_requested_at).not.toBeNull();
+  });
+
+  it('counts a refusal of an acting tool as a tool refusal', async () => {
+    rig = new Rig({
+      action: 'tasks: [quick]',
+      script: userCalls(['run_task', { task: 'unlisted' }]),
+    });
+    await rig.boot();
+    await rig.say('run unlisted');
+    await rig.finished(1);
+    const metrics = await rig.api.metrics();
+    expect(metrics).toContain('oa_chat_refusals_total{task="assistant",reason="tool"} 1');
+    expect(metrics).toContain(
+      'oa_chat_tool_calls_total{task="assistant",tool="run_task",outcome="refused"} 1',
+    );
   });
 });

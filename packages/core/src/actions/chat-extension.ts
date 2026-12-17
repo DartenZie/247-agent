@@ -51,6 +51,15 @@ export interface ChatTurn {
    * messages that arrived mid-turn. Empty in an event turn.
    */
   people(): readonly ChatPerson[];
+  /**
+   * Marks kept with the run (`runs.progress`) across its attempts and the parks of a tool:
+   * what an extension did once in this turn and must not do again after a resume, where a
+   * new `ChatTurn` object is made. Absent where a test builds a turn by hand.
+   */
+  readonly marks?: {
+    has(key: string): boolean;
+    add(key: string): void;
+  };
 }
 
 /** What `beforeTurn` may decide: end the turn here, without a model call and without a reply. */
