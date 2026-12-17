@@ -337,4 +337,33 @@ describe('chat skills on a daemon', () => {
     expect(refused.ok).toBe(false);
     expect(JSON.stringify(refused.files)).toMatch(/must never read/);
   });
+
+  it('refuses at start, on reload and in oa validate an llm system_file that is the secrets file', async () => {
+    const r = new Rig(() => fakeConverseResponse({ text: 'hi' }), []);
+    rig = r;
+    const promptOn = (file: string): void => {
+      writeFileSync(
+        join(r.dir, 'tasks.yaml'),
+        `${tasksYaml([])}
+  - name: summarise
+    trigger: { kind: manual }
+    action: { kind: llm, model: claude-haiku-4-5, input: x, system_file: ${file} }
+`,
+      );
+    };
+    promptOn('keys.yaml');
+    const checks = checkConfigFile(join(rig.dir, 'agent.yaml'));
+    expect(JSON.stringify(checks.filter((c) => !c.ok))).toMatch(
+      /system_file .*keys\.yaml\W* is the secrets file/,
+    );
+    await expect(rig.boot()).rejects.toThrow();
+
+    writeFileSync(join(rig.dir, 'prompt.md'), 'You are the test assistant.\n');
+    promptOn('prompt.md');
+    await rig.boot();
+    promptOn('keys.yaml');
+    const refused = await rig.api.reload();
+    expect(refused.ok).toBe(false);
+    expect(JSON.stringify(refused.files)).toMatch(/is the secrets file/);
+  });
 });

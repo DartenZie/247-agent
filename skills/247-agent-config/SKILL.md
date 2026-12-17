@@ -1,6 +1,6 @@
 ---
 name: 247-agent-config
-description: "Set up and change the global configuration and deployment of a 247-agent daemon, meaning `agent.yaml` (db, socket, tasks and connectors paths, workers, log level, defaults for timeout/retry/llm/agent, budgets, retention, limits), the secrets backend (`env`, `file`, `systemd-credentials`) and how secret names are resolved, the `/etc/247-agent` layout, the systemd unit with `LoadCredential=`, hardening, and installing or upgrading the daemon on a Linux server. Use it whenever the user mentions agent.yaml, secrets, credentials, API keys, systemd, deployment, install, production, `/etc/247-agent`, `/var/lib/247-agent`, daily budget, retention, or a new environment (dev, staging, server). Also use it for self-configuration: an agent that must write or adjust its own daemon config follows this skill."
+description: "Set up and change the global configuration and deployment of a 247-agent daemon, meaning `agent.yaml` (db, socket, tasks and connectors paths, workers, log level, defaults for timeout/retry/llm/agent, budgets, retention, limits), the secrets backend (`env`, `file`, `systemd-credentials`) and how secret names are resolved, the `/etc/247-agent` layout, the systemd unit with `LoadCredential=`, hardening, and installing or upgrading the daemon on a Linux server. Use it whenever the user mentions agent.yaml, secrets, credentials, API keys, systemd, deployment, install, production, `/etc/247-agent`, `/var/lib/247-agent`, daily budget, retention, or a new environment (dev, staging, server), and to review or approve a configuration change by comparing two configurations (`oa diff`). Also use it for self-configuration: an agent that must write or adjust its own daemon config follows this skill."
 ---
 
 # 247-agent global config and deployment
@@ -70,7 +70,15 @@ names across all manifests. `docs/examples/agent.yaml` is the annotated referenc
 | secrets (`env`, `systemd-credentials`) | restart the service (systemd re-loads credentials at start) |
 
 Run `oa validate agent.yaml` before any reload or restart; CI should run it on the
-config repo.
+config repo. To show a person what a change does before they approve it, run
+`oa diff <current dir> <changed dir>` (each an `agent.yaml` or its directory; no daemon
+needed): widened permissions first (tasks chat may now start, also through an old
+pattern; events and what they reach; agent allowlists; sandboxes and caps loosened, also
+through `defaults`; secrets newly referenced), then every other change. It never prints
+a secret value and never reads the secrets file. Keep the paths in `agent.yaml` relative
+to its directory: a tasks file or manifest outside the compared directory makes it exit 1.
+Exit 0 compared, 1 a tree invalid, 2 usage; `--json` for a program, `--max-chars <n>` for a
+chat message (`docs/reference/cli.md`).
 
 ## Self-configuration rules
 
@@ -85,6 +93,8 @@ When an agent edits the daemon's own configuration:
 - Validate, then reload. Never restart while an `agent` run is in flight unless the
   human asked; it will be retried from a fresh worktree or fail as interrupted.
 - Budgets and caps go down easily and up only with the human's say-so.
+- Describe your change to the human with `oa diff` output, not your own summary of it:
+  the human approves what the code computed.
 
 Source of truth: `docs/reference/agent-yaml.md`, `docs/operations/production.md`,
 `docs/internal/config.md`, `docs/internal/security.md`; `packages/core/src/config/agent.ts`.

@@ -1,8 +1,8 @@
 # Configuration
 
-How the three configuration sources are read, validated, cross-checked and reloaded, and
-the seam every setting must pass through. Open this when touching
-`packages/core/src/config/`, `oa validate`, or anything that reads a value from
+How the three configuration sources are read, validated, cross-checked, compared and
+reloaded, and the seam every setting must pass through. Open this when touching
+`packages/core/src/config/`, `oa validate`, `oa diff`, or anything that reads a value from
 `agent.yaml`. The user-facing key tables are `docs/reference/agent-yaml.md`,
 `docs/reference/task.md` and `docs/reference/manifest.md`.
 
@@ -19,7 +19,11 @@ tasks files in file order and refuses a task name defined twice (`duplicate task
 "<n>" (also defined in <file>)`, on the later file) and a connector name defined twice
 (inline manifests first). At least one tasks file must be found (`no tasks files
 found`). Pollers are checked against their target connector here too (unknown, serves
-no ops, op not in `ops`).
+no ops, op not in `ops`). Every configuration file (`agent.yaml`, a tasks file, a
+manifest) is read by `readConfigText` (`config/read-file.ts`): opened without blocking
+and refused unread when it is not a regular file (`not a regular file (a FIFO): not
+read`), so a FIFO or a device named as configuration cannot hang a start, a reload or
+`oa validate`.
 
 Relative paths resolve against the directory of `agent.yaml`: `db`, `socket`, every
 `tasks` and string `connectors` entry, `defaults.agent.work_dir`, `secrets.path` and
@@ -106,13 +110,15 @@ task or connector names across files, a poller's target connector and op.
 - `checkLlmTasks`: every `llm`/`decide` task has a provider (its own or the default) that
   exists in `providers:`; a `decide` provider is of type `openrouter`; `batch: true`
   needs an `anthropic` provider; the model has a price unless the provider is
-  `openrouter`; `system_file` and `result.schema` resolve under the config directory
-  and exist; an `agent` task's `model`, when set, has a price.
+  `openrouter`; `system_file` and `result.schema` resolve under the config directory,
+  exist and are none of `skillProtectedPaths` (`protectedFileProblemSync`); an `agent`
+  task's `model`, when set, has a price.
 - `checkAgentTools`: every `mcp_servers` entry names a process `stdio` connector and
   only ops its manifest lists.
 - `checkChatTasks`: a `chat` task's provider (its own, `defaults.chat.provider`, else
   `defaults.llm.provider`) exists and is of type `anthropic`, the only adapter with
-  `converse`; its model has a price; `system_file` exists under the config directory;
+  `converse`; its model has a price; `system_file` exists under the config directory and is none
+  of `skillProtectedPaths`;
   each `skills` entry is a directory with a `SKILL.md` that has a name and a
   description, no two share a name, and none holds a path of `skillProtectedPaths`
   (`checkSkillDirs`, `skills/skills.ts`); a task without `retry` has
@@ -231,6 +237,133 @@ quoting the number from the source (the lexer keeps only the integer part of `10
 What validation cannot see: a secret's existence (resolved at run time; a missing one
 fails the run non-retryably), a connector's own `config` schema (the connector validates
 it at start and exits 1), whether a `transport: acp` connector really speaks ACP.
+
+## Comparing two configurations
+
+`oa diff <old> <new>` (`packages/cli/src/commands/diff.ts`) prints what changed between
+two configuration trees for a person who approves a change an agent may have written; the
+user-facing contract (output, levels, exit codes) is in
+[`../reference/cli.md`](../reference/cli.md#oa-diff-old-new-options). Both trees are
+untrusted input. The failure to fear is a widened permission that the output leaves out
+or makes look harmless; every rule below serves that.
+
+- **Loading** (`loadConfigTree`, `config/compare-tree.ts`). A tree is the directory of
+  its `agent.yaml`. Before `checkConfigFile` runs, every path the validator would parse
+  (`agent.yaml`, each `tasks` and `connectors` entry, then each file they expand to) must
+  lie inside the tree by its real path and must not be the tree's `file` secrets file or
+  lie in its `systemd-credentials` directory; otherwise the side fails with
+  `<path>: leads out of <root>: not followed` or `the secrets of this configuration: not
+  read`, before anything reads it. The listed paths are checked before they are expanded,
+  so a directory that leads out is not even listed. Then `checkConfigFile` validates the
+  whole tree, and a failing check fails the side with its `formatCheck` lines (exit 1).
+  The one read outside the tree left is a chat skill directory written as an outside
+  path, which the validator reads by the daemon's own skill rules.
+- **Inventory** (`inventoryTree`). Every entry under the real root by `lstat`: a symlink
+  is recorded with its target and whether it resolves outside, never followed; a regular
+  file is opened with `O_NOFOLLOW | O_NONBLOCK`, checked to be a regular file, hashed
+  whole as a stream (SHA-256) and recorded with its executable bit; a directory that
+  cannot be listed is `unreadable`; anything else is `other`. `.git` and each tree's own
+  runtime paths (`runtimePaths`: the database with its journals, the socket,
+  `<socket>.net`, `work_dir`, the secrets file, the credentials directory) are skipped in
+  that tree only and listed in `not_compared` with the tree that has them. At most 20000
+  entries per tree; past that a `tree.limit` change says the rest is not compared.
+- **Matching** (`compareConfigTrees`, `config/compare.ts`). Tasks and connectors are
+  matched by name, so a moved tasks file, an inline manifest moved to a file and a
+  changed comment are not changes. Every string of both configurations passes
+  `normalizer`, which replaces the tree's own directory (as written and as its real path)
+  with `<tree>`, so two copies in different directories compare equal. `agent.yaml` is
+  compared as the schema returns it (`AgentFile`), paths as written.
+- **Tasks by capability** (`config/compare-facts.ts`). `profileTask` turns each step of a
+  task, with `defaults` applied, into a `StepProfile`: its effective fields, its facts and
+  the secrets it sends with their destination. Facts say what a step allows: per `shell`
+  step the sandbox backend, writable and read-only binds (the `cwd` included), network
+  and extra arguments (`--unshare-*` are guards); per `agent` step its connector, tool
+  kinds, `bash_allow` entries, `unasked_execute`, each `mcp_servers` op expanded through
+  the manifest (an op of `EXPLICIT_GRANT_OPS` only when the grant names it), the worktree
+  and each `post` gate; each connector op; each `ask` without `tap_only`; each wait; each
+  file a model reads. The trigger's facts are the task's: its event types and whether a
+  filter guards it. `compareTask` pairs the steps (`pairSteps`: equal steps first, then
+  by kind, position and connector), so a step that only moved is silent and a power that
+  moves to another step shows on that step. `compareFacts` reports uncovered new grants
+  as widened, lost grants as narrowed, guards the other way round, and settings paired by
+  slot as changed and needing reading. A fact may be covered by a broader one in the
+  other tree (`coveredBy`): a `bash_allow` entry through `commandAllowed`, an event type
+  through the daemon's pattern matching, a sandbox fact by `sandbox: none`. A `post` gate
+  added, changed or removed is widened: it runs unsandboxed over what the agent wrote,
+  and a removed one is a lost check. An agent step moved to another connector is one
+  line, widened when `compareSandbox` of the two manifests widens. New or looser
+  `trigger.params` of a task chat can start are widened. Limits and the task's budget,
+  timeout and retries are caps. A new task or step is shown in full.
+- **The floor** (`diffLeaves`, `floorLines`). After the lines above, every changed leaf of
+  a task, a manifest or `agent.yaml` that no line claims gets a line of its own with the
+  old and new value, masked, marked `needs_reading`. A line claims a leaf through its
+  internal `shows` paths; a fact that a broader one covers claims nothing. So a field
+  this build does not judge still shows its value. `no change in what it can do` is left
+  only for a task whose steps are equal as a whole and only reordered.
+  `compare-leaves.test.ts` changes each leaf of a tree that uses every action kind and
+  manifest field (`docs/examples` plus `packages/core/test/fixtures/compare-coverage`) and
+  requires its new value in the output; a second test fails when the task or manifest
+  schema has a field that tree does not use.
+- **What a change may carry.** Values pass `compare-mask.ts` before they are shown, best
+  effort: URL user info, query values and tokens in a URL path, the values of flags,
+  variables and headers whose names look like a credential, the password flags of known
+  commands (also inside a `sh -c` string), `--setenv` values and well-known token shapes
+  become `***`. Only the literal runs of a text are masked: `$(…)`, backticks, `$VAR` and
+  redirections stay, so masking never hides what a command does. A `${…}` template stays.
+  A secret is reported by name and by each destination that references it: a step of a
+  task with its position, a `post` gate, a connector, a provider (`secretRefs`).
+  `${env.X}` with the secrets prefix counts as a secret. A reference that goes away is
+  changed, never narrowed.
+- **What cannot be ordered.** A connector `exec`, any `extra_args` but `--unshare-*`, the
+  `secrets` section, a provider `base_url` host, `approvers` and `allowed_chat_ids`
+  changes, the webhook's listen address beyond loopback and a route's weaker `verify`,
+  more `emits`, a reference outside the tree or into a runtime path, and an `acp`
+  connector that lost its sandbox are widened. A changed filter, command, prompt, `emit`
+  or `state_updates` is changed with `needs_reading`, which sorts first among the changed
+  lines.
+- **Files** (`compareFiles`). Every file the configuration names (prompt, schema, skill,
+  a script or file a `shell` command names, also inside a `sh -c` string, a program a
+  manifest `exec` runs) is compared by the
+  content the daemon would read, following links inside the tree, by the path as
+  written. A new link is reported, an unreadable file is `not compared`, never equal,
+  and a runtime path of the new tree that now covers a configured file is widened; one
+  the old tree referred to as well is only listed as `not compared`.
+- **Chat** (`config/compare-chat.ts`). `CHAT_PERMISSIONS` holds one row per effect, each
+  naming the action fields it covers: `tasks` (the set `chatStartVerdict` admits over the
+  tree's tasks, so a new task an old pattern matches is widened), `events` (a pattern no
+  old one covers), the reach (`chatReach`: tasks whose trigger an event of chat origin
+  can match, hop by hop through what each reached run publishes, and tasks whose waits it
+  can end; never past `chat: false` or into a `chat` task; filters not judged),
+  `inspect`, `tools` (absent: `CHAT_TOOL_NAMES`) and `confirm` (tasks `run_task` starts
+  without a tap; a task under `confirm` is reached only through events the routing
+  publishes, since `emit_event` refuses one that would start it). `CHAT_SETTINGS` has one row per setting, with its default from
+  `defaults.chat` (`confirm_timeout`: `CONFIRM_TIMEOUT`); `system` needs reading. A new
+  permission field gets one more row; a new setting joins `CHAT_SETTINGS`. A field in
+  neither is reported as `chat.field`, changed and not classified, with its old and new
+  value, so a field this build does not know is never left out.
+- **Output.** Every name, path or value from a tree goes through `quote`
+  (`config/compare-format.ts`): double quotes, never cut, and every control, line-separator, bidi or other format character escaped
+  (`escapeText` in `text-escape.ts`), so no tree content can start a line or pass for the
+  command's words. `--json` goes through `escapeJson`, which writes the same characters
+  as `\u` escapes. Validator lines on stderr pass `escapeText` without quoting. Nothing
+  is cut: no value, list or command, so a change at the end of a long value cannot fall
+  off. A pair with a side longer than `LONG_CHARS` goes through `showPair`: a Myers diff over
+  code points (`diffChars`) shows each differing stretch with 40 characters of context
+  and counts the equal text between as `… N equal characters …`, outside the quotes;
+  past 2000 edits both values are shown whole. A new task or step is printed whole after
+  `in full:`, and a step text over 200 characters before it becomes a pointer. The one
+  limit on length is `--max-chars`.
+  `sortChanges` orders by level (widened, changed, narrowed), `needs_reading`, section,
+  subject and `KIND_ORDER`, and fixes the key order of each change, so the same trees
+  give the same output. `--max-chars` keeps the summary and whole lines in that order
+  and ends with a line that counts, by level, what it left out.
+
+Tests: `packages/cli/src/commands/diff.test.ts` (two temporary trees per case, one case
+per kind of change, and a list of mutations of one tree, none of which may print `no
+changes`), `packages/core/src/config/compare-chat.test.ts` (fields the schema does not
+know yet, `confirm`, the reach, quoting), `compare-mask.test.ts` and
+`compare-leaves.test.ts` (the floor, above, and each free-text leaf changed at both ends
+of a value over 2000 characters).
 
 ## Reload
 

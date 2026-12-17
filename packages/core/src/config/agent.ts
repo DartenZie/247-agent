@@ -1,4 +1,3 @@
-import { readFileSync } from 'node:fs';
 import { isIPv4, isIPv6 } from 'node:net';
 import { dirname, resolve } from 'node:path';
 
@@ -25,6 +24,7 @@ import { timerDuration } from './duration.js';
 import { issuesFromZod, type ConfigIssue } from './load.js';
 import { Retention } from './retention.js';
 import { Retry } from './schema.js';
+import { readConfigText } from './read-file.js';
 
 export const LOG_LEVELS = ['debug', 'info', 'warn', 'error'] as const;
 
@@ -236,7 +236,7 @@ export function parseAgent(text: string, file: string): AgentLoadResult {
 export function loadAgentFile(path: string): AgentLoadResult {
   let text: string;
   try {
-    text = readFileSync(path, 'utf8');
+    text = readConfigText(path);
   } catch (err) {
     const message = errorMessage(err);
     return {

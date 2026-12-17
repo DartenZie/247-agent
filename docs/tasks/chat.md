@@ -408,6 +408,12 @@ warns where it can tell from the event types. To keep chat from reaching a task 
 path, give the task `chat: false`
 ([Starting things from chat](#starting-things-from-chat)).
 
+Before you apply a configuration change, compare it with the running configuration with
+[`oa diff`](../reference/cli.md#oa-diff-old-new-options). It lists first what chat may do
+after the change that it could not do before: the tasks it may start, also those that a
+new task makes an old pattern match, the events it may publish, and the tasks and waits
+those events reach.
+
 ## Answering questions
 
 When another task asks a question in the chat with the connector's

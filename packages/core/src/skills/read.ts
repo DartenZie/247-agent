@@ -157,6 +157,32 @@ export function rootProblemSync(root: string, paths: readonly ProtectedPath[]): 
   });
 }
 
+/**
+ * Why a file the configuration names for a model to read (a `system_file`, a result schema)
+ * must not be read, or undefined: it is one of the protected paths, by path, through a link
+ * or by identity (a hard link), or lies inside a protected directory or a kernel file system.
+ * Synchronous, for `oa validate` and the checks at start and on reload.
+ */
+export function protectedFileProblemSync(
+  file: string,
+  paths: readonly ProtectedPath[],
+): string | undefined {
+  const real = canonicalPath(file);
+  const id = idAtSync(real);
+  for (const p of paths) {
+    for (const path of spellings(p)) {
+      if (real === path || (p.dir !== true && id !== undefined && idAtSync(path) === id)) {
+        return `is the ${p.what} ${p.path}`;
+      }
+      if (p.dir === true && isInsidePath(path, real)) {
+        return `lies inside the ${p.what} ${p.path}`;
+      }
+    }
+  }
+  const pseudo = PSEUDO.find((d) => isInsidePath(d, real));
+  return pseudo === undefined ? undefined : `lies in the kernel's system files ${pseudo}`;
+}
+
 export type ReadResult =
   /**
    * `bytes` holds at most the limit; `size` is what the file claimed when opened; `stamp`
