@@ -266,6 +266,28 @@ Code that lets chat end a wait or cancel a run outside the dispatcher (a tool th
 answers a question, one that cancels) records the origin on the run with
 `runs.setWaitOrigin` and asks `runVetoesChat` first.
 
+## Chat answering a question
+
+An answer can approve a deploy, so the person it is recorded for is decided in code
+([`chat-action.md`](chat-action.md#answering)):
+
+- The person comes from the conversation the daemon recorded, never from the model or the
+  tool's input: exactly one person with a user id wrote since the assistant's last answer,
+  addressed or not, and every one of their messages came from the action's connector.
+  Two people, a message without a user id, or one published with `oa emit` or the API
+  refuse, so nobody gains from another person's message.
+- The connector applies `approvers` to that person, refuses a `tap_only` question and an
+  option that is not exactly one of the question's, and lets the first answer win
+  against a tap.
+- A question a run of a task with `chat: false` waits for (its correlation id, pinned or
+  current definition) is refused. The other waiting runs get chat's wait origin before
+  the answer goes out, and get it taken back when the connector refuses, so what they
+  publish after chat answered carries chat's origin, and what they publish after a human
+  tapped does not.
+- The connector's `answer` op believes the `from` it is given. Anything that may call the
+  connector's ops can answer in anyone's name: a `connector` step of a task, or an agent
+  whose copy of the manifest lists the op. Keep `answer` in the daemon's manifest only.
+
 ## What chat may start directly
 
 The veto says what chat must never reach; the action's `tasks` and `events` say what a

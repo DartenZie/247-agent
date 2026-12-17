@@ -24,6 +24,8 @@ in [`store.md`](store.md#conversations); `converse` and the Anthropic replay rul
 | `actions/chat-acting.ts` | the `acting` extension: `run_task`, `emit_event`, `cancel_run`, the system text of what chat may start, `runs_in_flight` in the tail, the end of an event turn already reported |
 | `actions/chat-allow.ts` | pure: `chatStartVerdict` (may chat start a task, and why not), `chatEmitVerdict`, the core namespaces, task patterns |
 | `bus/chat-control.ts` | the acting port, `ctx.chatControl`, bound to one run: every effect and every check before it |
+| `actions/chat-answer.ts` | the `answering` extension: `answer_question`, `open_questions` in the tail from the connector's list ([Answering](#answering)) |
+| `bus/chat-answer.ts` | the answering port, `ctx.chatAnswer`, bound to one run: `answeringPerson()` (whose answer it is), the veto and wait-origin marks, the connector's `questions` and `answer` ops |
 | `bus/chat-loop.ts` | `chatLoopReason`: the events that open no turn, asked by the dispatcher and by `resolveTurn` |
 | `actions/chat-skills.ts` | the `skills` extension: the index block, `load_skill`, `read_skill_file` ([Skills](#skills)) |
 | `skills/skills.ts`, `skills/read.ts` | the `ctx.skills` port: `SKILL.md` parsing, `checkSkillDirs`, `skillProtectedPaths`, files read on real paths and by identity |
@@ -160,9 +162,11 @@ moved forward until it opens on a `user` or `daemon` entry so it never starts on
 result. Each entry's text is cut at `MAX_ENTRY_CHARS` (20000). The window's start therefore
 stays put between compactions, and the cached prefix with it, until the part after the
 summary outgrows `max_tokens`: then the start moves every turn, which compaction exists
-to prevent. Open questions are the `daemon` `sent` entries of kind `question` among the
-newest `MAX_WINDOW_ENTRIES` of the conversation, summarised ones included, with no
-`chat.reply` to their message id among them: a compaction does not close a question.
+to prevent. The built-in `open_questions` are the `daemon` `sent` entries of kind
+`question` among the newest `MAX_WINDOW_ENTRIES` of the conversation, summarised ones
+included, with no `chat.reply` to their message id among them: a compaction does not close
+a question. The `answering` extension replaces them with the connector's own list when the
+connector can give it ([Answering](#answering)).
 
 Before each `converse` the runner records the call's whole input through
 `ctx.modelInputs.record('reply:<n>', …)`: provider, model, system blocks, messages, tools,
@@ -231,8 +235,8 @@ A `ChatTurn` object lives for one attempt up to a park: the turn resumed after a
 and a retried attempt, get a new one. An extension that must do something at most once per
 turn keeps the flag in `turn.marks`, which the runner stores in `runs.progress`.
 
-`CHAT_EXTENSIONS` runs `inspect`, `acting`, `skills`, `memory`, `compaction`: system text
-that rarely changes first, what changes from turn to turn last. `compaction` is last so
+`CHAT_EXTENSIONS` runs `inspect`, `acting`, `answering`, `skills`, `memory`, `compaction`:
+system text that rarely changes first, what changes from turn to turn last. `compaction` is last so
 that a turn another `beforeTurn` ends (`acting`, on an event already reported) pays for no
 summary (`chat-registry.test.ts`).
 
@@ -348,6 +352,76 @@ Every effect throws `ChatActError(reason, message)`, which the tools turn into a
 
 Extensions' `system` strings and `tail` fields pass `redact()` with the turn's pairs
 before the frame keeps them.
+
+## Answering
+
+The `answering` extension (`actions/chat-answer.ts`) over the port `ctx.chatAnswer`
+(`bus/chat-answer.ts`), which the executor binds for every `chat` run next to
+`ctx.chatControl` (`Executor.chatPorts`). The connector's ops do the answering
+([`connectors.md`](connectors.md#the-chat-connectors-questions)); the port decides
+whose answer it is and what the core must refuse:
+
+```ts
+interface ChatAnswerPort {
+  openQuestions(chatId: string, signal: AbortSignal): Promise<OpenQuestion[]>; // the connector's `questions`; throws when it cannot say
+  answer(messageId: string | number, option: string,
+    opts: { dedupKey: string; repeat: boolean; signal: AbortSignal }): Promise<ChatAnswerOutcome>;
+}
+```
+
+`answer` throws `ChatAnswerError(reason, message)`; the tool turns it into a
+`ChatToolError` and logs `chat.act_refused` with the reason. In order:
+
+1. **Who acts.** `chatControl.actRefusal()`: a user turn only (`not_user_turn`). The tool
+   is offered in user turns only and checks `turn.kind` too.
+2. **Whose answer.** `answeringPerson()` reads the conversation's newest
+   `PEOPLE_WINDOW` (500) entries after the last final assistant entry of another run:
+   every person's `chat.message`, addressed or not, since each is in the model's input.
+   Nobody, a message without a user id, or more than one distinct user id is
+   `unclear_person`; a message whose event's source is not the action's connector
+   (`oa emit`, the API) is `not_from_chat`. The person is never taken from the tool's
+   input, the trigger alone or `turn.people()`, which counts only addressed messages. The
+   answer names the person's newest addressed message as `answer_message_id`.
+3. **The question.** From the connector's `questions` for the trigger's chat: none with
+   that id is `unknown_question` (unknown, answered, dropped by `pending_limit`, another
+   chat or another connector); `tap_only`; an option not exactly equal to one of its
+   options is `invalid_option`. The connector checks all of it again.
+4. **The veto.** Every active run with the question's correlation id
+   (`runs.listActiveByCorrelation`, the turn's own excluded) is asked `runVetoesChat`,
+   pinned and current definition: one is `vetoed`. The others without a wait origin get
+   `runs.setWaitOrigin(chat:<task>)` before the op is called, since the `chat.reply` the
+   connector emits is a root event without origin: the resumed run publishes with chat's
+   origin, so `chat: false` holds downstream.
+5. **The op.** `answer {chat_id, message_id, option, from, answer_message_id, ref:
+   dedupKey}` through `callConnector` (waits for a connector a start has not spawned
+   yet). A definite refusal (a non-retryable `ConnectorOpError`) takes the marks of step
+   4 back with `runs.clearWaitOrigin(id, origin)`, so a non-approver's words leave no
+   chat origin on a run that a human then taps, and is `refused` with the connector's
+   message. An op the manifest does not list, or the connector does not have, is
+   `unsupported`. Any other error is rethrown, retryable, with the marks kept: the
+   answer may have gone out.
+
+`ChatAnswerOutcome.waiting_runs` is the number of active runs with the correlation id;
+`0` makes the tool tell the model that no task waited any more.
+
+**Repeats.** The call's `ref` is `ctx.dedupKey`. The connector stores the answer on the
+question (`answered`) before it emits the `chat.reply`, and a call whose `ref` it finds
+returns the first outcome and emits the reply if it was not out yet. With `ctx.repeat`, a
+question no longer in `questions` is asked about by `ref` alone, skipping steps 3 and 4,
+so a stop between the op and the recorded tool result reports the first outcome. The
+`chat.reply` is deduplicated by its `dedup_key` either way.
+
+**Trigger chain.** The `chat.reply` opens no turn: `resolveTurn` treats `chat.reply` and
+`chat.sent` as read-only (`chatLoopReason`), and validation refuses a `chat` trigger that
+matches `chat.reply`. The conversation reads it as a person's answer
+(`answered_question`), not as a turn to report.
+
+**Tail.** `open_questions`: the newest `TAIL_QUESTIONS` (20) of the connector's list,
+`{message_id, text, options, tap_only, asked_at}`, the text the connector's or else the
+conversation's quote, capped at 2000 characters. When the connector has no `questions`
+op, is down or answers past `QUESTIONS_TIMEOUT_MS` (5s, no wait for a connector that is
+down), the hook logs `chat.questions_unavailable` and adds nothing, so the built-in list
+from the window stays: the turn loses the authoritative list, not the turn.
 
 ## Compaction
 
@@ -469,7 +543,8 @@ step repeated after a crash may count twice.
 
 A tool is `defineChatTool({name, description, input, maxResultChars?, execute})`: a zod
 object schema (sent as JSON Schema via `z.toJSONSchema`, `io: 'input'`), and
-`execute(input, ctx)` returning a string or JSON. Extensions offer them; in the default runner's registry, `inspect` offers `list_tasks`, `list_runs`, `get_run`, `memory` offers `remember`, `forget`, `search_history`, and `acting` offers `run_task`, `emit_event`, `cancel_run`. Each tool's
+`execute(input, ctx)` returning a string or JSON. Extensions offer them; in the default runner's registry, `inspect` offers `list_tasks`, `list_runs`, `get_run`, `memory` offers `remember`, `forget`, `search_history`, `acting` offers `run_task`, `emit_event`, `cancel_run`, and `answering` offers
+`answer_question`. Each tool's
 description says what it returns and when to use it; its input is a strict object whose
 fields carry a `describe()`. A tool reaches the daemon only through a port on
 `ActionContext`, never the store or the bus.
@@ -781,3 +856,8 @@ stop between its effect and its saved result. The steps the scenarios visit must
 of `CHAT_STEPS`, so a new step needs a scenario. A hard crash on the last attempt is
 emulated by a stop plus `runs.attempt` set to the last: that is the state a crash leaves,
 and recovery then fails the run without the runner.
+
+`integration.chat-answer.test.ts` drives `answer_question` with the fake chat connector's
+`questions`, `answer` and a test-only `tap` op: every refusal, two people, a non-approver
+followed by a tap, an older connector, a stop at `tool_done`, and the origin of what the
+resumed run publishes.

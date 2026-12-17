@@ -176,6 +176,14 @@ naming an option, is emitted as `chat.reply` with `{correlation_id, approved, ch
 from, message_id, chat_id}` and the same `correlation_id` on the event. `approved` is true
 for the first option. With `approvers` (Telegram user ids, or Matrix user ids `@…:server`),
 only those users can answer; other answers are logged and ignored. With `emit_sent: true`
+`questions` (`{chat_id?}` → `{chat_id, questions: [{message_id, chat_id, text, options,
+tap_only, correlation_id, asked_at}]}`) lists a chat's open questions, and `answer`
+(`{message_id, option, from: {id, name, username}, chat_id?, answer_message_id?, ref?}` →
+`{message_id, chat_id, choice, approved, correlation_id, from}`) answers one for `from` as
+a tap would (approvers, `tap_only` refused, exact option, first answer wins, confirmation
+`Recorded <name>'s answer: <option>`, `chat.reply`; a repeated `ref` returns the first
+result). `answer` believes `from`: list it only in the daemon's manifest, for the `chat`
+action, never in a copy for an agent. With `emit_sent: true`
 every posted message (each part of a split one) is also emitted as `chat.sent`
 (`{kind, text, message_id, chat_id, options, tap_only, correlation_id, ref, reply_to,
 part, parts, date}`); never trigger a task that posts on `chat.*` then, or it loops. On Matrix, ids are strings (event ids `$…`, room ids, user ids

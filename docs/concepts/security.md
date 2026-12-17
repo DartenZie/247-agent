@@ -127,6 +127,12 @@ must not approve it, and give the tasks at the end of the paths above `chat: fal
 too. When the veto stops a task, the daemon publishes `chat.refused`
 ([Events](../reference/events.md#when-chat-cannot-start-a-task)).
 
+When the assistant answers a question for someone
+([Answering questions](../tasks/chat.md#answering-questions)), the answer is recorded for
+the one person who wrote in the chat, never for a name the model gives, and the
+connector's `approvers` applies to that person. A question that a task with
+`chat: false` waits for needs a tap.
+
 ## A connector with more privileges
 
 A connector that must bind a port below 1024, read another user's files or hold a

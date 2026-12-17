@@ -165,7 +165,7 @@ skill.
   retry: { attempts: 3, base: 5s }               # at least 2, so a turn cut by a restart finishes
   action:
     kind: chat
-    connector: chat                              # needs send; typing and emit_sent: true recommended
+    connector: chat                              # needs send; typing, questions, answer and emit_sent: true recommended
     system_file: prompts/assistant.md            # static; no ${…} anywhere in the action
     tasks: [backup]                              # run_task, cancel_run; none by default; exact names preferred
     events: [site.replay_requested]              # emit_event; never task.*, chat.*, manual.*, cron.* …
@@ -186,7 +186,10 @@ reports the event and cannot act; a chat task's own outcomes and what an event t
 causes, or what follows from a `chat.sent`, start no chat task. Only a person's message
 turn may use `run_task`, `emit_event`, `cancel_run`, checked in code against
 `tasks`/`events`, `chat: false`, pauses, and `params` (no payload for a task without
-them); an emitted event also ends matching waits. A `filter` must hold for every trigger
+them); an emitted event also ends matching waits. In such a turn `answer_question`
+answers an open question for the one person who wrote, from the chat (approvers,
+`tap_only`, exact option, never a question a `chat: false` task waits for), as a tap
+would. A `filter` must hold for every trigger
 type (`type != 'chat.message' || …`). Its `emit` events and tool effects
 carry origin `chat:<task>`. Not a sequence step. `tools` lists the tools it may use (default all, `[]` none; an unknown
 name fails validation); `inspect` lists the task name patterns its read tools see

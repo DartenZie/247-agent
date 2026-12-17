@@ -307,7 +307,7 @@ in [`security.md`](security.md); the metrics are `oa_sandbox_net_requests_total`
 |---|---|---|---|---|
 | `email` | imapflow (IMAP), an own POP3 client, nodemailer (SMTP), mailparser | poll-style: a cron task calls `fetch_new` and fans out `email.received` | `fetch_new`, `mark_read`, `send` | `uidvalidity` (IMAP), `seen_uidls` (POP3, capped at 20 000) and `pending_uidls` (POP3); the cursor is the calling task's state |
 | `ftp` | ssh2-sftp-client, basic-ftp | ops only, one connection per call, every path confined to `root`; `sync` is the one op that reads local disk, under `local_roots` | `list`, `stat`, `read`, `write`, `delete`, `rename`, `mkdir`, `sync` (eight) | none |
-| `chat` | Telegram Bot API, or the Matrix Client-Server API with `backend: matrix` | push-style: long polls and emits `chat.message` and `chat.reply`; `ask` stores the question; with `emit_sent`, `send` and `ask` emit `chat.sent` per message part | `send`, `ask`, `typing` | `offset` (Telegram) or `since` (Matrix), `pending`, `refs` |
+| `chat` | Telegram Bot API, or the Matrix Client-Server API with `backend: matrix` | push-style: long polls and emits `chat.message` and `chat.reply`; `ask` stores the question; `answer` answers one for a given user as a tap; with `emit_sent`, `send` and `ask` emit `chat.sent` per message part | `send`, `ask`, `typing`, `questions`, `answer` | `offset` (Telegram) or `since` (Matrix), `pending`, `refs` |
 | `webhook` | `node:http` | push-style, `transport: none`: one event per verified request | none | none |
 | `github` | GitHub REST | ops only, confined to `repos`; list ops return `{repo, <items>: […]}` for the poller | 15 ops | none |
 | `jira` | Jira REST v3 (Cloud, ADF converted) or v2 (Data Center) | ops only, confined to `projects`; JQL wrapped as `project in (…) AND (…)` | 8 ops | none |
@@ -342,6 +342,34 @@ and the event's slot (`p<i>` for parts, `r<i>` for reactions), which is what mak
 a send idempotent at the homeserver. `emit_sent` is opt-in because a connector event has
 no parent: `sentEventWarnings` (`config/crosscheck.ts`) flags a wildcard trigger that
 would loop on it.
+
+### The chat connector's questions
+
+`connectors/chat/src/answers.ts` holds what both backends share about answering. `pending`
+is the source of the open questions: `questions` lists those of a chat that are not
+answered, oldest first, with the first `QUESTION_TEXT_CHARS` (500) of their text.
+`answer` keeps these invariants, which the `chat` action's port relies on
+([`chat-action.md`](chat-action.md#answering)):
+
+- `checkAnswer` refuses, as a plain error (never transient) that changes nothing: a
+  question unknown in the chat, answered, `tap_only`, a `from.id` that is null or not
+  in `approvers`, an option not exactly equal to one of the options.
+- The answer is written to the question as `answered {ref, choice, from,
+  answer_message_id, at, emitted}` inside the `pending` lock, in the same write that
+  closes the question to taps, before the `chat.reply` goes out. A tap that comes later
+  gets "already answered", a text reply becomes a plain `chat.message`.
+- `settle` emits the `chat.reply` of an `answered` entry whose `emitted` is false, under
+  the tap's `dedup_key` (`chat:reply:<chat>:<question>`), then sets `emitted`. It runs on
+  the op, on its repeat by `ref` and on the next tap, reaction or reply to the question,
+  so a stop between the write and the event is finished by whichever comes first. A
+  failed emit is transient.
+- A call whose `ref` an `answered` entry carries returns that first result and posts
+  nothing more; `answered` entries stay in `pending` until `pending_limit` evicts them.
+- The confirmation (`recordedFor`: "Recorded <name>'s answer: <choice>") and the removal
+  of the buttons come after the lock and are best effort; on Matrix the keycap
+  reactions stay, as after a tap.
+- `from` is believed. The manifest's `ops` is the boundary, and the `chat` action's port
+  is the only caller that decides it from the chat.
 
 Each `connectors/<name>/` is an npm workspace package with its zod `config.ts`, a
 `main.ts` on `runConnector`, for a connector with ops a `tools.ts` that returns its
