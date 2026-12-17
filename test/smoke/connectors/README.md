@@ -45,9 +45,10 @@ with three numbered `chat.sent`; a `tap_only` question is reported as such and a
 still answers it; `typing` shows in the human's sync and the next message clears it.
 Last, `questions` and `answer`, with the human as the one approver: `questions` lists the
 open questions with their text and `tap_only`; an inexact option, another user and a
-tap-only question are refused and answer nothing; `answer` for the human emits one
-`chat.reply` with the words' `answer_message_id`, and the bot says whose answer it
-recorded; the same `ref` returns the first outcome, also after a restart, while another
+tap-only question are refused and answer nothing; the human's message is not marked
+`forwarded`; `answer` for the human emits one `chat.reply` with the words'
+`answer_message_id` and the call's `ref`, and the bot says whose answer it recorded,
+with the user id; the same `ref` returns the first outcome, also after a restart, while another
 answer is refused, a later tap is ignored, and the question leaves the list.
 The Synapse config turns off its `/sync` response cache so the repeated syncs see the
 indicator change. Telegram has no server one can

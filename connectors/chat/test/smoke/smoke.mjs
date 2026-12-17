@@ -798,6 +798,12 @@ async function answers(rig) {
 
   const wordsId = await post(rooms.main, text('yes, ship it'));
   expectedMessages++;
+  const [words] = await eventsUntil(rig, 'chat.message', byMessageId(wordsId));
+  rig.check(
+    'a message of its own is not marked forwarded',
+    words?.payload.forwarded === false,
+    JSON.stringify(words?.payload),
+  );
   const answer = (fields) =>
     rig.call('chat_answer', {
       message_id: q.message_id,
@@ -841,7 +847,8 @@ async function answers(rig) {
       reply.payload.choice === 'Ship' &&
       reply.payload.approved === true &&
       reply.payload.from?.id === HUMAN_ID &&
-      reply.payload.answer_message_id === wordsId,
+      reply.payload.answer_message_id === wordsId &&
+      reply.payload.ref === 'smoke-words-1',
     JSON.stringify(reply?.payload),
   );
   const notices = () =>
@@ -855,7 +862,7 @@ async function answers(rig) {
   const [recorded] = await notices();
   rig.check(
     'the bot says whose answer it recorded',
-    recorded?.content.body === "Recorded Smoke Human's answer: Ship",
+    recorded?.content.body === `Recorded Smoke Human (${HUMAN_ID})'s answer: Ship`,
     JSON.stringify(recorded?.content),
   );
 
