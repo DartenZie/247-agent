@@ -38,7 +38,8 @@ running daemon. To review a change before you apply it, for example one in a git
 of `/etc/247-agent`, compare the two configurations:
 [`oa diff /etc/247-agent <worktree>`](../reference/cli.md#oa-diff-old-new-options) prints
 what the new one may do that the current one could not, then every other change, and
-never prints a secret.
+never prints a secret. The [automation builder](../recipes/automation-builder.md) does
+this from chat, and needs the configuration writable by the daemon's group.
 
 ## The unit
 

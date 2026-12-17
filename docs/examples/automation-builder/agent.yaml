@@ -16,7 +16,7 @@
 db: /var/lib/247-agent/state.db
 socket: /run/247-agent/core.sock
 tasks: tasks.d
-connectors: [../connectors.d/chat.yaml, ../connectors.d/builder.yaml]
+connectors: [../connectors.d/chat.yaml, connectors.d/builder.yaml]
 secrets: { backend: systemd-credentials }
 providers:
   anthropic: { type: anthropic, api_key: "${secrets.anthropic_api_key}" }

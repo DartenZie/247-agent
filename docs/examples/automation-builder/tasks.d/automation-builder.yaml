@@ -122,6 +122,7 @@ tasks:
           cwd: /etc/247-agent
           sandbox: none
           result: json_stdout
+          env: { OA_CORE_SOCKET: /run/247-agent/core.sock }   # the daemon's `socket`, for oa reload
           cmd:
             - node
             - scripts/automation-builder.mjs

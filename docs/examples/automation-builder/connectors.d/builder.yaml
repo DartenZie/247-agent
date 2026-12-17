@@ -1,6 +1,6 @@
 # The agent program of the automation builder (docs/recipes/automation-builder.md): Claude
-# Code over ACP, like claude.yaml, kept apart so that its sandbox shows it the configuration
-# repository's history and nothing else of the configuration.
+# Code over ACP, like ../../connectors.d/claude.yaml, kept apart so that its sandbox shows
+# it the configuration repository's history and nothing else of the configuration.
 #
 # The `automation_build` task opens a worktree of /etc/247-agent/.git under work_dir, so the
 # sandbox binds that .git directory read-only: the worktree's .git link points into it. The

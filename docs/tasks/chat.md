@@ -414,6 +414,11 @@ after the change that it could not do before: the tasks it may start, also those
 new task makes an old pattern match, the events it may publish, and the tasks and waits
 those events reach.
 
+To let people ask the assistant for new automations, see
+[Build automations from chat](../recipes/automation-builder.md): an agent writes the
+change in a copy of the configuration, and only a tap on **Apply**, under a question that
+shows the whole change, merges and reloads it.
+
 ## Answering questions
 
 When another task asks a question in the chat with the connector's

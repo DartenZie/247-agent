@@ -16,7 +16,7 @@ The files ship with every release in `share/examples/automation-builder/` (in a 
 | `prompts/automation-builder.md` | the agent's rules |
 | `schemas/automation-result.json` | the agent's `RESULT.json`: `done`, or `blocked` with what it needs |
 | `scripts/automation-builder.mjs` | the review: compares, builds the question, applies or drops the commit |
-| `../connectors.d/builder.yaml` | the agent program, in a sandbox that sees only the configuration's git history |
+| `connectors.d/builder.yaml` | the agent program, in a sandbox that sees only the configuration's git history |
 | `agent.yaml` | only there so that `oa validate` checks the example as it ships |
 
 The builder is off until you copy these files into your configuration.
@@ -132,6 +132,7 @@ tasks:
           cwd: /etc/247-agent
           sandbox: none
           result: json_stdout
+          env: { OA_CORE_SOCKET: /run/247-agent/core.sock }
           cmd:
             - node
             - scripts/automation-builder.mjs
@@ -261,7 +262,7 @@ Made on: main at ac33eb31f4e3
 
 What it changes, by oa diff:
 1 widened, 0 changed, 0 narrowed
-widened   task "photos": added: trigger cron "0 3 * * *"; runs shell commands without a sandbox; runs "rsync -a /srv/photos /backup"; chat cannot start it
+widened   task "photos": added: trigger cron "0 3 * * *"; runs shell commands without a sandbox; runs "rsync -a /srv/photos /backup"; chat cannot start it; in full: {"action":{"cmd":["rsync","-a","/srv/photos","/backup"],"kind":"shell","result":"text_stdout"},"concurrency":1,"description":"Backs up photos.","name":"photos","trigger":{"kind":"cron","missed":"skip","overlap":"skip","schedule":"0 3 * * *"}}
 
 The change, line by line:
 diff --git a/tasks.d/photos.yaml b/tasks.d/photos.yaml
@@ -278,7 +279,11 @@ Apply merges exactly commit 5ed9bb01ec9f into main, checks it with oa validate a
 
 Control characters and invisible formatting characters, such as a right-to-left mark,
 appear as escapes like `\u{202e}`, so a line cannot pass for another. A file mode change
-shows as `old mode` and `new mode` lines.
+shows as `old mode` and `new mode` lines. Where `oa diff` masks a value that may be a
+secret and says that the difference is in a masked value, the lines of the change show
+it: the builder refuses a change whose added lines look like a key, a password or a URL
+with a password, so what you see there is a `${secrets.<name>}` template or a plain
+value.
 
 | Message | What happened |
 |---|---|
@@ -333,7 +338,7 @@ Run these as root on the server.
    install -D -m 640 -o root -g 247-agent -t prompts $ex/automation-builder/prompts/*.md
    install -D -m 640 -o root -g 247-agent -t schemas $ex/automation-builder/schemas/automation-result.json
    install -D -m 640 -o root -g 247-agent -t scripts $ex/automation-builder/scripts/automation-builder.mjs
-   install -m 640 -o root -g 247-agent $ex/connectors.d/builder.yaml connectors.d/
+   install -m 640 -o root -g 247-agent $ex/automation-builder/connectors.d/builder.yaml connectors.d/
    mkdir -p .claude/skills && cp -R /opt/247-agent/share/skills/247-agent-tasks .claude/skills/
    git add --all && git commit -m "the automation builder"
    ```
@@ -415,3 +420,5 @@ drop-in, and `systemctl restart 247-agent`.
 - **The branch**: `--branch` in both script calls and `branch` of the workspace.
 - **Another configuration directory**: replace `/etc/247-agent` everywhere, the
   manifest's `ro_binds` included.
+- **Another socket**: when `agent.yaml` sets `socket` to another path, put it in the
+  settle step's `OA_CORE_SOCKET`, which `oa reload` uses.

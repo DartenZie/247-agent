@@ -415,6 +415,33 @@ step, task or secret reference that went away, since it may have been a check. A
 read is never counted as unchanged. The rules and where they live are in
 [`config.md`](config.md#comparing-two-configurations).
 
+## The automation builder
+
+`docs/examples/automation-builder/` (user page `docs/recipes/automation-builder.md`) lets
+chat get a configuration change written and applied. It is an example, not engine code,
+and it trades one boundary away on purpose: the configuration directory becomes writable
+by the daemon's group (`ReadWritePaths=`, `UMask=0007`, `core.sharedRepository=group`),
+undoing for that server the root-owned config of #117. Every process running as the
+daemon's uid can then change what the next reload runs, and git in that directory runs
+hooks and config that uid wrote, so the admin runs git there only as that uid. What holds:
+
+- The model in chat publishes one exact event type; the request reaches the agent only
+  as prompt data, never in a command line (the commit message names the run).
+- The agent runs under `sandbox: bwrap` with only `/etc/247-agent/.git` bound read-only:
+  the live tree, the secrets file, the database and the socket are masked. Without the
+  sandbox the agent would run as the daemon's uid with write access to the live tree, so
+  the recipe requires it.
+- The validating gate is `oa diff . .`, not `oa validate`: `oa validate` follows a path the
+  agent wrote in `agent.yaml` to any file the daemon can read and quotes it in a YAML
+  error, which a gate's stderr carries into `run.error`, the store and the retry prompt.
+- `scripts/automation-builder.mjs` compares checkouts of two commits (`read-tree` plus
+  `checkout-index` into temporary directories, not the live tree, not `git archive`,
+  which `export-ignore` could thin out), refuses what a chat message cannot show as text
+  or what looks like a literal credential, and applies only the commit it showed, by
+  fast-forward from the commit it was made on, with git hooks and fsmonitor off; a failed
+  `oa validate` or reload resets the branch. The question is `tap_only` and the wait
+  takes only the chat connector's own reply to that message (`payload.ref == null`).
+
 ## Invariants a change must keep
 
 - Nothing that runs as the daemon's uid executes untrusted content outside a sandbox.

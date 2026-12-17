@@ -56,7 +56,8 @@ function installed(name: string, live: string, o: RigOptions): string {
     .replaceAll('/etc/247-agent', live)
     .replace('../../skills/247-agent-tasks', '.claude/skills/247-agent-tasks')
     .replace('"3500"', `"${o.maxChars ?? '3500'}"`)
-    .replace('timeout: 24h', `timeout: ${o.timeout ?? '24h'}`);
+    .replace('timeout: 24h', `timeout: ${o.timeout ?? '24h'}`)
+    .replace('/run/247-agent/core.sock', o.reloadSocket ?? join(live, '..', 'core.sock'));
 }
 
 const agentYaml = `
@@ -201,7 +202,6 @@ class Rig {
     const env = {
       ...process.env,
       PATH: `${join(REPO, 'bin')}:${process.env.PATH ?? ''}`,
-      OA_CORE_SOCKET: this.o.reloadSocket ?? join(this.dir, 'core.sock'),
     };
     this.daemon = await startDaemon({
       configFile: join(this.live, 'agent.yaml'),
