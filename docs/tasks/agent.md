@@ -190,6 +190,11 @@ A connector whose manifest has `ops: []` serves every tool it lists, so a bare n
 grants all of them. `oa validate agent.yaml` and the daemon warn about such a grant. List the ops in
 the grant or in the manifest.
 
+A few operations act in a person's name, such as the chat connector's
+[`answer`](../connectors/chat.md#answer), which records an answer for whichever user the
+caller names. A bare name never grants them: the agent gets one only when the grant
+lists it in `ops`, and `oa validate` warns then.
+
 An operation that takes an argument named `command` is judged against `bash_allow`
 like a shell command, because the core cannot tell it from one. List the commands
 such an operation may run in `bash_allow`.

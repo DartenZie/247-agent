@@ -4,7 +4,8 @@
 // invite the bot; the bot's access token becomes the connector's `token`. Then this module
 // is the human: it reads what `send` and `ask` put in the rooms, posts messages, reactions
 // and replies, and checks the `chat.message`, `chat.reply` and `chat.sent` events they
-// become, across connector restarts, and the typing indicator `typing` shows. Telegram has no server one can run, so that backend stays on its unit
+// become, across connector restarts, the typing indicator `typing` shows, and questions
+// answered for the human through `questions` and `answer`. Telegram has no server one can run, so that backend stays on its unit
 // tests. Everything the bot says is read back over the Client-Server API as the human.
 /* global fetch, AbortSignal */
 import { randomBytes } from 'node:crypto';
@@ -183,7 +184,7 @@ export function setup(rig) {
     name: 'chat_matrix',
     exec: ['247-agent-connector-chat'],
     emits: ['chat.message', 'chat.reply', 'chat.sent'],
-    ops: ['send', 'ask', 'typing'],
+    ops: ['send', 'ask', 'typing', 'questions', 'answer'],
     config: {
       backend: 'matrix',
       homeserver: HOMESERVER,
@@ -193,6 +194,7 @@ export function setup(rig) {
       poll_timeout: 5,
       initial: 'none',
       emit_sent: true,
+      approvers: [HUMAN_ID],
     },
   });
   rig.op('chat_send', 'chat_matrix', 'send', ['text']);
@@ -204,6 +206,14 @@ export function setup(rig) {
   rig.op('chat_send_ref', 'chat_matrix', 'send', ['text', 'ref', 'correlation_id']);
   rig.op('chat_ask_tap', 'chat_matrix', 'ask', ['text', 'correlation_id', 'tap_only', 'ref']);
   rig.op('chat_typing', 'chat_matrix', 'typing', []);
+  rig.op('chat_questions', 'chat_matrix', 'questions', []);
+  rig.op('chat_answer', 'chat_matrix', 'answer', [
+    'message_id',
+    'option',
+    'from',
+    'answer_message_id',
+    'ref',
+  ]);
   // What a crash between posting and storing the ref leaves: the core without the ref.
   // (A harmless op; the state update is the point.)
   rig.op('chat_forget_refs', 'chat_matrix', 'typing', [], {
@@ -748,10 +758,162 @@ async function sent(rig, first) {
   );
 }
 
+/** The human's identity as the core's chat action passes it to `answer`. */
+const HUMAN_FROM = { id: HUMAN_ID, name: 'Smoke Human', username: HUMAN_ID };
+
+async function answers(rig) {
+  rig.section(
+    'chat_matrix: questions and answer (an answer in words, refusals, a repeat, a restart)',
+  );
+  const q = rig.succeeded(
+    'ask the question to answer in words',
+    rig.call('chat_ask', {
+      text: 'Ship the release?',
+      correlation_id: 'cor_words',
+      options: ['Ship', 'Hold'],
+    }),
+  );
+  const tap = rig.succeeded(
+    'ask a tap-only one',
+    rig.call('chat_ask_tap', {
+      text: 'Tap to wipe the cache?',
+      correlation_id: 'cor_words_tap',
+      tap_only: true,
+      ref: 'smoke-words-tap',
+    }),
+  );
+  const listed = rig.succeeded('questions', rig.call('chat_questions')).questions ?? [];
+  const mine = listed.find((x) => x.message_id === q.message_id);
+  const tapListed = listed.find((x) => x.message_id === tap.message_id);
+  rig.check(
+    'questions lists both, with text, options, correlation_id and tap_only',
+    mine?.text === 'Ship the release?' &&
+      JSON.stringify(mine.options) === '["Ship","Hold"]' &&
+      mine.tap_only === false &&
+      mine.correlation_id === 'cor_words' &&
+      mine.chat_id === rooms.main &&
+      tapListed?.tap_only === true,
+    JSON.stringify(listed),
+  );
+
+  const wordsId = await post(rooms.main, text('yes, ship it'));
+  expectedMessages++;
+  const [words] = await eventsUntil(rig, 'chat.message', byMessageId(wordsId));
+  rig.check(
+    'a message of its own is not marked forwarded',
+    words?.payload.forwarded === false,
+    JSON.stringify(words?.payload),
+  );
+  const answer = (fields) =>
+    rig.call('chat_answer', {
+      message_id: q.message_id,
+      option: 'Ship',
+      from: HUMAN_FROM,
+      answer_message_id: wordsId,
+      ref: 'smoke-words-1',
+      ...fields,
+    });
+  rig.failed('an inexact option is refused', answer({ option: 'ship' }), /not an option/);
+  rig.failed(
+    'a user outside approvers is refused',
+    answer({ from: { id: `@mallory:${SERVER}`, name: 'Mallory', username: null } }),
+    /may not answer/,
+  );
+  rig.failed(
+    'a tap-only question is refused',
+    answer({ message_id: tap.message_id, ref: 'smoke-words-tap-1' }),
+    /tap-only/,
+  );
+  rig.check(
+    'no refusal answered anything',
+    rig.events('chat.reply').filter((e) => e.correlation_id === 'cor_words').length === 0,
+    '',
+  );
+
+  const first = rig.succeeded('answer for the human', answer({}));
+  rig.check(
+    'the result names the choice and the human',
+    first.choice === 'Ship' &&
+      first.approved === true &&
+      first.correlation_id === 'cor_words' &&
+      first.from?.id === HUMAN_ID,
+    JSON.stringify(first),
+  );
+  const [reply] = await eventsUntil(rig, 'chat.reply', byMessageId(q.message_id));
+  rig.check(
+    'chat.reply as from a tap, with the words as answer_message_id',
+    reply?.correlation_id === 'cor_words' &&
+      reply.dedup_key === `chat:reply:${rooms.main}:${q.message_id}` &&
+      reply.payload.choice === 'Ship' &&
+      reply.payload.approved === true &&
+      reply.payload.from?.id === HUMAN_ID &&
+      reply.payload.answer_message_id === wordsId &&
+      reply.payload.ref === 'smoke-words-1',
+    JSON.stringify(reply?.payload),
+  );
+  const notices = () =>
+    roomEventsUntil(
+      rooms.main,
+      (e) =>
+        e.sender === BOT_ID &&
+        e.content?.msgtype === 'm.notice' &&
+        e.content['m.relates_to']?.['m.in_reply_to']?.event_id === q.message_id,
+    );
+  const [recorded] = await notices();
+  rig.check(
+    'the bot says whose answer it recorded',
+    recorded?.content.body === `Recorded Smoke Human (${HUMAN_ID})'s answer: Ship`,
+    JSON.stringify(recorded?.content),
+  );
+
+  const again = rig.succeeded('the same ref again', answer({}));
+  rig.check(
+    'returns the first outcome',
+    JSON.stringify(again) === JSON.stringify(first),
+    JSON.stringify(again),
+  );
+  rig.failed(
+    'another answer to it is refused',
+    answer({ option: 'Hold', ref: 'smoke-words-2' }),
+    /already answered: Ship/,
+  );
+  await post(
+    rooms.main,
+    { 'm.relates_to': { rel_type: 'm.annotation', event_id: q.message_id, key: '2️⃣' } },
+    'm.reaction',
+  );
+  const status = rig.restart('chat_matrix');
+  rig.check('restart', status.state === 'up', JSON.stringify(status));
+  // Events arrive in order: once this message is in, the tap before it was handled.
+  const markId = await post(rooms.main, text('after the late tap'));
+  expectedMessages++;
+  await eventsUntil(rig, 'chat.message', byMessageId(markId), 1, 20_000);
+  const afterRestart = rig.succeeded('the same ref after a restart', answer({}));
+  rig.check(
+    'still the first outcome',
+    JSON.stringify(afterRestart) === JSON.stringify(first),
+    JSON.stringify(afterRestart),
+  );
+  rig.check(
+    'one chat.reply and one notice for the question, the tap after it ignored',
+    rig.events('chat.reply').filter(byMessageId(q.message_id)).length === 1 &&
+      (await notices()).length === 1,
+    String(rig.events('chat.reply').filter(byMessageId(q.message_id)).length),
+  );
+  const open = rig.succeeded('questions again', rig.call('chat_questions')).questions ?? [];
+  rig.check(
+    'the answered question is gone, the tap-only one still open',
+    !open.some((x) => x.message_id === q.message_id) &&
+      open.some((x) => x.message_id === tap.message_id),
+    JSON.stringify(open.map((x) => x.message_id)),
+  );
+}
+
 export async function run(rig) {
   const first = await sends(rig);
   await incoming(rig, first);
   await questions(rig);
   await restart(rig);
   await sent(rig, first);
+  await answers(rig);
 }

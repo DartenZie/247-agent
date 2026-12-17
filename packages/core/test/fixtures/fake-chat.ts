@@ -17,6 +17,16 @@
  * - `exit_after_ask: <n>` makes the process exit after `ask` did its work (a first one
  *   posted, a repeat found its ref) and before it answers, `n` times in all: the core
  *   never learns the outcome.
+ * - `approvers: [...]` are the user ids `answer` and `tap` accept; unset, anyone.
+ * - `answer_ops: false` registers neither `questions` nor `answer`: an older connector.
+ * - `first_message_id: <n>` starts the message ids at `n`, so two fakes never share one.
+ *
+ * A question `ask` leaves open (`auto_reply: false`) is kept in the `pending` state key as
+ * the real connector keeps it (`connectors/chat/src/answers.ts`): `questions` lists the open
+ * ones of a chat, `answer` answers one with the real checks, a repeated `ref` returning the
+ * first outcome, and records its confirmation in the `recorded` state key. The test-only op
+ * `tap {message_id, option, from?, chat_id?}` is a person's tap: it answers an open question
+ * (approvers apply) and emits its `chat.reply`, or returns `{answered: false}`.
  *
  * Always, as on the real connector: the op's `chat_id` (the configured one when unset) is
  * the chat of its result, its events and their dedup keys. A repeated `ref` with the same
@@ -32,6 +42,16 @@ import { setTimeout as sleep } from 'node:timers/promises';
 
 import { z } from 'zod';
 
+import {
+  answerResult,
+  checkAnswer,
+  findByRef,
+  isOpen,
+  keptText,
+  openQuestions,
+  recordedFor,
+  type QuestionState,
+} from '../../../../connectors/chat/src/answers.ts';
 import { splitText } from '../../../../connectors/chat/src/split.ts';
 import { defineTool, runConnector, type JsonValue } from '../../../connector-sdk/src/index.ts';
 
@@ -90,6 +110,10 @@ await runConnector({
       ? config.fail_send_containing.map(String)
       : [];
     const from = { id: 7, name: 'Fake Human', username: 'fake' };
+    const approvers = Array.isArray(config.approvers) ? config.approvers.map(String) : undefined;
+    const mayAnswer = (id: number | string | null): boolean =>
+      approvers === undefined || (id !== null && approvers.includes(String(id)));
+    const answerOps = config.answer_ops !== false;
     const exitAfterAsk = typeof config.exit_after_ask === 'number' ? config.exit_after_ask : 0;
     /** `exit_after_ask`: dies before answering while the count in state allows. */
     const maybeExit = async (): Promise<void> => {
@@ -122,7 +146,12 @@ await runConnector({
     const newMessageId = async (): Promise<number> => {
       if (nextMessageId === undefined) {
         const stored = await rt.core.getState('next_message_id');
-        nextMessageId = typeof stored === 'number' ? stored : 1;
+        nextMessageId =
+          typeof stored === 'number'
+            ? stored
+            : typeof config.first_message_id === 'number'
+              ? config.first_message_id
+              : 1;
       }
       const id = nextMessageId;
       nextMessageId += 1;
@@ -134,6 +163,40 @@ await runConnector({
       const list = ((await rt.core.getState(key)) ?? []) as JsonValue[];
       list.push(value);
       await rt.core.putState(key, list);
+    };
+
+    const pendingOf = async (): Promise<Record<string, QuestionState>> =>
+      ((await rt.core.getState('pending')) ?? {}) as unknown as Record<string, QuestionState>;
+    const savePending = (pending: Record<string, QuestionState>): Promise<void> =>
+      rt.core.putState('pending', pending as unknown as JsonValue);
+    const idOfKey = (key: string): number | string => {
+      const id = key.slice(key.lastIndexOf(':') + 1);
+      return /^\d+$/.test(id) ? Number(id) : id;
+    };
+    const emitReply = async (
+      key: string,
+      q: QuestionState,
+      choice: string,
+      by: { id: number | string | null; name: string; username: string | null },
+      answerMessageId: number | string | null,
+      ref: string | null,
+    ): Promise<void> => {
+      await rt.core.emitEvent({
+        type: 'chat.reply',
+        correlation_id: q.correlation_id ?? undefined,
+        dedup_key: `chat:reply:${q.chat_id}:${String(idOfKey(key))}`,
+        payload: {
+          correlation_id: q.correlation_id,
+          approved: q.options[0] === choice,
+          choice,
+          text: choice,
+          from: by,
+          message_id: idOfKey(key),
+          chat_id: q.chat_id,
+          answer_message_id: answerMessageId,
+          ref,
+        },
+      });
     };
 
     const refs = async (): Promise<Record<string, Stored>> =>
@@ -244,6 +307,18 @@ await runConnector({
               date,
             });
             await emitAll(question, [message_id], date);
+            if (!autoReply) {
+              const pending = await pendingOf();
+              pending[`${question.chat_id}:${String(message_id)}`] = {
+                correlation_id: args.correlation_id ?? null,
+                options,
+                chat_id: question.chat_id,
+                tap_only: question.tap_only,
+                asked_at: date,
+                text: keptText(args.text),
+              };
+              await savePending(pending);
+            }
             if (autoReply) {
               void (async () => {
                 await sleep(delayMs);
@@ -261,6 +336,7 @@ await runConnector({
                     message_id,
                     chat_id: question.chat_id,
                     answer_message_id: null,
+                    ref: null,
                   },
                 });
               })().catch((err: unknown) => {
@@ -350,6 +426,152 @@ await runConnector({
             return result;
           }),
       }),
+      defineTool({
+        name: 'tap',
+        input: {
+          message_id: z.union([z.number().int(), z.string()]),
+          option: z.string(),
+          chat_id: chatIdArg,
+          from: z
+            .object({
+              id: z.union([z.number(), z.string(), z.null()]),
+              name: z.string(),
+              username: z.string().nullable(),
+            })
+            .optional(),
+        },
+        handler: (args) =>
+          serial(async () => {
+            const chat = target(args.chat_id);
+            const by = args.from ?? from;
+            const key = `${chat}:${String(args.message_id)}`;
+            const pending = await pendingOf();
+            const q = pending[key];
+            let result: JsonValue = { answered: false };
+            if (q?.answered !== undefined && !q.answered.emitted) {
+              await emitReply(
+                key,
+                q,
+                q.answered.choice,
+                q.answered.from,
+                q.answered.answer_message_id,
+                q.answered.ref,
+              );
+              q.answered.emitted = true;
+              await savePending(pending);
+            } else if (isOpen(q) && q.options.includes(args.option) && mayAnswer(by.id)) {
+              await emitReply(key, q, args.option, by, null, null);
+              // eslint-disable-next-line @typescript-eslint/no-dynamic-delete
+              delete pending[key];
+              await savePending(pending);
+              result = { answered: true, choice: args.option };
+            }
+            await append('calls', { op: 'tap', args, result } as JsonValue);
+            return result;
+          }),
+      }),
+      ...(answerOps
+        ? [
+            defineTool({
+              name: 'questions',
+              input: { chat_id: chatIdArg },
+              handler: (args) =>
+                serial(async () => {
+                  const chat = target(args.chat_id);
+                  const result = {
+                    chat_id: chat,
+                    questions: openQuestions(await pendingOf(), chat, idOfKey),
+                  };
+                  await append('calls', { op: 'questions', args, result } as JsonValue);
+                  return result;
+                }),
+            }),
+            defineTool({
+              name: 'answer',
+              input: {
+                message_id: z.union([z.number().int(), z.string().min(1)]),
+                option: z.string().min(1),
+                from: z.object({
+                  id: z.union([z.number().int(), z.string().min(1), z.null()]),
+                  name: z.string().default(''),
+                  username: z.string().nullable().default(null),
+                }),
+                chat_id: chatIdArg,
+                answer_message_id: z.union([z.number().int(), z.string().min(1)]).optional(),
+                ref: z.string().optional(),
+              },
+              handler: (args) =>
+                serial(async () => {
+                  const chat = target(args.chat_id);
+                  const pending = await pendingOf();
+                  const known = findByRef(pending, args.ref);
+                  if (known !== undefined) {
+                    const [key, q] = known;
+                    if (!q.answered.emitted) {
+                      await emitReply(
+                        key,
+                        q,
+                        q.answered.choice,
+                        q.answered.from,
+                        q.answered.answer_message_id,
+                        q.answered.ref,
+                      );
+                      q.answered.emitted = true;
+                      await savePending(pending);
+                    }
+                    const result = answerResult(idOfKey(key), q);
+                    await append('calls', {
+                      op: 'answer',
+                      args,
+                      result,
+                      repeat: true,
+                    } as JsonValue);
+                    return result;
+                  }
+                  const key = `${chat}:${String(args.message_id)}`;
+                  const q = pending[key];
+                  let choice: string;
+                  try {
+                    choice = checkAnswer(q, chat, args, mayAnswer);
+                  } catch (err) {
+                    await append('calls', {
+                      op: 'answer',
+                      args,
+                      result: `refused: ${(err as Error).message}`,
+                    } as JsonValue);
+                    throw err;
+                  }
+                  if (q === undefined) {
+                    throw new Error('unreachable');
+                  }
+                  const answered = {
+                    ref: args.ref ?? null,
+                    choice,
+                    from: args.from,
+                    answer_message_id: args.answer_message_id ?? null,
+                    at: new Date().toISOString(),
+                    emitted: false,
+                  };
+                  q.answered = answered;
+                  await savePending(pending);
+                  await emitReply(
+                    key,
+                    q,
+                    choice,
+                    args.from,
+                    answered.answer_message_id,
+                    answered.ref,
+                  );
+                  answered.emitted = true;
+                  await savePending(pending);
+                  await append('recorded', recordedFor(choice, args.from));
+                  const result = answerResult(idOfKey(key), { ...q, answered });
+                  await append('calls', { op: 'answer', args, result } as JsonValue);
+                  return result;
+                }),
+            }),
+          ]
+        : []),
     ];
   },
 });

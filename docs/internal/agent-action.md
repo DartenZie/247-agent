@@ -118,8 +118,10 @@ step outside the policy, prevention is the program's sandbox.
 
 ## Connector ops as tools: the bridge
 
-`mcp_servers` entries name a `stdio` connector (every op its manifest allows) or
-`{connector, ops}`; a connector listed twice is refused, and `oa validate` checks each
+`mcp_servers` entries name a `stdio` connector (every op its manifest allows, except the
+ops the connector lists with `_meta["oa/explicit_grant"]: true`, `EXPLICIT_GRANT_META_KEY`,
+which only a grant naming them gets; `oa validate` warns about such a grant for the
+bundled connectors' marked ops, `EXPLICIT_GRANT_OPS`) or `{connector, ops}`; a connector listed twice is refused, and `oa validate` checks each
 op is in the manifest. At session open the supervisor checks each grant with
 `opsClient`: unknown or non-`stdio` → `NonRetryableError`, not up →
 `ConnectorDownError`. Then `mcp-bridge.ts` listens on `<work_dir>/.mcp/<6 random bytes

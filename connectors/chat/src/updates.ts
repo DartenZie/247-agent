@@ -13,6 +13,8 @@ export type Incoming =
       from: From;
       date: string;
       reply_to: number | null;
+      /** A forward of someone else's message. */
+      forwarded: boolean;
     }
   | {
       kind: 'callback';
@@ -40,6 +42,7 @@ export function classifyUpdate(update: TgUpdate): Incoming {
       from: fromOf(message.from),
       date: new Date(message.date * 1000).toISOString(),
       reply_to: message.reply_to_message?.message_id ?? null,
+      forwarded: message.forward_origin !== undefined || message.forward_date !== undefined,
     };
   }
   if (update.callback_query !== undefined) {

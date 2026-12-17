@@ -237,6 +237,14 @@ function statePath(namespace: string, key: string): string {
  */
 export const TRANSIENT_META_KEY = 'oa/transient';
 
+/**
+ * The `_meta` key of a listed tool that an `agent` may call only when its task names the
+ * op in an `mcp_servers` grant's `ops`: a grant with no ops (every op) leaves it out. For
+ * an op whose caller vouches for something the connector cannot check, such as the chat
+ * connector's `answer`, which records an answer in the name of any user it is given.
+ */
+export const EXPLICIT_GRANT_META_KEY = 'oa/explicit_grant';
+
 /** An op failure worth retrying. Throw it, or any error with `transient: true`, from a handler. */
 export class TransientError extends Error {
   readonly transient = true as const;
@@ -466,6 +474,8 @@ export interface ToolDef<Shape extends z.ZodRawShape = z.ZodRawShape> {
   name: string;
   description?: string;
   input?: Shape;
+  /** Offered to an agent only when its grant names the op (`EXPLICIT_GRANT_META_KEY`). */
+  explicitGrant?: boolean;
   handler: (args: z.infer<z.ZodObject<Shape>>) => JsonValue | Promise<JsonValue>;
 }
 
@@ -498,6 +508,7 @@ export function createConnectorServer(opts: ConnectorServerOptions): McpServer {
       {
         ...(tool.description === undefined ? {} : { description: tool.description }),
         ...(tool.input === undefined ? {} : { inputSchema: tool.input }),
+        ...(tool.explicitGrant === true ? { _meta: { [EXPLICIT_GRANT_META_KEY]: true } } : {}),
       },
       async (args: unknown) => {
         try {

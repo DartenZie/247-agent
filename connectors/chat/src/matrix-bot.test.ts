@@ -340,6 +340,7 @@ describe('ask → chat.reply', () => {
         message_id: '$sent1',
         chat_id: ROOM,
         answer_message_id: null,
+        ref: null,
       },
     });
     expect(core.state.get(STATE_PENDING)).toEqual({});
@@ -490,6 +491,7 @@ describe('messages', () => {
           date: new Date(1_790_000_000_000).toISOString(),
           reply_to: '$old',
           reply_to_question: null,
+          forwarded: false,
         },
       },
     ]);
@@ -1019,5 +1021,147 @@ describe('review fixes', () => {
     expect(await bot.ask({ text: 'Publish?', ref: 'q1', options: ['Yes', 'No'] })).toEqual(asked);
     expect(mx.sentMessages()).toHaveLength(1);
     expect(core.events).toHaveLength(events);
+  });
+});
+
+describe('answer and questions (#321)', () => {
+  const miro = { id: '@miro:example.org', name: 'Miro P', username: '@miro:example.org' };
+
+  it('answers an open question exactly as a reaction does, and confirms it in the room', async () => {
+    const { bot, mx, core } = await setup();
+    await bot.ask({ text: 'Deploy?', correlation_id: 'cor_1', options: ['Deploy now', 'Cancel'] });
+    expect((await bot.questions({})).questions).toEqual([
+      {
+        message_id: '$sent1',
+        chat_id: ROOM,
+        text: 'Deploy?',
+        options: ['Deploy now', 'Cancel'],
+        tap_only: false,
+        correlation_id: 'cor_1',
+        asked_at: expect.any(String) as string,
+      },
+    ]);
+    const out = await bot.answer({
+      message_id: '$sent1',
+      option: 'Deploy now',
+      from: miro,
+      answer_message_id: '$in99',
+      ref: 'chat:run_1:call_1',
+    });
+    expect(out).toEqual({
+      message_id: '$sent1',
+      chat_id: ROOM,
+      choice: 'Deploy now',
+      approved: true,
+      correlation_id: 'cor_1',
+      from: miro,
+    });
+    expect(core.ofType('chat.reply')).toEqual([
+      {
+        type: 'chat.reply',
+        correlation_id: 'cor_1',
+        dedup_key: `chat:reply:${ROOM}:$sent1`,
+        payload: {
+          correlation_id: 'cor_1',
+          approved: true,
+          choice: 'Deploy now',
+          text: 'Deploy now',
+          from: miro,
+          message_id: '$sent1',
+          chat_id: ROOM,
+          answer_message_id: '$in99',
+          ref: 'chat:run_1:call_1',
+        },
+      },
+    ]);
+    expect(mx.sentMessages().at(-1)?.body).toEqual({
+      msgtype: 'm.notice',
+      body: "Recorded Miro P (@miro:example.org)'s answer: Deploy now",
+      'm.relates_to': { 'm.in_reply_to': { event_id: '$sent1' } },
+    });
+    expect((await bot.questions({})).questions).toEqual([]);
+    // A reaction afterwards does nothing; a repeat returns the first outcome and posts nothing.
+    await bot.handleEvent(ROOM, reaction('$sent1', '2️⃣'));
+    const posted = mx.sentMessages().length;
+    expect(
+      await bot.answer({
+        message_id: '$sent1',
+        option: 'Cancel',
+        from: miro,
+        ref: 'chat:run_1:call_1',
+      }),
+    ).toEqual(out);
+    expect(core.ofType('chat.reply')).toHaveLength(1);
+    expect(mx.sentMessages()).toHaveLength(posted);
+  });
+
+  it('refuses another room, tap_only, an approximate option and a user not in approvers', async () => {
+    const { bot, core } = await setup({ approvers: ['@miro:example.org'] });
+    await bot.ask({ text: 'Main?', correlation_id: 'cor_1' }); // $sent1 (+2 reactions)
+    await bot.ask({ text: 'Tap?', tap_only: true }); // $sent4
+    await bot.ask({ text: 'Side?', chat_id: '#ops:example.org' }); // $sent7, in OTHER
+    const before = structuredClone(core.state.get(STATE_PENDING));
+    const cases: [Parameters<typeof bot.answer>[0], RegExp][] = [
+      [{ message_id: '$sent7', option: 'Approve', from: miro }, /not open in this chat/],
+      [
+        { message_id: '$sent1', option: 'Approve', from: miro, chat_id: '#ops:example.org' },
+        /not open in this chat/,
+      ],
+      [{ message_id: '$sent4', option: 'Approve', from: miro }, /tap-only/],
+      [{ message_id: '$sent1', option: '1', from: miro }, /not an option/],
+      [{ message_id: '$sent1', option: '1️⃣', from: miro }, /not an option/],
+      [{ message_id: '$sent1', option: 'approve', from: miro }, /not an option/],
+      [
+        { message_id: '$sent1', option: 'Approve', from: { ...miro, id: '@eve:example.org' } },
+        /may not answer/,
+      ],
+      [{ message_id: '$nope', option: 'Approve', from: miro }, /not open in this chat/],
+    ];
+    for (const [args, why] of cases) {
+      await expect(bot.answer(args)).rejects.toThrow(why);
+    }
+    expect(core.ofType('chat.reply')).toHaveLength(0);
+    expect(core.state.get(STATE_PENDING)).toEqual(before);
+    expect((await bot.questions({ chat_id: '#ops:example.org' })).questions).toEqual([
+      expect.objectContaining({ message_id: '$sent7', chat_id: OTHER, text: 'Side?' }),
+    ]);
+  });
+
+  it('lets exactly one of a reaction and an answer at the same moment win', async () => {
+    const { bot, core } = await setup();
+    await bot.ask({ text: 'Deploy?', correlation_id: 'cor_1' });
+    const [, out] = await Promise.all([
+      bot.handleEvent(ROOM, reaction('$sent1', '2️⃣')),
+      bot.answer({ message_id: '$sent1', option: 'Approve', from: miro }).catch((e: unknown) => e),
+    ]);
+    expect(out).toBeInstanceOf(Error);
+    expect(core.ofType('chat.reply').map((e) => e.payload)).toEqual([
+      expect.objectContaining({ choice: 'Reject' }),
+    ]);
+  });
+
+  it('finishes an answer a crash cut short when the next reaction comes', async () => {
+    const { bot, core, mx } = await setup();
+    await bot.ask({ text: 'Deploy?', correlation_id: 'cor_1' });
+    const emit = core.emitEvent.bind(core);
+    core.emitEvent = () => Promise.reject(new Error('core went away'));
+    const err = await bot
+      .answer({ message_id: '$sent1', option: 'Reject', from: miro, ref: 'r1' })
+      .catch((e: unknown) => e);
+    expect(isTransient(err)).toBe(true);
+    core.emitEvent = emit;
+    await bot.handleEvent(ROOM, reaction('$sent1', '1️⃣'));
+    expect(core.ofType('chat.reply').map((e) => e.payload)).toEqual([
+      expect.objectContaining({ choice: 'Reject', from: miro, ref: 'r1' }),
+    ]);
+    // The reaction also posted the confirmation the stop left out, and a repeat adds none.
+    const notices = (): string[] =>
+      mx
+        .sentMessages()
+        .map((m) => String((m.body as { body?: string } | undefined)?.body))
+        .filter((b) => b.startsWith('Recorded'));
+    expect(notices()).toEqual(["Recorded Miro P (@miro:example.org)'s answer: Reject"]);
+    await bot.answer({ message_id: '$sent1', option: 'Reject', from: miro, ref: 'r1' });
+    expect(notices()).toHaveLength(1);
   });
 });

@@ -1,5 +1,6 @@
 import { createChatRunner } from './chat.js';
 import { actingExtension } from './chat-acting.js';
+import { answering } from './chat-answer.js';
 import { compaction } from './chat-compaction.js';
 import type { ChatExtension } from './chat-extension.js';
 import { chatInspect } from './chat-inspect.js';
@@ -15,6 +16,7 @@ import type { ActionRunner } from './types.js';
 export const CHAT_EXTENSIONS: readonly ChatExtension[] = [
   chatInspect,
   actingExtension,
+  answering,
   skillsExtension,
   chatMemory,
   compaction,

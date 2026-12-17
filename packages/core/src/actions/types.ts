@@ -1,3 +1,4 @@
+import type { ChatAnswerPort } from '../bus/chat-answer.js';
 import type { ChatControlPort } from '../bus/chat-control.js';
 import type { TaskConfig } from '../config/schema.js';
 import type { AgentInfo, AgentSession, AgentSessionOptions } from '../connectors/acp-types.js';
@@ -150,6 +151,11 @@ export interface ActionContext {
    * within what its action allows (`bus/chat-control.ts`).
    */
   readonly chatControl?: ChatControlPort | undefined;
+  /**
+   * For a `chat` run only: the open questions of its chat, and answering one for the person
+   * the turn answers (`bus/chat-answer.ts`).
+   */
+  readonly chatAnswer?: ChatAnswerPort | undefined;
   /**
    * Records what each model call of the run sends, kept with the run (`chat` runs; the
    * store's `model_inputs`, docs/internal/store.md). Redacts and never throws.

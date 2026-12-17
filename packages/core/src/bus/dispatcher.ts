@@ -319,6 +319,21 @@ export class Dispatcher {
   }
 
   /**
+   * The pending waits `event` matches now, each with whether `chat: false` keeps the event
+   * from ending it (`runVetoesChat`, pinned or current definition). Pure, like `explain`:
+   * a `chat` run asks it about an event it is about to cause, before causing it.
+   */
+  matchingWaits(event: EventRecord): { run_id: string; task: string; vetoed: boolean }[] {
+    return this.pendingWaits()
+      .all.filter((w) => !expiredBy(w, event) && this.waitMatches(w, event, true))
+      .map((w) => ({
+        run_id: w.wait.run_id,
+        task: w.wait.task,
+        vetoed: this.waitVetoed(w.wait, event),
+      }));
+  }
+
+  /**
    * The tasks of the active configuration a dispatch of `event` (not stored yet) would
    * start as far as the event decides: the trigger's type and filter take it, chat does not
    * veto it, and the chat loop guard lets it through. A pause and the limits are not asked:

@@ -175,7 +175,18 @@ one went out partly fails); the tap, or a reply
 naming an option, is emitted as `chat.reply` with `{correlation_id, approved, choice, text,
 from, message_id, chat_id}` and the same `correlation_id` on the event. `approved` is true
 for the first option. With `approvers` (Telegram user ids, or Matrix user ids `@…:server`),
-only those users can answer; other answers are logged and ignored. With `emit_sent: true`
+only those users can answer; other answers are logged and ignored. `chat.message` carries
+`forwarded` (true for a Telegram forward; always false on Matrix). `questions`
+(`{chat_id?}` → `{chat_id, questions: [{message_id, chat_id, text, options, tap_only,
+correlation_id, asked_at}]}`) lists a chat's open questions, and `answer` (`{message_id,
+option, from: {id, name, username}, chat_id?, answer_message_id?, ref?}` → `{message_id,
+chat_id, choice, approved, correlation_id, from}`) answers one for `from` as a tap would
+(approvers, `tap_only` refused, exact option, first answer wins, confirmation `Recorded
+<name> (<handle>)'s answer: <option>`, a `chat.reply` with the call's `ref`, which a tap's
+has as `null`; a repeated `ref` returns the first result and finishes the reply and the
+confirmation). `answer` believes `from`: a `connector` step that calls it lets whoever
+starts its task choose who answered, and an agent gets it only when its grant names it
+(`oa validate` warns then). With `emit_sent: true`
 every posted message (each part of a split one) is also emitted as `chat.sent`
 (`{kind, text, message_id, chat_id, options, tap_only, correlation_id, ref, reply_to,
 part, parts, date}`); never trigger a task that posts on `chat.*` then, or it loops. On Matrix, ids are strings (event ids `$…`, room ids, user ids

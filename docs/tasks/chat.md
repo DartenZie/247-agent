@@ -20,8 +20,8 @@ tasks:
         You help the people who run this server. Answer briefly, in their language.
 ```
 
-The connector's manifest needs `send` in its `ops`, and should have `typing` and
-`emit_sent: true` in its config:
+The connector's manifest needs `send` in its `ops`, and should have `typing`,
+`questions` and `answer` there and `emit_sent: true` in its config:
 
 <!-- check: skip -->
 ```yaml
@@ -29,7 +29,7 @@ The connector's manifest needs `send` in its `ops`, and should have `typing` and
 name: chat
 exec: ["247-agent-connector-chat"]
 emits: [chat.message, chat.reply, chat.sent]
-ops: [send, ask, typing]
+ops: [send, ask, typing, questions, answer]   # questions, answer: see "Answering questions"
 config:
   token: "${secrets.chat_token}"
   chat_id: "${secrets.chat_id}"
@@ -77,8 +77,9 @@ Each call sends, in this order:
 2. The recent conversation, oldest first: everything after the summary, as large as
    `context.max_tokens` allows.
 3. A note from the daemon with the current local time, its time zone and weekday, the
-   questions in the conversation that are still unanswered and, when the action lists
-   `tasks`, the runs started from this chat that have not ended.
+   questions in the chat that are still open
+   ([Answering questions](#answering-questions)) and, when the action lists `tasks`, the
+   runs started from this chat that have not ended.
 4. Anything that happened during the turn: the model's own replies and messages read
    since the turn started.
 
@@ -413,6 +414,65 @@ after the change that it could not do before: the tasks it may start, also those
 new task makes an old pattern match, the events it may publish, and the tasks and waits
 those events reach.
 
+## Answering questions
+
+When another task asks a question in the chat with the connector's
+[`ask`](../connectors/chat.md#ask), people can tap a button or answer the assistant in
+their own words: "yes, publish it". The assistant then answers the question for them
+with the `answer_question` tool, and the task that asked goes on as after a tap. The chat
+shows which option was recorded, and for whom:
+
+```text
+Recorded Miro P (@miro)'s answer: Publish
+```
+
+It needs `questions` and `answer` in the `ops` of the connector's manifest. The
+assistant sees the open questions of the chat, the newest 20, with their options, also
+those asked longer ago than the recent conversation reaches. A question someone already
+answered is not among them.
+
+The answer is recorded for the person who wrote, never for whom the model names. The
+daemon checks every call in code:
+
+- Only a turn that a person's message opened can answer, and only when exactly one person
+  wrote in the chat since the assistant's last answer, counting messages not addressed
+  to the assistant too. When two people wrote, neither can answer in words: nobody
+  gains from another person's message. The assistant asks the person to repeat the answer
+  right away, before anyone else writes, or to tap.
+- A forwarded message is someone else's words: a turn with one answers nothing.
+- The message must come from the chat. A `chat.message` published with `oa emit` or the
+  API answers nothing.
+- The connector's `approvers` applies to that person, as to a tap.
+- A question asked with `tap_only: true` needs a tap.
+- The option must be one of the question's options, written exactly as listed.
+- The answer must not start or resume a task with `chat: false`, or start a task under
+  [`confirm`](#confirming-with-a-tap); see below. A confirmation question needs a tap:
+  an answer in words never counts as one.
+- The first answer wins, a tap or an answer in words: the second gets "already answered".
+- A restart or a retry never answers a question twice: the repeated call reports the
+  first answer. When the daemon cannot tell whether the answer went through, the
+  assistant says so instead of trying again.
+
+> [!NOTE]
+> In a busy group, someone else has often written since the assistant's last answer, and
+> the assistant then cannot answer in words. Tapping the question's button is the quick
+> way, and always works.
+
+The `chat.reply` of an answer in words carries the origin `chat:<task>`, like anything
+else chat sets off. A task with `chat: false` does not start on it, and a run of one
+that waits for it is not resumed, whatever its `wait` matches: the correlation id, the
+question's message id or anything else in the reply. The assistant is told before it
+answers and asks the person to tap, so the question stays open. A run that does resume
+goes on as chat's: whatever it publishes after the answer carries the origin too. What
+the run does itself, such as a push in a step after the `wait`, still happens. Give a
+task whose steps after the question act on the world `chat: false` when only a tap may
+approve it. A tap carries no origin. A task under `confirm` that a `chat.reply` would
+start does not start on an answer in words either.
+
+A connector without `questions` and `answer` in its manifest, or an older connector
+without these ops, costs nothing more than the tool: the assistant still sees the open
+questions from the recent conversation, and tells the person to tap.
+
 ## Event turns
 
 Every event type in the trigger other than `chat.message` makes the assistant report the
@@ -472,7 +532,9 @@ action:
 ```
 
 `oa validate` refuses a name that is not a tool. The tools are `list_tasks`, `list_runs`
-and `get_run` ([Tasks and runs](#tasks-and-runs)), `remember`, `forget` and
+and `get_run` ([Tasks and runs](#tasks-and-runs)), `run_task`, `emit_event` and
+`cancel_run` ([Starting and stopping](#starting-and-stopping)), `answer_question`
+([Answering questions](#answering-questions)), `remember`, `forget` and
 `search_history` ([Notes](#notes), [Searching the history](#searching-the-history)), and
 `load_skill` and `read_skill_file` ([Skills](#skills)).
 
