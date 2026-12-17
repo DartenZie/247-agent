@@ -22,5 +22,5 @@ config:
   # poll_timeout: 30                    # getUpdates long-poll seconds (0..50)
   # initial: none                       # first start: skip the backlog, or `all`
   # ask_options: [Approve, Reject]      # default buttons; the first one means approved
-  # emit_sent: false                    # true: a chat.sent event for every message send/ask post
+  emit_sent: true                       # a chat.sent event for every message send/ask post, so a chat task reads them
 restart: { base: 1s, max: 60s }

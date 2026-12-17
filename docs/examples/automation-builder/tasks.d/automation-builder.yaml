@@ -1,0 +1,188 @@
+# The automation builder (docs/recipes/automation-builder.md). The chat assistant
+# (assistant.yaml) publishes automation.requested; from there everything is code except the
+# agent, which only writes files in its own worktree.
+#
+#   automation_build    the agent writes the change in a worktree of /etc/247-agent/.git;
+#                       the post gates validate it and commit it to branch agent/<run_id>
+#   automation_review   compares a checkout of the commit the worktree started from with a
+#                       checkout of the proposed commit (`oa diff`, then the change line by
+#                       line), asks Apply or Discard with a tap-only question, and applies
+#                       exactly the commit it showed: fast-forward only, then
+#                       `oa validate`, then `oa reload`
+#   automation_blocked  tells the chat what the agent needs to write the change
+#   automation_failed   tells the chat when a build or a review failed
+#
+# /etc/247-agent is the configuration repository: a git repository on branch main whose
+# agent.yaml names its files with relative paths. Every message goes to the chat
+# connector's configured chat.
+
+tasks:
+  - name: automation_build
+    description: Writes the configuration change that a chat request describes, in a worktree of the configuration repository, and commits it there.
+    trigger:
+      kind: event
+      type: automation.requested
+      filter: "type(payload.request) == 'string' && length(payload.request) > `0`"
+    concurrency: 1
+    timeout: 20m
+    action:
+      kind: agent
+      connector: builder
+      model: claude-sonnet-5
+      effort: medium
+      max_tool_calls: 40
+      budget: { max_usd: 1.00 }
+      workspace: { kind: git-worktree, repo: /etc/247-agent/.git, branch: main }
+      tools: [read, edit, delete, move, search, think, execute]
+      bash_allow: ["git status"]      # no other command: the gates validate and commit
+      system_file: prompts/automation-builder.md
+      prompt: |
+        Change the configuration in your working directory as the request below asks.
+
+        <request>
+        ${event.payload.request}
+        </request>
+      result: { path: RESULT.json, schema: schemas/automation-result.json }
+      post:
+        # Validates the worktree as `oa diff` loads a tree: it reads nothing outside it,
+        # where `oa validate` would follow a path the agent wrote and print what it read.
+        - shell: [oa, diff, ".", "."]
+        - shell: [git, add, --all, --, ".", ":(exclude)RESULT.json"]
+        # The message names the run, never the request: what a person wrote stays out of
+        # every command line.
+        - shell: [git, commit, --allow-empty, --message, "automation: proposed by run ${run.id}"]
+          env:
+            GIT_AUTHOR_NAME: 247-agent
+            GIT_AUTHOR_EMAIL: 247-agent@localhost
+            GIT_COMMITTER_NAME: 247-agent
+            GIT_COMMITTER_EMAIL: 247-agent@localhost
+    emit:
+      - type: automation.proposed
+        when: "result.status == 'done'"
+        payload: { run_id: "${run.id}" }
+      - type: automation.blocked
+        when: "result.status == 'blocked'"
+        payload:
+          summary: ${result.summary}
+          needs: "${join('; ', result.missing || `[]`)}"
+
+  - name: automation_review
+    description: Shows the automation builder's change as oa diff and git diff compute it, asks Apply or Discard, and applies only the commit it showed.
+    trigger: { kind: event, type: automation.proposed, filter: "source == 'task:automation_build'" }
+    concurrency: 1                    # one apply at a time
+    timeout: 5m                       # per attempt; the time the question waits does not count
+    retry: { attempts: 3, backoff: fixed, base: 10s }
+    action:
+      kind: sequence
+      steps:
+        # 0. Compare and decide whether the change can be offered. Read-only; its result
+        #    holds the commit, the commit it started from and the question's text.
+        - kind: shell
+          cwd: /etc/247-agent
+          sandbox: none
+          result: json_stdout
+          cmd:
+            - node
+            - scripts/automation-builder.mjs
+            - propose
+            - --repo
+            - /etc/247-agent
+            - --branch
+            - main
+            - --run
+            - ${event.payload.run_id}
+            - --max-chars
+            - "3500"                  # the whole question, so that it fits one Telegram message
+            - --protect               # changes to the builder itself are never offered
+            - &protect tasks.d/automation-builder.yaml,connectors.d/builder.yaml,prompts/automation-builder.md,schemas/automation-result.json,scripts/automation-builder.mjs,.claude/skills/247-agent-tasks
+        # 1. The question: what changes, the commit, two buttons. Only a person answers it.
+        - kind: connector
+          when: "steps[0].offer"
+          connector: chat
+          op: ask
+          args:
+            text: ${steps[0].question}
+            options: [Apply, Discard]
+            tap_only: true
+            ref: "automation:${run.id}:question"
+            correlation_id: ${event.correlation_id}
+        # 2. The answer to this very question, from the chat connector, tapped or written as
+        #    a reply by the person; never one the assistant recorded (`ref` is set then).
+        - kind: wait
+          when: "steps[0].offer"
+          for:
+            type: chat.reply
+            filter: "source == 'chat' && payload.message_id == ${steps[1].message_id} && payload.chat_id == ${steps[1].chat_id} && payload.ref == `null`"
+          timeout: 24h
+          on_timeout: succeed
+        # 3. Apply exactly steps[0].commit, or drop it. Refuses when main moved on, the
+        #    directory has uncommitted changes, or `oa validate` or the reload fails.
+        - kind: shell
+          when: "steps[0].commit"
+          cwd: /etc/247-agent
+          sandbox: none
+          result: json_stdout
+          cmd:
+            - node
+            - scripts/automation-builder.mjs
+            - settle
+            - --repo
+            - /etc/247-agent
+            - --branch
+            - main
+            - --run
+            - ${event.payload.run_id}
+            - --outcome
+            - ${steps[0].outcome}
+            - --base
+            - ${steps[0].base}
+            - --commit
+            - ${steps[0].commit}
+            - --choice
+            - ${steps[2].payload.choice}
+            - --protect
+            - *protect
+        # 4. What happened, as a reply to the question, or why there was no question.
+        - kind: connector
+          when: "steps[0].offer"
+          connector: chat
+          op: send
+          args:
+            text: ${steps[3].message}
+            reply_to: ${steps[1].message_id}
+            ref: "automation:${run.id}:outcome"
+            correlation_id: ${event.correlation_id}
+        - kind: connector
+          when: "steps[0].offer == `false`"
+          connector: chat
+          op: send
+          args:
+            text: ${steps[0].message}
+            ref: "automation:${run.id}:outcome"
+            correlation_id: ${event.correlation_id}
+
+  - name: automation_blocked
+    description: Tells the chat what the automation builder needs before it can write a change.
+    trigger: { kind: event, type: automation.blocked }
+    retry: { attempts: 3, backoff: fixed, base: 10s }
+    action:
+      kind: connector
+      connector: chat
+      op: send
+      args:
+        text: "The automation builder could not write this change: ${event.payload.summary}\nIt needs: ${event.payload.needs}"
+        ref: "automation:${run.id}"
+        correlation_id: ${event.correlation_id}
+
+  - name: automation_failed
+    description: Tells the chat when a run of the automation builder failed.
+    trigger: { kind: event, type_any: [task.automation_build.failed, task.automation_review.failed] }
+    retry: { attempts: 3, backoff: fixed, base: 10s }
+    action:
+      kind: connector
+      connector: chat
+      op: send
+      args:
+        text: "The automation builder's run ${event.payload.run_id} (${event.payload.task}) failed: ${event.payload.error}\n${event.payload.task == 'automation_build' && 'No change was proposed.' || 'oa runs show on the server tells which step it reached.'}"
+        ref: "automation:${run.id}"
+        correlation_id: ${event.correlation_id}

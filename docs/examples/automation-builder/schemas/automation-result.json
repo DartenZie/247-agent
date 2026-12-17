@@ -1,0 +1,14 @@
+{
+  "type": "object",
+  "required": ["status", "summary"],
+  "properties": {
+    "status": { "enum": ["done", "blocked"] },
+    "summary": { "type": "string", "maxLength": 500 },
+    "missing": {
+      "type": "array",
+      "items": { "type": "string", "maxLength": 300 },
+      "maxItems": 10,
+      "description": "When blocked: what the person must say before the change can be written."
+    }
+  }
+}
