@@ -750,6 +750,7 @@ describe('the automation builder script', () => {
   function propose(
     change: (wt: string) => void,
     setup: (live: string) => void = () => undefined,
+    ...more: string[]
   ): {
     offer: boolean;
     outcome: string;
@@ -788,6 +789,7 @@ describe('the automation builder script', () => {
       ALLOW,
       '--protect',
       PROTECT,
+      ...more,
     ) as ReturnType<typeof propose>;
   }
 
@@ -900,6 +902,13 @@ describe('the automation builder script', () => {
       /looks like a literal credential/,
     ],
     [
+      'a key-shaped value on a line that looks like a diff header',
+      (wt: string) => {
+        put(wt, 'prompts/p.md', '++ ghp_abcdefghijklmnopqrstuvwxyz012345\n');
+      },
+      /looks like a literal credential/,
+    ],
+    [
       'a password in a URL',
       (wt: string) => {
         put(wt, 'prompts/p.md', 'fetch https://bob:hunter2abcdef0123456789@example.com/x\n');
@@ -956,6 +965,26 @@ describe('the automation builder script', () => {
     for (const ch of [RLO, BEL, NBSP]) {
       expect(r.question).not.toContain(ch);
     }
+  });
+
+  it('shows every line of oa diff, however many files the change has', () => {
+    const names = Array.from({ length: 30 }, (_, i) => `prompts/p${String(i)}.md`);
+    const r = propose(
+      (wt) => {
+        for (const name of names) {
+          put(wt, name, 'x\n');
+        }
+      },
+      undefined,
+      '--max-chars',
+      '20000',
+    );
+    expect(r.outcome).toBe('offer');
+    const summary = r.question?.split('The change, line by line:')[0] ?? '';
+    for (const name of names) {
+      expect(summary).toContain(`"${name}"`);
+    }
+    expect(r.question).not.toContain('more lines');
   });
 
   it('says there is nothing to apply when the commit changes nothing', () => {

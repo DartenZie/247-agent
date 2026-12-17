@@ -278,10 +278,12 @@ function addedLines(repo, oldTree, newTree, path) {
     '--',
     `:(literal)${path}`,
   ]).stdout;
-  return raw
-    .split('\n')
-    .filter((l) => l.startsWith('+') && !l.startsWith('+++ '))
-    .map((l) => l.slice(1));
+  const lines = raw.split('\n');
+  // The `+++` line of the header comes before the first hunk; after it, `+` is content.
+  const hunk = lines.findIndex((l) => l.startsWith('@@'));
+  return hunk === -1
+    ? []
+    : lines.slice(hunk).flatMap((l) => (l.startsWith('+') ? [l.slice(1)] : []));
 }
 
 /**
@@ -340,13 +342,18 @@ function withTemp(fn) {
   }
 }
 
-/** `oa diff`'s problems, without the temporary directories, made visible and cut visibly. */
-function problemLines(stderr, dirs) {
-  let text = stderr;
+/** The lines `oa diff` printed, all of them, without the temporary directories, made visible. */
+function outputLines(output, dirs) {
+  let text = output;
   for (const d of dirs) {
     text = text.split(`${d}/`).join('').split(d).join('.');
   }
-  const problems = text.trimEnd().split('\n').map(visible);
+  return text.trimEnd().split('\n').map(visible);
+}
+
+/** `oa diff`'s problems for a message that offers nothing: the first ones, and how many more. */
+function problemLines(stderr, dirs) {
+  const problems = outputLines(stderr, dirs);
   const shown = problems.slice(0, PROBLEM_LINES);
   const left = problems.length - shown.length;
   return [...shown, ...(left > 0 ? [`… and ${String(left)} more lines.`] : [])];
@@ -381,7 +388,7 @@ function examine(repo, oldTree, newTree, rules, { compare = true } = {}) {
       throw new Unexpected(`oa diff --json exited ${String(json.status)}`);
     }
     return {
-      text: problemLines(text.stdout, [oldDir, newDir, dir]).join('\n'),
+      text: outputLines(text.stdout, [oldDir, newDir, dir]).join('\n'),
       summary: JSON.parse(json.stdout),
       lines: lineDiff(repo, oldTree, newTree),
     };
