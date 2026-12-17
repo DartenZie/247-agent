@@ -394,6 +394,7 @@ packages/core/src/
   llm/               service.ts (the ctx.llm port), config.ts, pricing.ts, models.ts, batches.ts, errors.ts, one adapter per provider type
   connectors/        supervisor.ts, launchers/ (stdio, socket, acp, process), acp.ts, acp-types.ts, mcp-bridge.ts, net-proxy.ts, poller.ts, host.ts, socket-transport.ts, stdio-transport.ts, child-env.ts
   secrets/           env, file, systemd-credentials
+  skills/            the ctx.skills port: SKILL.md parsing, skills.ts, and read.ts (files read on real paths, by identity)
   api/               routes.ts (transport-free handlers), server.ts, metrics-server.ts, client.ts, socket-path.ts
   expr/              glob.ts (type patterns), jmespath.ts, template.ts
   dry-run.ts         oa dry-run: one task offline with stubbed steps, no store (actions.md)
@@ -422,6 +423,9 @@ Ports between the parts, all on `ActionContext` (`actions/types.ts`):
 - `ctx.conversations` (`ConversationsPort`, `store/conversations.ts`): the conversations
   of the `chat` action, bound to the run: take a conversation's hold, read its chat events,
   append entries, search them ([`store.md`](store.md)).
+- `ctx.skills` (`SkillsPort`, `skills/skills.ts`): the skills of a `chat` action: their
+  index, a skill's instructions and files, every file checked on the descriptor opened
+  ([`chat-action.md`](chat-action.md#skills)).
 - `ctx.output`: where a runner hands what its child processes printed; the executor
   keeps a capped, secret-redacted tail per attempt in `run_attempts`.
 

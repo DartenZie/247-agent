@@ -5,6 +5,7 @@ import {
   AgentSandbox,
   buildSandboxArgv,
   canonicalPath,
+  isInsidePath,
   type PathProbe,
   Sandbox,
   SANDBOX_DEFAULT_CWD,
@@ -36,6 +37,15 @@ const probe: PathProbe = (path) => {
 };
 
 const bwrap = Sandbox.parse('bwrap');
+
+describe('isInsidePath', () => {
+  it('holds a path inside a directory, the directory itself, and everything inside /', () => {
+    expect(isInsidePath('/etc', '/etc/247-agent/agent.yaml')).toBe(true);
+    expect(isInsidePath('/etc', '/etc')).toBe(true);
+    expect(isInsidePath('/etc', '/etcetera')).toBe(false);
+    expect(isInsidePath('/', '/var/lib/247-agent/state.db')).toBe(true);
+  });
+});
 
 describe('Sandbox schema', () => {
   it('accepts the short and the long form and fills the lists', () => {

@@ -545,6 +545,19 @@ describe('checkSandboxes', () => {
     ]);
   });
 
+  it('refuses a bind of /, which shows every protected file', () => {
+    const shellTask = (action: Record<string, unknown>) =>
+      Task.parse({ name: 'sh', trigger: { kind: 'manual' }, action: { kind: 'shell', ...action } });
+    const r = checkSandboxes(
+      [shellTask({ cmd: ['true'], sandbox: { backend: 'bwrap', ro_binds: ['/'] } })],
+      sctx({ manifests: [] }),
+    );
+    expect(r.tasks).toContainEqual({
+      path: 'tasks[0].action.sandbox.ro_binds[0]',
+      message: '/ would expose the database /var/lib/247-agent/state.db to the sandboxed command',
+    });
+  });
+
   it('refuses binds and a work_dir that would show the daemon its own files, and an invisible cwd', () => {
     const r = checkSandboxes(
       [],
