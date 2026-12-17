@@ -5,6 +5,7 @@ import { z } from 'zod';
 import { DURATION, parseDuration } from '../config/duration.js';
 import { renderFilter } from '../expr/filter-template.js';
 import type { EventRecord, JsonValue } from '../store/types.js';
+import { escapeJson, escapeText } from '../text-escape.js';
 import { listsTask } from './chat-allow.js';
 import type { WaitSpec } from './types.js';
 
@@ -38,11 +39,18 @@ export const ChatConfirmTimeout = z
 /** The question's options: the first one approves (`chat.reply` `approved: true`). */
 export const CONFIRM_OPTIONS = ['Start', 'Cancel'] as const;
 
-/** Characters of the payload's JSON the question shows; the rest is cut with a note. */
-export const CONFIRM_PAYLOAD_CHARS = 1500;
-/** At most this many people, each at most `ASKER_CHARS`, are named as asking. */
+/**
+ * Characters of the payload's JSON, as the question shows it (escaped), that a question
+ * shows whole; a longer payload is refused, not cut: a person would approve what they
+ * cannot see.
+ */
+export const CONFIRM_PAYLOAD_CHARS = 3000;
+/** The whole question at most: one Telegram message (4096) with the keyboard's room to spare. */
+export const CONFIRM_TEXT_CHARS = 4000;
+/** At most this many people are named as asking, each name and handle capped. */
 const ASKERS = 5;
-const ASKER_CHARS = 64;
+const NAME_CHARS = 64;
+const HANDLE_CHARS = 32;
 
 const CORRELATION_PREFIX = 'chat_confirm_';
 
@@ -78,56 +86,79 @@ export function confirmCorrelation(dedupKey: string, task: string, payload: Json
   return `${CORRELATION_PREFIX}${hash.slice(0, 32)}`;
 }
 
-/** `text` cut to `max` UTF-16 units without splitting a surrogate pair. */
-function cutAt(text: string, max: number): string {
-  let end = max;
-  const code = text.charCodeAt(end - 1);
-  if (code >= 0xd800 && code <= 0xdbff) {
-    end -= 1;
-  }
-  return text.slice(0, end);
+/** Someone the turn answers, as the chat reported them: untrusted text. */
+export interface ConfirmAsker {
+  readonly name: string | null;
+  readonly username: string | null;
+  readonly id: string | null;
 }
 
 export interface ConfirmTextInput {
   readonly task: string;
   /** What the task receives (params with their defaults); null for none. */
   readonly payload: JsonValue;
-  /** The people the turn answers, as display names. */
-  readonly askedBy: readonly string[];
+  /** The people the turn answers. */
+  readonly askedBy: readonly ConfirmAsker[];
   /** `confirm_timeout` as written. */
   readonly timeout: string;
 }
 
 /**
- * The question's text: the task, the payload it will get (cut visibly past
- * `CONFIRM_PAYLOAD_CHARS`), who asked, and how long a tap counts. Plain text, well under
- * Telegram's 4096 characters.
+ * The payload as the question shows it: indented JSON with every invisible or misleading
+ * character escaped (`escapeJson`), so it parses back to exactly what starts. Undefined
+ * for none (null or `{}`).
+ */
+export function confirmPayloadText(payload: JsonValue): string | undefined {
+  const empty =
+    payload === null ||
+    (typeof payload === 'object' && !Array.isArray(payload) && Object.keys(payload).length === 0);
+  return empty ? undefined : escapeJson(payload, 2);
+}
+
+/** `text` escaped on one line and cut to `max` characters, `…` included. */
+function capped(text: string, max: number): string {
+  let out = '';
+  for (const ch of text) {
+    const piece = escapeText(ch);
+    if (out.length + piece.length > max - 1) {
+      return `${out}…`;
+    }
+    out += piece;
+  }
+  return out;
+}
+
+/** One person as the question names them: the display name quoted, the handle after it. */
+function asker(p: ConfirmAsker): string {
+  const handle =
+    p.username === null ? null : `(@${capped(p.username.replace(/^@/, ''), HANDLE_CHARS)})`;
+  if (p.name !== null) {
+    return handle === null
+      ? `"${capped(p.name, NAME_CHARS)}"`
+      : `"${capped(p.name, NAME_CHARS)}" ${handle}`;
+  }
+  return handle ?? (p.id === null ? 'someone' : `user ${capped(p.id, NAME_CHARS)}`);
+}
+
+/**
+ * The question's text: the task, the payload it will get (`confirmPayloadText`), who asked,
+ * and how long a tap counts. Plain text; every part a person or the model wrote is escaped
+ * and stays on its own line. Throws for a payload it cannot show whole: the port refuses
+ * such a call before.
  */
 export function confirmText(q: ConfirmTextInput): string {
   const lines = [`Start the task ${JSON.stringify(q.task)}?`];
-  const empty =
-    q.payload === null ||
-    (typeof q.payload === 'object' &&
-      !Array.isArray(q.payload) &&
-      Object.keys(q.payload).length === 0);
-  if (empty) {
+  const shown = confirmPayloadText(q.payload);
+  if (shown === undefined) {
     lines.push('Payload: none');
+  } else if (shown.length > CONFIRM_PAYLOAD_CHARS) {
+    throw new RangeError(
+      `a question cannot show a payload of ${String(shown.length)} characters whole (at most ${String(CONFIRM_PAYLOAD_CHARS)})`,
+    );
   } else {
-    const json = JSON.stringify(q.payload, null, 2);
-    if (json.length <= CONFIRM_PAYLOAD_CHARS) {
-      lines.push('Payload:', json);
-    } else {
-      const shown = cutAt(json, CONFIRM_PAYLOAD_CHARS);
-      lines.push(
-        'Payload:',
-        shown,
-        `[… ${String(json.length - shown.length)} more characters not shown; the task gets all of it]`,
-      );
-    }
+    lines.push(`Payload:\n${shown}`);
   }
-  const people = q.askedBy
-    .slice(0, ASKERS)
-    .map((p) => (p.length <= ASKER_CHARS ? p : `${cutAt(p, ASKER_CHARS)}…`));
+  const people = q.askedBy.slice(0, ASKERS).map(asker);
   const more = q.askedBy.length - people.length;
   if (people.length > 0) {
     lines.push(
@@ -148,6 +179,19 @@ export interface ConfirmBinding {
   readonly chat_id: string;
   /** `confirmCorrelation` of the call, the task and the payload. */
   readonly correlation_id: string;
+  /**
+   * The question's message, as `ask` reported it (a number on Telegram, an event id on
+   * Matrix); absent when it reported none. The connector's `chat.reply` names it.
+   */
+  readonly message_id?: string | number | undefined;
+}
+
+/** Whether a reported message id is the question's: either side may be a number or text. */
+function sameMessage(reported: JsonValue | undefined, asked: string | number): boolean {
+  return (
+    (typeof reported === 'string' || typeof reported === 'number') &&
+    String(reported) === String(asked)
+  );
 }
 
 function obj(value: JsonValue | undefined): Record<string, JsonValue> | undefined {
@@ -177,6 +221,7 @@ export function confirmAnswer(
     p.correlation_id !== b.correlation_id ||
     (typeof p.chat_id !== 'string' && typeof p.chat_id !== 'number') ||
     String(p.chat_id) !== b.chat_id ||
+    (b.message_id !== undefined && !sameMessage(p.message_id, b.message_id)) ||
     typeof p.approved !== 'boolean'
   ) {
     return undefined;
@@ -190,9 +235,20 @@ export function confirmAnswer(
  * value lands in the filter as data (`renderFilter`).
  */
 export function confirmWait(b: ConfirmBinding, timeoutMs: number): WaitSpec {
+  const message =
+    b.message_id === undefined
+      ? ''
+      : " && contains(['string', 'number'], type(payload.message_id)) && to_string(payload.message_id) == '${event.message_id}'";
   const filter = renderFilter(
-    "source == '${event.connector}' && origin == `null` && correlation_id == '${event.correlation_id}' && payload.correlation_id == '${event.correlation_id}' && to_string(payload.chat_id) == '${event.chat_id}' && type(payload.approved) == 'boolean'",
-    { event: b },
+    `source == '\${event.connector}' && origin == \`null\` && correlation_id == '\${event.correlation_id}' && payload.correlation_id == '\${event.correlation_id}' && to_string(payload.chat_id) == '\${event.chat_id}'${message} && type(payload.approved) == 'boolean'`,
+    {
+      event: {
+        connector: b.connector,
+        chat_id: b.chat_id,
+        correlation_id: b.correlation_id,
+        ...(b.message_id === undefined ? {} : { message_id: String(b.message_id) }),
+      },
+    },
   );
   return { type: 'chat.reply', filter, timeoutMs, on_timeout: 'succeed' };
 }

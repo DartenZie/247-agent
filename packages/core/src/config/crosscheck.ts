@@ -11,10 +11,12 @@ import { netProxySocket } from '../actions/sandbox-net.js';
 import type { AgentActionConfig } from '../actions/agent.js';
 import {
   listsTask,
+  RUN_OUTCOMES,
   takenOutcomes,
   triggerTypes,
   typePatternsOverlap,
 } from '../actions/chat-allow.js';
+import type { ChatActionConfig } from '../actions/chat.js';
 import {
   chatContextSettings,
   contextConflicts,
@@ -784,24 +786,101 @@ export function chatAllowlistWarnings(
         });
       }
     });
-    const listed = a.tasks ?? [];
     (a.confirm ?? []).forEach((entry, j) => {
       const matches = compileNamePattern(entry);
-      const startable = all.some(
-        (t) =>
-          matches(t.name) &&
-          listsTask(listed, t.name) &&
-          t.action.kind !== 'chat' &&
-          t.chat !== false,
-      );
-      if (!startable) {
+      if (!all.some((t) => matches(t.name) && chatReaches(a, t))) {
         out.push({
           path: `tasks[${String(i)}].action.confirm[${String(j)}]`,
           task: task.name,
-          message: `"${entry}" in confirm names no task chat may start (tasks, not a chat task, no chat: false): it asks nothing`,
+          message: `"${entry}" in confirm names no task chat may start, through run_task or an event it may publish (not a chat task, no chat: false): it does nothing`,
         });
       }
     });
+  });
+  return out;
+}
+
+/** Whether the chat action `a` lets `run_task` start `t` (its `tasks`, no chat task, no veto). */
+function chatRuns(a: ChatActionConfig, t: TaskConfig): boolean {
+  return listsTask(a.tasks ?? [], t.name) && t.action.kind !== 'chat' && t.chat !== false;
+}
+
+/** The `events` pattern of `a` that overlaps a type `t`'s trigger takes, with that type. */
+function chatEventStarts(
+  a: ChatActionConfig,
+  t: TaskConfig,
+): { pattern: number; type: string } | undefined {
+  if (t.action.kind === 'chat' || t.chat === false) {
+    return undefined;
+  }
+  for (const [pattern, p] of (a.events ?? []).entries()) {
+    const type = triggerTypes(t).find((x) => typePatternsOverlap(p, x));
+    if (type !== undefined) {
+      return { pattern, type };
+    }
+  }
+  return undefined;
+}
+
+/** Whether chat may start `t` at all: by `run_task`, or by an event `emit_event` may publish. */
+function chatReaches(a: ChatActionConfig, t: TaskConfig): boolean {
+  return chatRuns(a, t) || chatEventStarts(a, t) !== undefined;
+}
+
+/**
+ * Warnings about a `chat` action's `confirm` (docs/tasks/chat.md, "Confirming with a tap"):
+ * - an `events` pattern overlaps the trigger of a task under `confirm`: `emit_event`
+ *   publishes no event that would start it, so those types are refused unless the
+ *   trigger's filter leaves the task out;
+ * - one step removed, which the daemon does not refuse: a task chat may start without a
+ *   tap (by `run_task` or an event) publishes, by `emit` or as its outcome, a type the
+ *   trigger of a task under `confirm` takes. Only the types are judged, not filters or
+ *   `when`. `chat: false` on the confirmed task closes every path.
+ */
+export function chatConfirmWarnings(
+  tasks: readonly TaskConfig[],
+  all: readonly TaskConfig[],
+): ConfigIssue[] {
+  const out: ConfigIssue[] = [];
+  tasks.forEach((task, i) => {
+    const a = task.action;
+    if (a.kind !== 'chat' || (a.confirm ?? []).length === 0) {
+      return;
+    }
+    const confirm = a.confirm ?? [];
+    const guarded = all.filter(
+      (t) => listsTask(confirm, t.name) && t.action.kind !== 'chat' && t.chat !== false,
+    );
+    for (const u of guarded) {
+      const hit = chatEventStarts(a, u);
+      if (hit !== undefined) {
+        out.push({
+          path: `tasks[${String(i)}].action.events[${String(hit.pattern)}]`,
+          task: task.name,
+          message: `"${a.events?.[hit.pattern] ?? ''}" matches ${hit.type}, the trigger of task "${u.name}" in confirm: emit_event publishes no such event unless the filter leaves "${u.name}" out; list narrower types`,
+        });
+      }
+    }
+    const free = all.filter((t) => !listsTask(confirm, t.name) && chatReaches(a, t));
+    for (const u of guarded) {
+      const entry = confirm.findIndex((p) => compileNamePattern(p)(u.name));
+      const matchers = triggerTypes(u).map((p) => compileTypePattern(p));
+      for (const t of free) {
+        const published = [
+          ...(t.emit ?? []).map((r) => r.type),
+          ...RUN_OUTCOMES.map((o) => `task.${t.name}.${o}`),
+        ];
+        const type = published.find((x) => matchers.some((m) => m(x)));
+        if (type !== undefined) {
+          out.push({
+            path: `tasks[${String(i)}].action.confirm[${String(entry)}]`,
+            task: task.name,
+            message: `task "${u.name}" in confirm also starts on ${type}, which task "${t.name}" publishes, and chat may start "${t.name}" without a tap: that path asks nothing. Give "${u.name}" chat: false to close every path from chat`,
+          });
+          break;
+        }
+      }
+    }
   });
   return out;
 }

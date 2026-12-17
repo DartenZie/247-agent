@@ -400,11 +400,24 @@ describe('bindChatControl: the confirmation tap (#320)', () => {
           kind: 'chat',
           connector: 'tg',
           tasks: ['m', 'p', 'guarded_*'],
-          confirm: ['m', 'p'],
+          confirm: ['m', 'p', 'wipe*'],
+          events: ['ops.*'],
           ...action,
         },
       }),
       ...base.slice(1),
+      // Under confirm, not in tasks: chat may not start it at all, and no event may either.
+      {
+        name: 'wipe',
+        trigger: { kind: 'event', type: 'ops.wipe', filter: 'payload.really == `true`' },
+        action: shell,
+      },
+      {
+        name: 'wipe_guarded',
+        trigger: { kind: 'event', type: 'ops.wipe' },
+        action: shell,
+        chat: false,
+      },
       {
         name: 'p',
         trigger: {
@@ -481,7 +494,9 @@ describe('bindChatControl: the confirmation tap (#320)', () => {
         confirm: true,
       },
     ]);
-    const q = port.confirmation('p', { who: 'Ann' }, 'chat:r:1', ['Miro (@miro)']);
+    const q = port.confirmation('p', { who: 'Ann' }, 'chat:r:1', [
+      { name: 'Miro', username: 'miro', id: '7' },
+    ]);
     expect(q).toMatchObject({
       ref: 'chat:r:1',
       chat_id: '1',
@@ -495,7 +510,7 @@ describe('bindChatControl: the confirmation tap (#320)', () => {
     // The payload shown is the one the task gets: defaults filled in.
     expect(q?.text).toContain('"who": "Ann"');
     expect(q?.text).toContain('"n": 1');
-    expect(q?.text).toContain('Asked by Miro (@miro)');
+    expect(q?.text).toContain('Asked by "Miro" (@miro)');
     // A task under neither the pinned nor the current confirm needs no question.
     active = confirming({ confirm: ['p'] });
     bus.dispatcher.setConfig(active);
@@ -517,6 +532,18 @@ describe('bindChatControl: the confirmation tap (#320)', () => {
     expect(refusal(() => port.confirmation('p', { who: `x${SECRET}x` }, 'k:6', []))).toBe(
       'invalid_params',
     );
+    // A payload a question cannot show whole: a person would approve what they cannot see.
+    const long = (() => {
+      try {
+        port.confirmation('p', { who: 'x'.repeat(3100) }, 'k:8', []);
+      } catch (err) {
+        return err as ChatActError;
+      }
+      return undefined;
+    })();
+    expect(long).toMatchObject({ reason: 'invalid_params' });
+    expect(long?.message).toMatch(/cannot show it whole.*nothing was asked or started/);
+    expect(port.confirmation('p', { who: 'x'.repeat(2900) }, 'k:9', [])).toBeDefined();
     // An event turn asks nothing.
     const { port: ev } = bound(publish({ type: 'ops.alert', source: 'api', payload: {} }));
     expect(refusal(() => ev.confirmation('m', undefined, 'k:7', []))).toBe('not_user_turn');
@@ -549,20 +576,36 @@ describe('bindChatControl: the confirmation tap (#320)', () => {
         payload: { chat_id: '1', text: 'Start', correlation_id: q.correlation_id, approved: true },
       }).id,
     ];
-    for (const proof of forged) {
-      expect([
-        proof,
-        refusal(() => port.startTask('p', { who: 'Ann' }, 'chat:r:1', proof)),
-      ]).toEqual([proof, 'not_confirmed']);
+    for (const id of forged) {
+      const proof = id === undefined ? undefined : { reply_id: id, message_id: 99 };
+      expect([id, refusal(() => port.startTask('p', { who: 'Ann' }, 'chat:r:1', proof))]).toEqual([
+        id,
+        'not_confirmed',
+      ]);
     }
     expect(manualRuns()).toEqual([]);
     const yes = tap(q);
     // The answer binds the payload: another one is not what was approved.
-    expect(refusal(() => port.startTask('p', { who: 'Bob' }, 'chat:r:1', yes.id))).toBe(
-      'not_confirmed',
-    );
-    expect(refusal(() => port.startTask('m', undefined, 'chat:r:1', yes.id))).toBe('not_confirmed');
-    const started = port.startTask('p', { who: 'Ann' }, 'chat:r:1', yes.id);
+    expect(
+      refusal(() =>
+        port.startTask('p', { who: 'Bob' }, 'chat:r:1', { reply_id: yes.id, message_id: 99 }),
+      ),
+    ).toBe('not_confirmed');
+    expect(
+      refusal(() =>
+        port.startTask('m', undefined, 'chat:r:1', { reply_id: yes.id, message_id: 99 }),
+      ),
+    ).toBe('not_confirmed');
+    // The answer to another message under the same correlation (a question posted again).
+    expect(
+      refusal(() =>
+        port.startTask('p', { who: 'Ann' }, 'chat:r:1', { reply_id: yes.id, message_id: 98 }),
+      ),
+    ).toBe('not_confirmed');
+    const started = port.startTask('p', { who: 'Ann' }, 'chat:r:1', {
+      reply_id: yes.id,
+      message_id: '99',
+    });
     expect(started.run.task).toBe('p');
     expect(env.store.events.getById(started.event_id)?.payload).toMatchObject({
       event: { payload: { who: 'Ann', n: 1 } },
@@ -582,11 +625,12 @@ describe('bindChatControl: the confirmation tap (#320)', () => {
       }
       return tap(q).id;
     };
+    const proof = (id: string) => ({ reply_id: id });
     const paused = ask('a:1');
     const vetoed = ask('a:2');
     const removed = ask('a:3');
     env.store.pauses.pause('m', env.clock.now().toISOString());
-    expect(refusal(() => port.startTask('m', undefined, 'a:1', paused))).toBe('paused');
+    expect(refusal(() => port.startTask('m', undefined, 'a:1', proof(paused)))).toBe('paused');
     env.store.pauses.resume('m');
     active = config([
       ...confirming()
@@ -595,10 +639,12 @@ describe('bindChatControl: the confirmation tap (#320)', () => {
       { name: 'm', trigger: { kind: 'manual' }, action: shell, chat: false },
     ]);
     bus.dispatcher.setConfig(active);
-    expect(refusal(() => port.startTask('m', undefined, 'a:2', vetoed))).toBe('vetoed');
+    expect(refusal(() => port.startTask('m', undefined, 'a:2', proof(vetoed)))).toBe('vetoed');
     active = confirming({ tasks: ['p'] });
     bus.dispatcher.setConfig(active);
-    expect(refusal(() => port.startTask('m', undefined, 'a:3', removed))).toBe('not_allowed');
+    expect(refusal(() => port.startTask('m', undefined, 'a:3', proof(removed)))).toBe(
+      'not_allowed',
+    );
     expect(manualRuns()).toEqual([]);
   });
 
@@ -641,7 +687,76 @@ describe('bindChatControl: the confirmation tap (#320)', () => {
       },
     ]);
     bus.dispatcher.setConfig(active);
-    expect(refusal(() => port.startTask('p', { who: 'Ann' }, 'd:1', yes.id))).toBe('not_confirmed');
+    expect(refusal(() => port.startTask('p', { who: 'Ann' }, 'd:1', { reply_id: yes.id }))).toBe(
+      'not_confirmed',
+    );
     expect(manualRuns()).toEqual([]);
+  });
+
+  it('publishes no event that would start a task under confirm, wherever chat may start it', () => {
+    const trigger = message();
+    const { port } = bound(trigger);
+    const refused = (() => {
+      try {
+        port.publish('ops.wipe', { really: true }, 'e:1');
+      } catch (err) {
+        return err as ChatActError;
+      }
+      return undefined;
+    })();
+    expect(refused).toMatchObject({ reason: 'not_confirmed' });
+    expect(refused?.message).toMatch(/would start the task "wipe".*nothing was published/);
+    expect(refused?.message).toMatch(/chat cannot start it/i);
+    expect(env.store.events.listOfType('ops.wipe', 0, 1e9, 10)).toEqual([]);
+    // The filter leaves wipe out, and wipe_guarded never runs on chat's events: published.
+    const out = port.publish('ops.wipe', { really: false }, 'e:2');
+    expect(out.started).toEqual([]);
+    expect(out.skipped).toContainEqual({ task: 'wipe_guarded', reason: 'chat_veto' });
+    // A task chat may start points the model to run_task.
+    active = config([
+      ...confirming({ tasks: ['m', 'p', 'w_go'], confirm: ['w_go'] }).tasks.map((t) => t.config),
+      { name: 'w_go', trigger: { kind: 'event', type: 'ops.w_go' }, action: shell },
+    ]);
+    bus.dispatcher.setConfig(active);
+    const { port: later } = bound(message());
+    const go = (() => {
+      try {
+        later.publish('ops.w_go', null, 'e:3');
+      } catch (err) {
+        return err as ChatActError;
+      }
+      return undefined;
+    })();
+    expect(go?.message).toMatch(/call run_task for "w_go" instead/i);
+    // The pinned confirm still counts after a reload that empties the current one.
+    active = confirming({ confirm: [] });
+    bus.dispatcher.setConfig(active);
+    expect(refusal(() => port.publish('ops.wipe', { really: true }, 'e:4'))).toBe('not_confirmed');
+    expect(manualRuns()).toEqual([]);
+    const wipes = env.store.events.listOfType('ops.wipe', 0, 1e9, 10);
+    expect(wipes.map((e) => e.payload)).toEqual([{ really: false }]);
+    expect(wipes.flatMap((e) => env.store.runs.listByEvent(e.id))).toEqual([]);
+  });
+
+  it('starts no task under the current confirm from an event the chat task published', () => {
+    // As if the configuration changed between the port's check and the dispatch.
+    const trigger = message();
+    bound(trigger);
+    const e = publish({
+      type: 'ops.wipe',
+      source: 'task:assistant',
+      origin: 'chat:assistant',
+      parent_id: trigger.id,
+      payload: { really: true },
+    });
+    bus.dispatcher.drain();
+    expect(env.store.runs.listByEvent(e.id)).toEqual([]);
+    expect(bus.dispatcher.explain(e).tasks).toContainEqual(
+      expect.objectContaining({ task: 'wipe', outcome: 'skipped', reason: 'chat_confirm' }),
+    );
+    // Another source: the operator's own routing, not chat's.
+    const other = publish({ type: 'ops.wipe', source: 'api', payload: { really: true } });
+    bus.dispatcher.drain();
+    expect(env.store.runs.listByEvent(other.id).map((r) => r.task)).toContain('wipe');
   });
 });

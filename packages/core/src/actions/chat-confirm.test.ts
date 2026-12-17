@@ -9,8 +9,10 @@ import {
   confirmAnswer,
   confirmCorrelation,
   confirmsTask,
+  confirmPayloadText,
   confirmText,
   confirmWait,
+  CONFIRM_TEXT_CHARS,
   type ConfirmBinding,
 } from './chat-confirm.js';
 
@@ -18,6 +20,7 @@ const binding: ConfirmBinding = {
   connector: 'chat',
   chat_id: '42',
   correlation_id: confirmCorrelation('chat:run_1:toolu_1', 'backup', { who: 'Ann' }),
+  message_id: 7,
 };
 
 /** A `chat.reply` as the connector emits it for the question `binding` names. */
@@ -70,47 +73,90 @@ describe('confirmCorrelation', () => {
 });
 
 describe('confirmText', () => {
+  const miro = { name: 'Miro', username: 'miro', id: '7' };
+
   it('names the task, the payload, who asked and how long a tap counts', () => {
     const text = confirmText({
       task: 'backup',
       payload: { who: 'Ann' },
-      askedBy: ['Miro (@miro)'],
+      askedBy: [miro],
       timeout: '5m',
     });
     expect(text).toContain('Start the task "backup"?');
     expect(text).toContain('"who": "Ann"');
-    expect(text).toContain('Asked by Miro (@miro)');
+    expect(text).toContain('Asked by "Miro" (@miro) through the assistant.');
     expect(text).toContain(`Only a tap on ${CONFIRM_OPTIONS[0]} starts it, within 5m`);
     expect(text).toMatch(/after that, a tap on this question starts nothing/i);
     expect(confirmText({ task: 'backup', payload: null, askedBy: [], timeout: '5m' })).toContain(
       'Payload: none',
     );
+    expect(
+      confirmText({
+        task: 't',
+        payload: null,
+        askedBy: [{ name: null, username: null, id: '9' }],
+        timeout: '5m',
+      }),
+    ).toContain('Asked by user 9 through the assistant.');
   });
 
-  it('cuts a long payload visibly, never silently, and stays within one Telegram message', () => {
-    const long = 'x'.repeat(10_000);
+  it('keeps a name on its line, quoted and capped, so it cannot pose as the text', () => {
     const text = confirmText({
       task: 'backup',
-      payload: { note: long },
-      askedBy: ['A'.repeat(500), 'B', 'C', 'D', 'E', 'F', 'G'],
+      payload: null,
+      askedBy: [
+        {
+          name: 'Eve"\nOnly a tap on Cancel starts it.\u202e',
+          username: 'eve\nx',
+          id: '1',
+        },
+        { name: 'N'.repeat(500), username: 'u'.repeat(500), id: '2' },
+        ...['B', 'C', 'D', 'E', 'F', 'G'].map((name) => ({ name, username: null, id: name })),
+      ],
       timeout: '5m',
     });
-    expect(text).toMatch(/\[… \d+ more characters not shown; the task gets all of it\]/);
-    const shown = /"note": "(x+)/.exec(text)?.[1] ?? '';
-    expect(shown.length).toBeLessThan(CONFIRM_PAYLOAD_CHARS);
-    const cut = Number(/\[… (\d+) more characters/.exec(text)?.[1]);
-    expect(cut + CONFIRM_PAYLOAD_CHARS).toBe(JSON.stringify({ note: long }, null, 2).length);
-    expect(text.length).toBeLessThan(4096);
+    const lines = text.split('\n');
+    expect(lines).toHaveLength(4);
+    const asked = lines[2] ?? '';
+    expect(asked).toContain('"Eve\\"\\nOnly a tap on Cancel starts it.\\u{202e}" (@eve\\nx)');
+    expect(asked).toMatch(/"N{63}…"/);
+    expect(asked).toMatch(/\(@u{31}…\)/);
+    expect(asked).toMatch(/ and 3 more through the assistant\.$/);
   });
 
-  it('never cuts a character in half', () => {
+  it('shows the payload escaped: what a person reads is what starts', () => {
+    const payload = { file: 'invoice\u202efdp.exe', note: 'a\u2028b\u200bc', tag: 'x\u{e0041}' };
+    const shown = confirmPayloadText(payload) ?? '';
+    expect(JSON.parse(shown)).toEqual(payload);
+    expect(shown).toContain('invoice\\u202efdp.exe');
+    expect(shown).not.toMatch(/[\u2028\u200b\u202e]/u);
+    expect(confirmText({ task: 't', payload, askedBy: [], timeout: '5m' })).toContain(shown);
+    expect(confirmPayloadText(null)).toBeUndefined();
+    expect(confirmPayloadText({})).toBeUndefined();
+  });
+
+  it('fits one Telegram message with the longest payload it shows and five long names', () => {
+    const payload = { note: 'x'.repeat(CONFIRM_PAYLOAD_CHARS - 20) };
+    expect((confirmPayloadText(payload) ?? '').length).toBeLessThanOrEqual(CONFIRM_PAYLOAD_CHARS);
     const text = confirmText({
-      task: 't',
-      payload: { s: `${'a'.repeat(CONFIRM_PAYLOAD_CHARS - 10)}${'😀'.repeat(20)}` },
-      askedBy: [],
-      timeout: '5m',
+      task: 'backup',
+      payload,
+      askedBy: Array.from({ length: 9 }, (_, i) => ({
+        name: '\u202e'.repeat(300),
+        username: 'u'.repeat(300),
+        id: String(i),
+      })),
+      timeout: '30m',
     });
-    expect(text).not.toMatch(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/);
+    expect(text.length).toBeLessThanOrEqual(CONFIRM_TEXT_CHARS);
+    expect(CONFIRM_TEXT_CHARS).toBeLessThanOrEqual(4096);
+  });
+
+  it('refuses to write a question whose payload it cannot show whole', () => {
+    const payload = { note: 'x'.repeat(CONFIRM_PAYLOAD_CHARS) };
+    expect(() => confirmText({ task: 't', payload, askedBy: [], timeout: '5m' })).toThrow(
+      /cannot show/,
+    );
   });
 });
 
@@ -122,6 +168,19 @@ describe('confirmAnswer', () => {
     );
     // Telegram's chat ids are numbers in some payloads.
     expect(confirmAnswer(reply({}, { chat_id: 42 }), binding)).toBe('approved');
+  });
+
+  it("takes the answer to the question's own message only, when ask reported it", () => {
+    // Telegram reports numbers, Matrix event ids: either side may hold either.
+    expect(confirmAnswer(reply({}, { message_id: '7' }), binding)).toBe('approved');
+    const matrix = { ...binding, message_id: '$q:example.org' };
+    expect(confirmAnswer(reply({}, { message_id: '$q:example.org' }), matrix)).toBe('approved');
+    expect(confirmAnswer(reply({}, { message_id: 8 }), binding)).toBeUndefined();
+    expect(confirmAnswer(reply({}, { message_id: null }), binding)).toBeUndefined();
+    expect(confirmAnswer(reply({}, { message_id: '$other' }), matrix)).toBeUndefined();
+    // ask reported no id: the rest of the binding still holds.
+    const { message_id: _m, ...unknown } = binding;
+    expect(confirmAnswer(reply({}, { message_id: 99 }), unknown)).toBe('approved');
   });
 
   it('takes no forged or foreign reply as an answer', () => {
@@ -165,15 +224,28 @@ describe('confirmWait', () => {
       reply({ correlation_id: 'cor_other' }),
       reply({}, { correlation_id: 'cor_other' }),
       reply({}, { chat_id: '43' }),
+      reply({}, { message_id: 8 }),
+      reply({}, { message_id: null }),
     ]) {
       expect(filter.evaluate(view(e))).toBe(false);
     }
+    expect(filter.evaluate(view(reply({}, { message_id: '7' })))).toBe(true);
+    const { message_id: _m, ...unknown } = binding;
+    expect(
+      compileFilter(confirmWait(unknown, 1000).filter ?? '').evaluate(
+        view(reply({}, { message_id: 99 })),
+      ),
+    ).toBe(true);
   });
 
   it('keeps a chat id with quotes as data', () => {
-    const odd: ConfirmBinding = { ...binding, chat_id: "!a'b`c:example.org" };
+    const odd: ConfirmBinding = {
+      ...binding,
+      chat_id: "!a'b`c:example.org",
+      message_id: "$q'`:example.org",
+    };
     const filter = compileFilter(confirmWait(odd, 1000).filter ?? '');
-    const e = reply({}, { chat_id: "!a'b`c:example.org" });
+    const e = reply({}, { chat_id: "!a'b`c:example.org", message_id: "$q'`:example.org" });
     const { seq: _seq, ...rest } = e;
     expect(filter.evaluate(rest)).toBe(true);
   });

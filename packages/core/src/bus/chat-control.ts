@@ -10,11 +10,15 @@
 import type { ChatActionConfig } from '../actions/chat.js';
 import {
   CONFIRM_OPTIONS,
+  CONFIRM_PAYLOAD_CHARS,
+  CONFIRM_TEXT_CHARS,
   CONFIRM_TIMEOUT,
   confirmAnswer,
   confirmCorrelation,
+  confirmPayloadText,
   confirmsTask,
   confirmText,
+  type ConfirmAsker,
   type ConfirmBinding,
 } from '../actions/chat-confirm.js';
 import {
@@ -101,6 +105,15 @@ export interface ConfirmQuestion extends ConfirmBinding {
   timeout_ms: number;
 }
 
+/**
+ * What proves the tap to `startTask`: the id of the `chat.reply` that answered, and the
+ * question's message as `ask` reported it (absent when it reported none).
+ */
+export interface ConfirmProof {
+  reply_id: string;
+  message_id?: string | number | undefined;
+}
+
 /** What an event published from chat did when it was dispatched. */
 export interface ChatEmitOutcome {
   event_id: string;
@@ -135,26 +148,28 @@ export interface ChatControlPort {
     task: string,
     payload: JsonValue | undefined,
     dedupKey: string,
-    askedBy: readonly string[],
+    askedBy: readonly ConfirmAsker[],
   ): ConfirmQuestion | undefined;
   /**
    * `oa run <task>` on behalf of the turn: a `manual.run` that is a child of the run's
    * trigger, with the chat's origin and `dedupKey`. A known `dedupKey` returns the run of
    * the first call, whatever changed since. A task under `confirm` (pinned or current)
-   * starts only when `confirmedBy` is the id of the approving `chat.reply` to the question
-   * `confirmation` wrote for the same call, task and payload (`confirmAnswer`), and the
-   * payload is still what the question showed; else `not_confirmed`. Every other check runs
-   * again after the tap. Throws `ChatActError`.
+   * starts only when `confirmedBy` names the approving `chat.reply` to the question
+   * `confirmation` wrote for the same call, task and payload (`confirmAnswer`), posted as
+   * the message `ask` reported, and the payload is still what the question showed; else
+   * `not_confirmed`. Every other check runs again after the tap. Throws `ChatActError`.
    */
   startTask(
     task: string,
     payload: JsonValue | undefined,
     dedupKey: string,
-    confirmedBy?: string,
+    confirmedBy?: ConfirmProof,
   ): { event_id: string; run: RunRecord };
   /**
    * `oa emit` on behalf of the turn, a child of the run's trigger with the chat's origin
-   * and `dedupKey`, dispatched at once. Throws `ChatActError`.
+   * and `dedupKey`, dispatched at once. An event the dispatch would start a task under
+   * `confirm` (pinned or current) with is not published (`not_confirmed`): such a task
+   * starts from chat only through `run_task` and a tap. Throws `ChatActError`.
    */
   publish(type: string, payload: JsonValue | undefined, dedupKey: string): ChatEmitOutcome;
   /**
@@ -317,6 +332,34 @@ export function bindChatControl(
     };
   };
 
+  /**
+   * The first task under `confirm` (pinned or current) that the dispatch of the event
+   * `publish` is about to write would start, judged by the dispatcher on the event as it
+   * will be stored: its trigger's type and filter, the veto, the chat loop guard.
+   */
+  const confirmedStarts = (type: string, payload: JsonValue | undefined): string | undefined => {
+    const parent = store.events.getById(run.event_id);
+    if (parent === undefined) {
+      return undefined;
+    }
+    const now = new Date().toISOString();
+    const candidate: EventRecord = {
+      seq: Number.MAX_SAFE_INTEGER,
+      id: 'evt_unpublished',
+      type,
+      source: taskSource(task.name),
+      ts: now,
+      correlation_id: parent.correlation_id,
+      parent_id: parent.id,
+      dedup_key: null,
+      depth: parent.depth + 1,
+      origin,
+      payload: payload ?? null,
+    };
+    const confirm = lists('confirm');
+    return bus.dispatcher.wouldStart(candidate).find((name) => confirmsTask(confirm, name));
+  };
+
   return {
     mayStart,
     actRefusal,
@@ -359,10 +402,24 @@ export function bindChatControl(
           `the payload for task "${name}" holds the value of a configured secret, which the question could not show: nothing was asked or started`,
         );
       }
+      const length = confirmPayloadText(shown)?.length ?? 0;
+      if (length > CONFIRM_PAYLOAD_CHARS) {
+        throw new ChatActError(
+          'invalid_params',
+          `the payload for task "${name}" is ${String(length)} characters as the question would show it, and a question shows at most ${String(CONFIRM_PAYLOAD_CHARS)}: the person could not see what they approve, so the question cannot show it whole and nothing was asked or started. Start it with a shorter payload, or a person can start it with oa run`,
+        );
+      }
       const timeout = pinned?.confirm_timeout ?? CONFIRM_TIMEOUT;
+      const text = redact(confirmText({ task: name, payload: shown, askedBy, timeout }), hide);
+      if (text.length > CONFIRM_TEXT_CHARS) {
+        throw new ChatActError(
+          'invalid_params',
+          `the question to start task "${name}" would be ${String(text.length)} characters, over the ${String(CONFIRM_TEXT_CHARS)} one chat message holds, so the question cannot show it whole and nothing was asked or started. Start it with a shorter payload, or a person can start it with oa run`,
+        );
+      }
       return {
         ...binding(name, shown, dedupKey),
-        text: redact(confirmText({ task: name, payload: shown, askedBy, timeout }), hide),
+        text,
         options: [...CONFIRM_OPTIONS],
         tap_only: true,
         ref: dedupKey,
@@ -379,8 +436,15 @@ export function bindChatControl(
         // The tap, of exactly the question this call, task and payload got: whoever calls,
         // whatever it passes. The payload is bound into the question's correlation id.
         if (confirmsTask(lists('confirm'), name)) {
-          const reply = confirmedBy === undefined ? undefined : store.events.getById(confirmedBy);
-          if (confirmAnswer(reply, binding(name, shown, dedupKey)) !== 'approved') {
+          const reply =
+            confirmedBy === undefined ? undefined : store.events.getById(confirmedBy.reply_id);
+          const asked = {
+            ...binding(name, shown, dedupKey),
+            ...(confirmedBy?.message_id === undefined
+              ? {}
+              : { message_id: confirmedBy.message_id }),
+          };
+          if (confirmAnswer(reply, asked) !== 'approved') {
             throw new ChatActError(
               'not_confirmed',
               `task "${name}" starts only after a person taps ${CONFIRM_OPTIONS[0]} on the question run_task posts in the chat: nothing was started`,
@@ -433,6 +497,20 @@ export function bindChatControl(
                 ? 'invalid_type'
                 : 'not_allowed',
             verdict.message,
+          );
+        }
+        // From here to the drain nothing yields: the dispatch sees the configuration this
+        // check saw, and the dispatcher's own guard holds for the current confirm besides.
+        const held = confirmedStarts(type, payload);
+        if (held !== undefined) {
+          const may = mayStart(held);
+          throw new ChatActError(
+            'not_confirmed',
+            `the event "${type}" would start the task "${held}", which starts from chat only after a person taps ${CONFIRM_OPTIONS[0]} on the question run_task posts: nothing was published. ${
+              may.ok
+                ? `Call run_task for "${held}" instead.`
+                : 'Chat cannot start it; a person can start it with oa run.'
+            }`,
           );
         }
         const r = bus.publish({

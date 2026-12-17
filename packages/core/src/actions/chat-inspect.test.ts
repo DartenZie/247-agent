@@ -329,6 +329,41 @@ describe('read tools', () => {
     expect(json(await call('get_run', { id: 'run_test' }))).not.toHaveProperty('left_out');
   });
 
+  it("get_run leaves out what another conversation's run waits for in detail", async () => {
+    const detail = fakePort.run('run_other_chat');
+    if (detail === undefined) {
+      throw new Error('run_other_chat');
+    }
+    // A turn of another chat parked on its confirmation question.
+    const parked: RunDetail = {
+      ...detail,
+      run: { ...detail.run, status: 'waiting' },
+      wait: {
+        run_id: 'run_other_chat',
+        task: detail.run.task,
+        type: 'chat.reply',
+        filter:
+          "source == 'tg' && correlation_id == 'chat_confirm_0123' && to_string(payload.chat_id) == '-100777'",
+        expires_at: '2026-12-17T10:05:00.000Z',
+        on_timeout: 'succeed',
+        resume: null,
+        created_at: T0,
+        consumed: [],
+        outcome: null,
+        event_id: null,
+      },
+    };
+    const port: InspectPort = { ...fakePort, run: () => parked };
+    const out = json(await call('get_run', { id: 'run_other_chat' }, undefined, port));
+    expect(out.waiting_for).toEqual({
+      event: 'chat.reply',
+      until: expect.any(String) as string,
+      on_timeout: 'succeed',
+    });
+    expect(JSON.stringify(out)).not.toMatch(/chat_confirm_0123|-100777/);
+    expect(out.left_out).toMatch(/what it waits for/);
+  });
+
   it('get_run shows the error, the attempts, a capped result and the end of the output', async () => {
     const out = json(await call('get_run', { id: 'run_backup' }, VISIBLE));
     expect(out).toMatchObject({

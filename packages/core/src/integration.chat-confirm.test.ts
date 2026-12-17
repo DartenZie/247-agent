@@ -19,6 +19,7 @@ import type { ChatExtension } from './actions/chat-extension.js';
 import { chatInspect } from './actions/chat-inspect.js';
 import { defineChatTool, type ChatTool, type ChatToolContext } from './actions/chat-tools.js';
 import { ApiClient } from './api/client.js';
+import type { Clock } from './clock.js';
 import type { ChatControlPort } from './bus/chat-control.js';
 import { defaultRunners } from './core.js';
 import { startDaemon, type Daemon } from './daemon.js';
@@ -42,9 +43,15 @@ interface RigOptions {
   script: (req: ConverseRequest) => ConverseResponse;
   /** Extensions instead of the acting one. */
   extensions?: readonly ChatExtension[];
+  /** More tasks, as YAML list items. */
+  extra?: string;
+  /** More fake-chat config, as YAML flow fields. */
+  chat?: string;
+  /** The daemon's clock. */
+  clock?: Clock;
 }
 
-const agentYaml = (): string => `
+const agentYaml = (o: RigOptions): string => `
 db: state.db
 socket: core.sock
 tasks: tasks.yaml
@@ -61,10 +68,10 @@ connectors:
     exec: [node, ${FIXTURES}fake-chat.ts]
     emits: [chat.reply, chat.sent]
     ops: [send, ask, typing]
-    config: { emit_sent: true, delay_ms: 10, chat_id: "42", allowed_chat_ids: ["43"], auto_reply: false }
+    config: { emit_sent: true, delay_ms: 10, chat_id: "42", allowed_chat_ids: ["43"], auto_reply: false${o.chat === undefined ? '' : `, ${o.chat}`} }
 `;
 
-const tasksYaml = (o: RigOptions, extra = ''): string => `
+const tasksYaml = (o: RigOptions, extra = o.extra ?? ''): string => `
 tasks:
   - name: assistant
     trigger: { kind: event, type_any: [chat.message] }
@@ -106,7 +113,7 @@ class Rig {
   private next = 100;
 
   constructor(readonly o: RigOptions) {
-    writeFileSync(join(this.dir, 'agent.yaml'), agentYaml());
+    writeFileSync(join(this.dir, 'agent.yaml'), agentYaml(o));
     writeFileSync(join(this.dir, 'tasks.yaml'), tasksYaml(o));
     writeFileSync(
       join(this.dir, 'keys.yaml'),
@@ -120,6 +127,7 @@ class Rig {
     this.daemon = await startDaemon({
       configFile: join(this.dir, 'agent.yaml'),
       llmFactories: { anthropic: this.model.factory },
+      ...(this.o.clock === undefined ? {} : { clock: this.o.clock }),
       runners: {
         ...defaultRunners,
         chat: createChatRunner({
@@ -153,17 +161,21 @@ class Rig {
     expect((await this.api.reload()).ok).toBe(true);
   }
 
-  async say(text: string): Promise<string> {
+  async say(
+    text: string,
+    chat = '42',
+    from = { id: 7, name: 'Miro', username: 'miro' },
+  ): Promise<string> {
     this.next += 1;
     const res = await this.api.emit({
       type: 'chat.message',
       source: 'chat',
-      dedup_key: `chat:message:42:${String(this.next)}`,
+      dedup_key: `chat:message:${chat}:${String(this.next)}`,
       payload: {
         text,
         message_id: this.next,
-        chat_id: '42',
-        from: { id: 7, name: 'Miro', username: 'miro' },
+        chat_id: chat,
+        from,
         date: new Date().toISOString(),
         reply_to: null,
         reply_to_question: null,
@@ -495,7 +507,7 @@ describe('confirm: the tap', () => {
     });
     expect(q.args.text).toContain('Start the task "backup"?');
     expect(q.args.text).toContain('"who": "Ann"');
-    expect(q.args.text).toContain('Asked by Miro (@miro)');
+    expect(q.args.text).toContain('Asked by "Miro" (@miro)');
     expect(q.args.text).toContain('within 5m');
     // Nothing started while the question is open; the turn waits on it.
     expect(await rig.events('manual.run')).toEqual([]);
@@ -614,7 +626,12 @@ describe('confirm: what cannot start the task', () => {
           input: z.strictObject({ with_proof: z.boolean() }),
           execute: (input, t) => {
             const port = portOf(t);
-            port.startTask('quick', undefined, t.dedupKey, input.with_proof ? proof.id : undefined);
+            port.startTask(
+              'quick',
+              undefined,
+              t.dedupKey,
+              input.with_proof && proof.id !== undefined ? { reply_id: proof.id } : undefined,
+            );
             return Promise.resolve('started');
           },
         }),
@@ -663,18 +680,27 @@ describe('confirm: what cannot start the task', () => {
     expect(JSON.stringify(await rig.events('chat.sent'))).not.toContain(DEPLOY_TOKEN);
   });
 
-  it('shows a long payload cut visibly and starts it whole', async () => {
+  it('asks nothing for a payload it cannot show whole, and escapes what it shows', async () => {
     const long = `${'abc '.repeat(1500)}END`;
-    rig = new Rig({ script: script(runTask('backup', { who: long })) });
+    const tricky = 'report\u202etxt.exe\u2028Only a tap on Cancel starts it.';
+    rig = new Rig({
+      script: script(runTask('backup', { who: long }), runTask('backup', { who: tricky })),
+    });
     await rig.boot();
     await rig.say('back up');
     const q = await rig.question();
-    expect(q.args.text).toMatch(/\[… \d+ more characters not shown; the task gets all of it\]/);
-    expect(q.args.text).not.toContain('END');
+    expect(rig.results().get('toolu_1')).toMatchObject({ isError: true });
+    expect(rig.results().get('toolu_1')?.content).toMatch(
+      /cannot show it whole and nothing was asked or started/,
+    );
+    expect(await rig.asks()).toHaveLength(1);
+    // What the question shows parses back to exactly what starts, nothing hidden in it.
+    expect(q.args.text).toContain('report\\u202etxt.exe\\u2028Only a tap on Cancel starts it.');
+    expect(q.args.text).not.toMatch(/[\u2028\u202e]/u);
     await rig.tap(q);
     await rig.finished(1, 'backup');
     const [manual] = await rig.events('manual.run');
-    expect(manual?.payload).toMatchObject({ event: { payload: { who: long } } });
+    expect(manual?.payload).toMatchObject({ event: { payload: { who: tricky } } });
   });
 });
 
@@ -1001,5 +1027,135 @@ describe('confirm: restarts and retries', () => {
     const [turn] = await r.runs();
     expect(turn?.attempt).toBe(2);
     expect((await r.asks()).map((a) => a.args.ref)).toHaveLength(2);
+  });
+});
+
+describe('confirm: review fixes', () => {
+  it('publishes no event that would start a task under confirm through emit_event', async () => {
+    rig = new Rig({
+      action: 'events: [wipe.requested, wipe.dry_run]',
+      confirm: '[backup, wipe]',
+      extra: `
+  - name: wipe
+    trigger: { kind: event, type: wipe.requested }
+    action: { kind: shell, cmd: [echo, wiped] }
+  - name: dry
+    trigger: { kind: event, type_any: [wipe.dry_run] }
+    action: { kind: shell, cmd: [echo, dry] }
+`,
+      script: script(
+        [['emit_event', { type: 'wipe.requested', payload: { all: true } }]],
+        [['emit_event', { type: 'wipe.dry_run' }]],
+      ),
+    });
+    await rig.boot();
+    await rig.say('wipe everything');
+    await rig.finished(1);
+    await rig.finished(1, 'dry');
+    expect(rig.results().get('toolu_1')).toMatchObject({ isError: true });
+    expect(rig.results().get('toolu_1')?.content).toMatch(
+      /would start the task "wipe".*nothing was published/,
+    );
+    expect(await rig.events('wipe.requested')).toEqual([]);
+    expect(await rig.runs('wipe')).toEqual([]);
+    expect(await rig.asks()).toEqual([]);
+  });
+
+  it("shows no other chat's question binding through get_run", async () => {
+    let target = '';
+    rig = new Rig({
+      script: (req) => {
+        const texts = JSON.stringify(req.messages);
+        if (texts.includes('peek')) {
+          return texts.includes('toolu_peek')
+            ? reply('done')
+            : fakeConverseResponse({
+                toolCalls: [{ id: 'toolu_peek', name: 'get_run', input: { id: target } }],
+              });
+        }
+        return script(runTask('quick'))(req);
+      },
+    });
+    await rig.boot();
+    await rig.say('run quick');
+    const q = await rig.question();
+    target = (await rig.runs())[0]?.id ?? '';
+    await rig.say('peek', '43', { id: 9, name: 'Eve', username: 'eve' });
+    await until(() => rig?.results().has('toolu_peek') === true);
+    const out = rig.results().get('toolu_peek')?.content ?? '';
+    expect(out).toContain('"waiting_for"');
+    expect(out).not.toContain(q.args.correlation_id ?? 'none');
+    expect(out).not.toMatch(/"42"|payload\.chat_id/);
+  });
+
+  it('times out while the daemon runs, answers a message sent meanwhile, and asks no more', async () => {
+    const skew = { ms: 0 };
+    const clock: Clock = { now: () => new Date(Date.now() + skew.ms) };
+    const seen: string[][] = [];
+    rig = new Rig({
+      clock,
+      script: (req) => {
+        seen.push(
+          objects(req)
+            .filter((o) => o.from === 'person' && typeof o.text === 'string')
+            .map((o) => String(o.text)),
+        );
+        return script(runTask('backup', { who: 'Ann' }), runTask('quick'))(req);
+      },
+    });
+    await rig.boot();
+    await rig.say('back up');
+    const q = await rig.question();
+    await rig.say('are you there?');
+    await until(
+      async () => (await rig?.runs())?.filter((r) => r.status === 'waiting').length === 2,
+    );
+    // Past confirm_timeout (5m) on the daemon's clock: the dispatcher's timer ends the wait.
+    skew.ms = 6 * 60_000;
+    const runs = await rig.finished(2);
+    expect(rig.result('toolu_1')).toMatchObject({ started: false, confirmation: 'timed_out' });
+    expect(String(rig.result('toolu_1').note)).toMatch(
+      /no further question is asked in this turn/i,
+    );
+    // A second question in the same turn is refused: nobody was there to tap the first.
+    expect(rig.results().get('toolu_2')).toMatchObject({ isError: true });
+    expect(rig.results().get('toolu_2')?.content).toMatch(/already went unanswered/);
+    expect(await rig.asks()).toHaveLength(1);
+    expect(runs[1]?.result).toMatchObject({ absorbed_by: runs[0]?.id });
+    expect(seen.at(-1)).toEqual(['back up', 'are you there?']);
+    expect(await rig.posted()).toContainEqual(
+      expect.stringMatching(/^No one tapped Start within 5m/),
+    );
+    await rig.tap(q);
+    await rig.settled();
+    expect(await rig.events('manual.run')).toEqual([]);
+  });
+
+  it('says a tap starts nothing when the last attempt lost the answer to ask', async () => {
+    rig = new Rig({
+      chat: 'exit_after_ask: 2',
+      script: script(runTask('backup', { who: 'Ann' })),
+    });
+    await rig.boot();
+    await rig.say('back up');
+    const [turn] = await rig.finished(1);
+    expect(turn?.status).toBe('succeeded');
+    expect(turn?.attempt).toBe(2);
+    const res = rig.results().get('toolu_1');
+    expect(res).toMatchObject({ isError: true });
+    expect(res?.content).toMatch(/a tap on that question, if it appeared, starts nothing/);
+    expect(res?.content).not.toMatch(/repeated with its ref/);
+    await until(async () =>
+      ((await rig?.posted()) ?? []).some((t) => t.includes('a tap on it starts nothing')),
+    );
+    // The question was posted once; its tap now starts nothing.
+    const [q] = await rig.asks();
+    if (q === undefined) {
+      throw new Error('no ask');
+    }
+    expect(await rig.asked()).toHaveLength(1);
+    await rig.tap(q);
+    await rig.settled();
+    expect(await rig.events('manual.run')).toEqual([]);
   });
 });

@@ -9,6 +9,7 @@ import {
   CONFIRM_OPTIONS,
   confirmAnswer,
   confirmWait,
+  type ConfirmAsker,
   type ConfirmBinding,
 } from './chat-confirm.js';
 import { ACTING_TOOLS } from './chat-tool-names.js';
@@ -167,24 +168,39 @@ async function report(
   );
 }
 
-/** The people the turn answers, as the confirmation question names them. */
-function askers(turn: ChatTurn): string[] {
-  return turn.people().map((p) => {
-    const handle =
-      p.username === null ? null : p.username.startsWith('@') ? p.username : `@${p.username}`;
-    if (p.name !== null) {
-      return handle === null ? p.name : `${p.name} (${handle})`;
-    }
-    return handle ?? (p.id === null ? 'someone' : `user ${p.id}`);
-  });
+/** The people the turn answers, as the chat reported them; the question escapes them. */
+function askers(turn: ChatTurn): ConfirmAsker[] {
+  return turn.people().map((p) => ({ name: p.name, username: p.username, id: p.id }));
 }
 
+/**
+ * The turn's mark after a question went unanswered: nobody is there to tap, so the turn
+ * asks no further question (`ChatTurn.marks`).
+ */
+const TIMED_OUT_MARK = 'chat-confirm:timed_out';
+
 /** What `run_task` keeps while it waits for the tap: the question, never the answer. */
-interface ParkedQuestion extends ConfirmBinding {
+interface ParkedQuestion {
   task: string;
+  connector: string;
+  chat_id: string;
+  correlation_id: string;
+  /** As `ask` reported it; null when it reported none. */
   message_id: JsonValue;
   timeout: string;
   until: number;
+}
+
+/** The binding the answer must match: the question's message too, when `ask` reported it. */
+function bindingOf(q: ParkedQuestion): ConfirmBinding {
+  return {
+    connector: q.connector,
+    chat_id: q.chat_id,
+    correlation_id: q.correlation_id,
+    ...(typeof q.message_id === 'string' || typeof q.message_id === 'number'
+      ? { message_id: q.message_id }
+      : {}),
+  };
 }
 
 function parkedQuestion(value: JsonValue | undefined): ParkedQuestion | undefined {
@@ -211,7 +227,16 @@ function parkedQuestion(value: JsonValue | undefined): ParkedQuestion | undefine
   };
 }
 
-/** A connector op of the confirmation; an op that may have happened is retried under its ref. */
+/** Whether this attempt is the run's last: a failure now ends it instead of a retry. */
+function lastAttempt(t: ChatToolContext): boolean {
+  return t.action.run.attempt >= (t.action.attempts ?? 1);
+}
+
+/**
+ * A connector op of the confirmation. An op that may have happened is retried under its
+ * ref while an attempt is left; on the last attempt the `OutcomeUnknownError` itself is
+ * thrown, for the caller to say what it means.
+ */
 async function chatOp(
   t: ChatToolContext,
   connector: string,
@@ -230,7 +255,7 @@ async function chatOp(
       }),
     );
   } catch (err) {
-    if (err instanceof OutcomeUnknownError) {
+    if (err instanceof OutcomeUnknownError && !lastAttempt(t)) {
       // The ref makes a repeat safe: the connector finds the first message.
       throw new Error(`${op} got no answer; repeated with its ref: ${err.message}`, { cause: err });
     }
@@ -245,14 +270,38 @@ async function chatOp(
  * since the turn's trigger).
  */
 async function askToStart(t: ChatToolContext, q: ConfirmQuestion, task: string): Promise<never> {
-  const out = await chatOp(t, q.connector, 'ask', {
-    text: q.text,
-    options: q.options,
-    tap_only: true,
-    ref: q.ref,
-    correlation_id: q.correlation_id,
-    chat_id: q.chat_id,
-  });
+  let out: Record<string, JsonValue> | undefined;
+  try {
+    out = await chatOp(t, q.connector, 'ask', {
+      text: q.text,
+      options: q.options,
+      tap_only: true,
+      ref: q.ref,
+      correlation_id: q.correlation_id,
+      chat_id: q.chat_id,
+    });
+  } catch (err) {
+    // A stop cut it off: the run goes on after the start, and the call asks again under
+    // its ref, so the question still counts.
+    if (!(err instanceof OutcomeUnknownError) || t.action.signal.aborted) {
+      throw err;
+    }
+    // The last attempt, and the question may be in the chat: nothing waits for its answer.
+    await notify(t, q.connector, {
+      text: `The question about starting the task ${JSON.stringify(task)} may have been posted, but the chat did not confirm it: a tap on it starts nothing. Ask the assistant again to start it.`,
+      chat_id: q.chat_id,
+      ref: `${t.dedupKey}:expired`,
+      correlation_id: q.correlation_id,
+    });
+    t.action.log.warn('chat.confirm_ask_unknown', {
+      tool: 'run_task',
+      target: task,
+      error: errorMessage(err),
+    });
+    throw new ChatToolError(
+      `the chat did not confirm that the question to start "${task}" was posted, and this was the turn's last attempt: nothing was started, and a tap on that question, if it appeared, starts nothing. Tell the person; they can ask again`,
+    );
+  }
   const parked: ParkedQuestion = {
     task,
     connector: q.connector,
@@ -263,7 +312,7 @@ async function askToStart(t: ChatToolContext, q: ConfirmQuestion, task: string):
     until: Date.now() + q.timeout_ms,
   };
   t.action.log.info('chat.confirm_asked', { tool: 'run_task', target: task });
-  return t.park(confirmWait(parked, q.timeout_ms), {
+  return t.park(confirmWait(bindingOf(parked), q.timeout_ms), {
     confirm: parked as unknown as JsonValue,
   });
 }
@@ -274,16 +323,25 @@ async function askToStart(t: ChatToolContext, q: ConfirmQuestion, task: string):
  * failure is logged, never the turn's.
  */
 async function expire(t: ChatToolContext, q: ParkedQuestion): Promise<void> {
+  await notify(t, q.connector, {
+    text: `No one tapped ${CONFIRM_OPTIONS[0]} within ${q.timeout}: the task ${JSON.stringify(q.task)} was not started. A tap on the question now does nothing; ask the assistant again to start it.`,
+    chat_id: q.chat_id,
+    ref: `${t.dedupKey}:expired`,
+    correlation_id: q.correlation_id,
+    ...(typeof q.message_id === 'string' || typeof q.message_id === 'number'
+      ? { reply_to: q.message_id }
+      : {}),
+  });
+}
+
+/** A `send` about a question that no longer counts; a failure is logged, never the turn's. */
+async function notify(
+  t: ChatToolContext,
+  connector: string,
+  args: Record<string, JsonValue>,
+): Promise<void> {
   try {
-    await chatOp(t, q.connector, 'send', {
-      text: `No one tapped ${CONFIRM_OPTIONS[0]} within ${q.timeout}: the task ${JSON.stringify(q.task)} was not started. A tap on the question now does nothing; ask the assistant again to start it.`,
-      chat_id: q.chat_id,
-      ref: `${t.dedupKey}:expired`,
-      correlation_id: q.correlation_id,
-      ...(typeof q.message_id === 'string' || typeof q.message_id === 'number'
-        ? { reply_to: q.message_id }
-        : {}),
-    });
+    await chatOp(t, connector, 'send', args);
   } catch (err) {
     if (t.action.signal.aborted) {
       throw err;
@@ -305,20 +363,22 @@ async function afterQuestion(
   waitMs: number,
 ): Promise<ToolOutput> {
   const event = t.resumed?.outcome === 'matched' ? t.resumed.event : undefined;
-  const answer = confirmAnswer(event, q);
+  const answer = confirmAnswer(event, bindingOf(q));
   if (answer === undefined) {
     const left = q.until - Date.now();
     if (t.resumed?.outcome === 'matched' && left > 0) {
       // Not this question's answer (the wait's filter lets none through): wait out the rest.
-      return t.park(confirmWait(q, left), { confirm: q as unknown as JsonValue });
+      return t.park(confirmWait(bindingOf(q), left), { confirm: q as unknown as JsonValue });
     }
+    // Before the reply: a restart after it must not ask again in this turn.
+    t.turn.marks?.add(TIMED_OUT_MARK);
     await expire(t, q);
     t.action.log.info('chat.confirm_timed_out', { tool: 'run_task', target: q.task });
     return {
       task: q.task,
       started: false,
       confirmation: 'timed_out',
-      note: `No one tapped ${CONFIRM_OPTIONS[0]} within ${q.timeout}: nothing was started, and the chat was told. Say so; if the person still wants it, call run_task again, which asks again.`,
+      note: `No one tapped ${CONFIRM_OPTIONS[0]} within ${q.timeout}: nothing was started, and the chat was told. Say so. No further question is asked in this turn: if the person still wants it, they can ask again in a new message.`,
     };
   }
   const p = obj(event?.payload);
@@ -333,7 +393,12 @@ async function afterQuestion(
     };
   }
   const { run } = await act(t, 'run_task', () =>
-    port.startTask(input.task, input.payload as JsonValue | undefined, t.dedupKey, event?.id),
+    port.startTask(
+      input.task,
+      input.payload as JsonValue | undefined,
+      t.dedupKey,
+      event === undefined ? undefined : { reply_id: event.id, message_id: bindingOf(q).message_id },
+    ),
   );
   return report(t, port, run.id, Date.now() + waitMs);
 }
@@ -369,6 +434,11 @@ function actingTools(action: ChatActionConfig, ctx: ActionContext): ChatTool[] {
             port.confirmation(input.task, payload, t.dedupKey, askers(t.turn)),
           );
           if (ask !== undefined) {
+            if (t.turn.marks?.has(TIMED_OUT_MARK) === true) {
+              throw new ChatToolError(
+                `a question in this turn already went unanswered, so nobody is there to tap: task "${input.task}" needs a tap, nothing was asked or started. Tell the person; they can ask again in a new message`,
+              );
+            }
             return askToStart(t, ask, input.task);
           }
           const { run } = await act(t, 'run_task', () =>

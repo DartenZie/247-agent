@@ -26,6 +26,7 @@ import type { ConnectorConfig } from './config/connector.js';
 import {
   agentToolWarnings,
   chatAllowlistWarnings,
+  chatConfirmWarnings,
   chatEventTurnWarnings,
   chatSkillWarnings,
   chatTaskWarnings,
@@ -610,6 +611,7 @@ export function createCore(opts: CoreOptions): Core {
       const warnings = [
         ...lintIssues(f.config.tasks, result.config.tasks),
         ...chatAllowlistWarnings(f.config.tasks, result.config.tasks),
+        ...chatConfirmWarnings(f.config.tasks, result.config.tasks),
         ...chatEventTurnWarnings(f.config.tasks, result.config.tasks),
         ...agentToolWarnings(f.config.tasks, manifests),
         ...sentEventWarnings(f.config.tasks, manifests),

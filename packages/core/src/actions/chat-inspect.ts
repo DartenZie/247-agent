@@ -161,7 +161,8 @@ function runLine(r: RunRecord, ownRun: string, scale: number): Record<string, Js
  * One run as `get_run` shows it at `scale` of the full field sizes. No field names a hidden
  * task: what started the run and what it waits for are left out when they do, and so is
  * the payload of such an event in its result. `private` (a run of a chat task, not of
- * this chat) leaves out its result, its output and what started it.
+ * this chat) leaves out its result, its output, what started it and its wait's filter,
+ * which holds that chat's id and, on a confirmation question, its correlation id.
  */
 function runView(
   d: RunDetail,
@@ -206,7 +207,8 @@ function runView(
               ? {}
               : {
                   event: wait.type,
-                  ...(wait.filter === null
+                  // A private run's filter is its own data: a chat id, a question's correlation.
+                  ...(wait.filter === null || isPrivate
                     ? {}
                     : { filter: capText(scrubFilter(wait.filter, hiddenNames), FILTER_CHARS) }),
                 }),
@@ -228,7 +230,10 @@ function runView(
       ? {}
       : { result: head(JSON.stringify(scrubEvents(run.result, visible)), RESULT_CHARS, scale) }),
     ...(isPrivate
-      ? { left_out: 'result, output and what started it: a run of another conversation' }
+      ? {
+          left_out:
+            'result, output, what started it and the filter of what it waits for: a run of another conversation',
+        }
       : {}),
     attempts: d.attempts.slice(-ATTEMPTS).map((a) => ({
       attempt: a.attempt,
