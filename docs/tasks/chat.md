@@ -332,7 +332,7 @@ with the `answer_question` tool, and the task that asked goes on as after a tap.
 shows which option was recorded, and for whom:
 
 ```text
-Recorded Miro P's answer: Publish
+Recorded Miro P (@miro)'s answer: Publish
 ```
 
 It needs `questions` and `answer` in the `ops` of the connector's manifest. The
@@ -344,24 +344,36 @@ The answer is recorded for the person who wrote, never for whom the model names.
 daemon checks every call in code:
 
 - Only a turn that a person's message opened can answer, and only when exactly one person
-  wrote in the chat since the assistant's last answer. When two people wrote, neither
-  can answer in words: nobody gains from another person's message. They tap instead.
+  wrote in the chat since the assistant's last answer, counting messages not addressed
+  to the assistant too. When two people wrote, neither can answer in words: nobody
+  gains from another person's message. The assistant asks the person to repeat the answer
+  right away, before anyone else writes, or to tap.
+- A forwarded message is someone else's words: a turn with one answers nothing.
 - The message must come from the chat. A `chat.message` published with `oa emit` or the
   API answers nothing.
 - The connector's `approvers` applies to that person, as to a tap.
 - A question asked with `tap_only: true` needs a tap.
 - The option must be one of the question's options, written exactly as listed.
-- A question that a run of a task with `chat: false` waits for needs a tap. The daemon
-  checks the task's current definition and the one the run started with.
+- The answer must not start or resume a task with `chat: false`; see below.
 - The first answer wins, a tap or an answer in words: the second gets "already answered".
 - A restart or a retry never answers a question twice: the repeated call reports the
-  first answer.
+  first answer. When the daemon cannot tell whether the answer went through, the
+  assistant says so instead of trying again.
 
-When the assistant answers, the run that waited goes on as chat's, so whatever it
-publishes after the answer carries the origin `chat:<task>`: a task with `chat: false`
-does not start from it. What the run does itself, such as a push in a step after the
-`wait`, still happens. Give a task whose steps after the question act on the world
-`chat: false` when only a tap may approve it.
+> [!NOTE]
+> In a busy group, someone else has often written since the assistant's last answer, and
+> the assistant then cannot answer in words. Tapping the question's button is the quick
+> way, and always works.
+
+The `chat.reply` of an answer in words carries the origin `chat:<task>`, like anything
+else chat sets off. A task with `chat: false` does not start on it, and a run of one
+that waits for it is not resumed, whatever its `wait` matches: the correlation id, the
+question's message id or anything else in the reply. The assistant is told before it
+answers and asks the person to tap, so the question stays open. A run that does resume
+goes on as chat's: whatever it publishes after the answer carries the origin too. What
+the run does itself, such as a push in a step after the `wait`, still happens. Give a
+task whose steps after the question act on the world `chat: false` when only a tap may
+approve it. A tap carries no origin.
 
 A connector without `questions` and `answer` in its manifest, or an older connector
 without these ops, costs nothing more than the tool: the assistant still sees the open

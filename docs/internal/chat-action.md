@@ -25,7 +25,7 @@ in [`store.md`](store.md#conversations); `converse` and the Anthropic replay rul
 | `actions/chat-allow.ts` | pure: `chatStartVerdict` (may chat start a task, and why not), `chatEmitVerdict`, the core namespaces, task patterns |
 | `bus/chat-control.ts` | the acting port, `ctx.chatControl`, bound to one run: every effect and every check before it |
 | `actions/chat-answer.ts` | the `answering` extension: `answer_question`, `open_questions` in the tail from the connector's list ([Answering](#answering)) |
-| `bus/chat-answer.ts` | the answering port, `ctx.chatAnswer`, bound to one run: `answeringPerson()` (whose answer it is), the veto and wait-origin marks, the connector's `questions` and `answer` ops |
+| `bus/chat-answer.ts` | the answering port, `ctx.chatAnswer`, bound to one run: `answeringPerson()` (whose answer it is), the veto check on the reply to come, the connector's `questions` and `answer` ops; `answerOrigin()`, the origin the core gives that reply |
 | `bus/chat-loop.ts` | `chatLoopReason`: the events that open no turn, asked by the dispatcher and by `resolveTurn` |
 | `actions/chat-skills.ts` | the `skills` extension: the index block, `load_skill`, `read_skill_file` ([Skills](#skills)) |
 | `skills/skills.ts`, `skills/read.ts` | the `ctx.skills` port: `SKILL.md` parsing, `checkSkillDirs`, `skillProtectedPaths`, files read on real paths and by identity |
@@ -378,38 +378,57 @@ interface ChatAnswerPort {
    `PEOPLE_WINDOW` (500) entries after the last final assistant entry of another run:
    every person's `chat.message`, addressed or not, since each is in the model's input.
    Nobody, a message without a user id, or more than one distinct user id is
-   `unclear_person`; a message whose event's source is not the action's connector
-   (`oa emit`, the API) is `not_from_chat`. The person is never taken from the tool's
+   `unclear_person`, whose message tells the model to ask that person to repeat the
+   answer at once or to tap. A message whose event's source is not the action's connector
+   (`oa emit`, the API) is `not_from_chat`; that is defence in depth, since whoever
+   publishes a `chat.message` sets its source. A message with `forwarded: true` is
+   `forwarded`: its words are someone else's. The person is never taken from the tool's
    input, the trigger alone or `turn.people()`, which counts only addressed messages. The
    answer names the person's newest addressed message as `answer_message_id`.
 3. **The question.** From the connector's `questions` for the trigger's chat: none with
    that id is `unknown_question` (unknown, answered, dropped by `pending_limit`, another
    chat or another connector); `tap_only`; an option not exactly equal to one of its
    options is `invalid_option`. The connector checks all of it again.
-4. **The veto.** Every active run with the question's correlation id
-   (`runs.listActiveByCorrelation`, the turn's own excluded) is asked `runVetoesChat`,
-   pinned and current definition: one is `vetoed`. The others without a wait origin get
-   `runs.setWaitOrigin(chat:<task>)` before the op is called, since the `chat.reply` the
-   connector emits is a root event without origin: the resumed run publishes with chat's
-   origin, so `chat: false` holds downstream.
+4. **What the reply would reach.** The port builds the `chat.reply` the connector will
+   emit (its payload with `ref: dedupKey`, the connector as source, the chat's origin)
+   and asks the dispatcher's own matching: `explain()` for the tasks it would start and
+   `matchingWaits()` for the waits it would end. A task whose trigger matches and that
+   has `chat: false` (a `chat_veto` skip), or a matching wait whose run's task has
+   `chat: false` pinned or now (`runVetoesChat`), is `vetoed`, naming the task, before
+   anything is answered: the question is not used up for nothing. Nothing is marked on
+   any run.
 5. **The op.** `answer {chat_id, message_id, option, from, answer_message_id, ref:
    dedupKey}` through `callConnector` (waits for a connector a start has not spawned
-   yet). A definite refusal (a non-retryable `ConnectorOpError`) takes the marks of step
-   4 back with `runs.clearWaitOrigin(id, origin)`, so a non-approver's words leave no
-   chat origin on a run that a human then taps, and is `refused` with the connector's
-   message. An op the manifest does not list, or the connector does not have, is
-   `unsupported`. Any other error is rethrown, retryable, with the marks kept: the
-   answer may have gone out.
+   yet). A definite refusal (a non-retryable `ConnectorOpError`) is `refused` with the
+   connector's message. An op the manifest does not list, or the connector does not
+   have, is `unsupported`. Any other error is rethrown: the answer may have gone out,
+   and a repeat by `ref` tells. On the last attempt the tool turns a missing reply
+   (`OutcomeUnknownError`) into a refusal that says it is not known whether the answer
+   was recorded, never that the call is repeated.
 
-`ChatAnswerOutcome.waiting_runs` is the number of active runs with the correlation id;
-`0` makes the tool tell the model that no task waited any more.
+**The origin is the event's.** The connector puts the op's `ref` in the `chat.reply` the
+answer causes; a tap's, a reaction's and a typed reply's carry `ref: null`. Where the core
+takes a connector's event in (`POST /v1/events`, `api/routes.ts`), `answerOrigin()` gives a
+`chat.reply` whose `ref` is a `chat` run's dedup key (`chat:<run>:<call>`) and whose source
+is the connector of that run's action (pinned definition, else current) the origin
+`chat:<task>`, derived from the stored run. From there the dispatcher's veto applies as for
+any chat-origin event: a `chat: false` task it triggers is skipped with a `chat.refused`, a
+`chat: false` run's wait is not ended, and a run it resumes records the origin
+(`setWaitOrigin` in `endWait`) and publishes with it. That is the backstop for whatever
+changed between step 4 and the event. A forged `ref` can only add the origin, which
+restricts what the event reaches. A run of the same chain that does not wait for the reply
+is never touched.
+
+`ChatAnswerOutcome.waiting_runs` is the number of waits step 4 found the reply ends; `0`
+makes the tool tell the model that no task waited any more.
 
 **Repeats.** The call's `ref` is `ctx.dedupKey`. The connector stores the answer on the
 question (`answered`) before it emits the `chat.reply`, and a call whose `ref` it finds
-returns the first outcome and emits the reply if it was not out yet. With `ctx.repeat`, a
-question no longer in `questions` is asked about by `ref` alone, skipping steps 3 and 4,
-so a stop between the op and the recorded tool result reports the first outcome. The
-`chat.reply` is deduplicated by its `dedup_key` either way.
+returns the first outcome, emits the reply if it was not out yet and posts the
+confirmation if it was not posted yet. With `ctx.repeat`, a question no longer in
+`questions` is asked about by `ref` alone, skipping steps 3 and 4, so a stop between the
+op and the recorded tool result reports the first outcome. The `chat.reply` is
+deduplicated by its `dedup_key` either way.
 
 **Trigger chain.** The `chat.reply` opens no turn: `resolveTurn` treats `chat.reply` and
 `chat.sent` as read-only (`chatLoopReason`), and validation refuses a `chat` trigger that
@@ -420,8 +439,10 @@ matches `chat.reply`. The conversation reads it as a person's answer
 `{message_id, text, options, tap_only, asked_at}`, the text the connector's or else the
 conversation's quote, capped at 2000 characters. When the connector has no `questions`
 op, is down or answers past `QUESTIONS_TIMEOUT_MS` (5s, no wait for a connector that is
-down), the hook logs `chat.questions_unavailable` and adds nothing, so the built-in list
-from the window stays: the turn loses the authoritative list, not the turn.
+down), the hook adds nothing, so the built-in list from the window stays: the turn loses
+the authoritative list, not the turn. It logs `chat.questions_unavailable` each time,
+except for a connector that cannot list questions at all (`unsupported`, an older
+connector or a manifest without the op), which is logged once per connector and process.
 
 ## Compaction
 
@@ -858,6 +879,8 @@ emulated by a stop plus `runs.attempt` set to the last: that is the state a cras
 and recovery then fails the run without the runner.
 
 `integration.chat-answer.test.ts` drives `answer_question` with the fake chat connector's
-`questions`, `answer` and a test-only `tap` op: every refusal, two people, a non-approver
-followed by a tap, an older connector, a stop at `tool_done`, and the origin of what the
-resumed run publishes.
+`questions`, `answer` and a test-only `tap` op: every refusal, two people, a forward, a
+non-approver followed by a tap, an older connector, a stop at `tool_done`, a `chat: false`
+task on `chat.reply` and a `chat: false` wait under another correlation id refused before
+the answer, a run of the same chain left unmarked, which `chat.reply` gets the origin, and
+the origin of what the resumed run publishes.

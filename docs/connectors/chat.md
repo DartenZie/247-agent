@@ -258,10 +258,12 @@ question in their own words. The answer goes through the same checks as a tap:
   for `Approve` is refused.
 
 Each refusal fails the call without retry and changes nothing. Otherwise the first answer
-wins, as with a tap: the buttons are removed, the bot posts `Recorded <name>'s answer:
-<option>` in reply to the question, and a [`chat.reply`](#chatreply) is emitted with
-`from` and `answer_message_id`. Result `{ message_id, chat_id, choice, approved,
-correlation_id, from }`.
+wins, as with a tap: a [`chat.reply`](#chatreply) is emitted with `from`,
+`answer_message_id` and the call's `ref`, the buttons are removed, and the bot posts
+`Recorded <name> (<handle>)'s answer: <option>` in reply to the question. The handle is
+the Telegram `@username`, or `id <id>` without one, or the Matrix user id. Line breaks and
+other control characters in the name are shown escaped, such as `\u000a`, so a name cannot
+fake a second line. Result `{ message_id, chat_id, choice, approved, correlation_id, from }`.
 
 | Arg | Meaning |
 |---|---|
@@ -274,15 +276,19 @@ correlation_id, from }`.
 
 The connector stores the answer with the question before it emits the `chat.reply`. If
 the connector stops in between, the repeat with the same `ref`, or the next tap on the
-question, emits it. The question then stays in `pending`, marked answered, until newer
-questions push it out.
+question, emits it, removes the buttons and posts the confirmation. The question then
+stays in `pending`, marked answered, until newer questions push it out. Answered
+questions go first, so they never push out an open one.
 
 > [!WARNING]
-> The connector believes the `from` it is given. Anything that may call the connector's
-> ops can answer any question in the name of any user, approvers included. List
-> `answer` in the `ops` of the manifest the daemon runs only, never in a copy of the
-> manifest for an agent. The `chat` action takes the user from the chat, never from the
-> model ([Security](#security)).
+> The connector believes the `from` it is given. Whatever calls `answer` can answer any
+> question in the name of any user, approvers included. A [`connector`
+> step](../tasks/connector.md) that calls it records the answer for the `from` its task
+> passes, so whoever can start that task chooses who answered. An
+> [agent](../tasks/agent.md#connector-operations-as-tools) never gets `answer` from a
+> grant of every operation, only when its task names it in `ops`, and `oa validate`
+> warns then. The `chat` action takes the user from the chat, never from the model
+> ([Security](#security)).
 
 ### Send once with `ref`
 
@@ -345,8 +351,9 @@ not answer this question." A text reply from that user becomes an ordinary `chat
 with `reply_to_question: null`, so it does not end a `wait` on feedback either.
 
 Each question is answered once: the first answer closes it and removes the buttons from
-the message, and the bot confirms with `Recorded: <choice>`, or with `Recorded <name>'s
-answer: <choice>` for an [`answer`](#answer). Later taps get "already answered".
+the message, and the bot confirms with `Recorded: <choice>`, or with `Recorded <name>
+(<handle>)'s answer: <choice>` for an [`answer`](#answer). Later taps get "already
+answered".
 
 ### Errors
 
@@ -371,8 +378,12 @@ bots and the bot's own messages are ignored. `dedup_key: chat:message:<chat_id>:
 ```json
 { "text": "Please also update the opening hours", "message_id": 812, "chat_id": "123456789",
   "from": { "id": 987, "name": "Miro P", "username": "miro" },
-  "date": "2026-06-01T08:00:00.000Z", "reply_to": null, "reply_to_question": null }
+  "date": "2026-06-01T08:00:00.000Z", "reply_to": null, "reply_to_question": null,
+  "forwarded": false }
 ```
+
+`forwarded` is true for a message forwarded from somewhere else on Telegram: its text is
+not its sender's own words. Matrix marks no forward, so it is always `false` there.
 
 `reply_to_question` is the `correlation_id` of the open question that the message replies
 to without naming one of its options. It is `null` for any other message, and for a reply
@@ -401,13 +412,16 @@ the `wait` filter. `dedup_key: chat:reply:<chat_id>:<question message_id>`.
 ```json
 { "correlation_id": "cor_01J…", "approved": true, "choice": "Approve", "text": "Approve",
   "from": { "id": 987, "name": "Miro P", "username": "miro" },
-  "message_id": 815, "chat_id": "123456789", "answer_message_id": null }
+  "message_id": 815, "chat_id": "123456789", "answer_message_id": null, "ref": null }
 ```
 
 `approved` is true when the chosen option is the first one, so with custom options such
 as `[Deploy now, Tomorrow, Cancel]` you get `approved: true` for `Deploy now` and read
 `choice` for the rest. `text` is the option label, or the typed text of a reply, whose own
-id is then `answer_message_id`.
+id is then `answer_message_id`. `ref` is the `ref` of the [`answer`](#answer) call that
+recorded it, and `null` for a tap or a reply. The daemon gives a `chat.reply` that a
+[`chat` task](../tasks/chat.md#answering-questions) caused that chat's origin, so a task
+with `chat: false` neither starts nor resumes on it.
 
 ### `chat.sent`
 
@@ -466,8 +480,9 @@ the filter, or wait on `chat.reply` alone.
   list neither `send`, `ask` nor `answer`.
 - `answer` records an answer for whichever user its caller names, and `approvers` is
   checked against that user. The daemon's `chat` action names the person who wrote in
-  the chat. A `connector` step of any task can name anyone, so a task that calls
-  `answer` decides who approves.
+  the chat. A `connector` step of any task can name anyone, so whoever can start a task
+  that calls `answer` decides who approves. An agent gets `answer` only when its task
+  names it in `mcp_servers` `ops`.
 - `chat.sent` events, like `chat.message`, store what was said in the database.
 
 ## Tasks
@@ -523,7 +538,7 @@ tasks:
 |---|---|---|
 | `offset` | Telegram | the next update id to ask for; written after every handled update, so a restart does not replay |
 | `since` | Matrix | the sync token; written after every handled batch, `null` after the homeserver rejected it |
-| `pending` | both | the open questions, newest `pending_limit` kept, with their text, options, correlation id and `tap_only`; a question an `answer` closed stays, marked answered, until newer ones push it out |
+| `pending` | both | the open questions, newest `pending_limit` kept, with their text, options, correlation id and `tap_only`; a question an `answer` closed stays, marked answered, until newer ones push it out, before any open one |
 | `refs` | both | the newest 500 `ref`s of `send` and `ask`, each with its chat, message ids, number of parts, options and the hash of the message; an entry of another shape is dropped with a log line |
 
 Inspect them with `GET /v1/state/chat`. Deleting `offset` with `initial: all` replays the

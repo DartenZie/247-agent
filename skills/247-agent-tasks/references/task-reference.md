@@ -188,8 +188,8 @@ turn may use `run_task`, `emit_event`, `cancel_run`, checked in code against
 `tasks`/`events`, `chat: false`, pauses, and `params` (no payload for a task without
 them); an emitted event also ends matching waits. In such a turn `answer_question`
 answers an open question for the one person who wrote, from the chat (approvers,
-`tap_only`, exact option, never a question a `chat: false` task waits for), as a tap
-would. A `filter` must hold for every trigger
+`tap_only`, exact option, no forward, never when the `chat.reply` would start or resume a
+`chat: false` task: it carries chat's origin), as a tap would. A `filter` must hold for every trigger
 type (`type != 'chat.message' || …`). Its `emit` events and tool effects
 carry origin `chat:<task>`. Not a sequence step. `tools` lists the tools it may use (default all, `[]` none; an unknown
 name fails validation); `inspect` lists the task name patterns its read tools see

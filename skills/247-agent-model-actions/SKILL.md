@@ -261,9 +261,11 @@ and behaviour in `docs/tasks/chat.md`; the runner in `docs/internal/chat-action.
 - `answer_question` answers an open question another task `ask`ed (the tail's
   `open_questions`, from the connector's `questions` op) when a person answers it in
   words; needs `questions` and `answer` in the manifest's `ops`. The person is the one
-  who wrote, from the chat, never the model; refused for two people in the turn, a
-  message from `oa emit`, a non-approver, `tap_only`, an inexact option, and a question
-  a `chat: false` task waits for. The resumed run publishes with chat's origin.
+  who wrote, from the chat, never the model; refused for two people in the turn
+  (unaddressed messages count; frequent in a busy group, where a tap is quicker), a
+  forwarded message, a message from `oa emit`, a non-approver, `tap_only`, an inexact
+  option, and when the `chat.reply` would start or resume a `chat: false` task. That
+  `chat.reply` carries chat's origin, and so does what the resumed run publishes.
   `tools: [...]` keeps only the named ones, `tools: []` none; give tasks a `description`.
 
 ## Budgets and the ledger

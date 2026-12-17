@@ -207,6 +207,11 @@ started; the veto treats any non-null origin as chat.
   pause before the effect ([`chat-action.md`](chat-action.md#acting)). `cancel_run` asks
   `runVetoesChat` and records `setWaitOrigin(run, chat:<task>)` before `Executor.cancel`,
   so the `task.<name>.cancelled` it causes carries the origin.
+- The answering port (`bus/chat-answer.ts`, `ctx.chatAnswer`) lets chat answer a question
+  through the connector, whose `chat.reply` comes back as a root event. The core gives
+  it the origin where it takes it in: `answerOrigin()` in `POST /v1/events` for a
+  `chat.reply` whose `ref` is a `chat` run's dedup key, from that run's connector
+  ([`chat-action.md`](chat-action.md#answering)).
 - The chat loop guard. `chatLoopReason(store, config, task, event)` (`bus/chat-loop.ts`)
   keeps a `chat` task from starting on an event that has, among itself and its
   ancestors, a `chat.sent` (a post, an event turn's report included, would come back

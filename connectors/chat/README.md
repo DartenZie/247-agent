@@ -35,7 +35,9 @@ the poll loop's backoff, and `chat.sent`, `ref` (repeats, races, a restart, a lo
 event re-emitted, the bound), splitting with a resume after a failed part, `typing` and
 `tap_only`, and the `answer` op: answered as a tap, every refusal changing nothing, a
 repeated `ref` (also after a restart), a tap and an answer at once, a stop between the
-record and the `chat.reply` finished by the repeat or the next tap, and `questions`. `matrix-bot.test.ts` does the same for Matrix against a fake
+record and the `chat.reply` finished by the repeat or the next tap (the confirmation
+too), answered questions evicted before open ones, the confirmation's name escaped,
+`forwarded`, and `questions`. `matrix-bot.test.ts` does the same for Matrix against a fake
 homeserver behind `fetch`: alias resolution, reactions and text replies as answers,
 ignored edits and encrypted rooms, the `since` cursor, a limited timeline's gap filled from `/messages`, a rejected
 `since` token, a retried batch and the 429 wait, plus the ref-derived transaction ids
