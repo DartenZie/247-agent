@@ -336,6 +336,18 @@ skill, and `oa validate`, a start and a reload refuse it. A file the daemon does
 such as an environment file beside a unit, is protected only by not being listed. The
 checks and the race they close are in [`chat-action.md`](chat-action.md#skills).
 
+## Comparing a configuration someone else wrote
+
+`oa diff` is what a person reads before approving a configuration change, often one an
+`agent` action wrote. It treats both trees as untrusted: it parses nothing that leads out
+of a tree, never follows a symlink while it lists files, never opens the secrets file or
+the credentials directory, never prints a value that may be a secret, and quotes and
+escapes every name, path and value it prints, so text in a tree cannot pass for its own
+lines. Permissions are compared by effect on each tree's tasks with the acting port's own
+functions (`actions/chat-allow.ts`), so a new task that an old allowlist pattern matches,
+or a default that loosens an action without its own setting, shows as widened. The rules
+and where they live are in [`config.md`](config.md#comparing-two-configurations).
+
 ## Invariants a change must keep
 
 - Nothing that runs as the daemon's uid executes untrusted content outside a sandbox.
@@ -350,6 +362,10 @@ checks and the race they close are in [`chat-action.md`](chat-action.md#skills).
   grammar keeps that rule.
 - The API gains no secrets endpoint and no authentication substitute for the uid
   boundary.
+- A new permission field of the `chat` action gets a row in `CHAT_PERMISSIONS`
+  (`config/compare-chat.ts`), and a new setting that loosens an action gets a row in
+  `EFFECTIVE` (`config/compare.ts`), so `oa diff` reports it as widened rather than as
+  a bare change.
 - Only the core sets an event's `origin`: no API body, connector message or manifest
   field carries one, and every new way to publish a child event goes through
   `publishEvent`, which inherits it.

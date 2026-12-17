@@ -17,8 +17,8 @@ works, `oa --json run hello` is an unknown command.
 | Code | When |
 |---|---|
 | 0 | the command did what it was asked |
-| 1 | the daemon or the run reported a failure: the socket is unreachable, the daemon answered an error other than 400, `run --wait` ended in any status but `succeeded`, `runs show` of a `failed` run, `reload` was refused, `health` is not `ok`, `connector restart` left the connector not `up`, `validate` found a problem, `dry-run` failed |
-| 2 | usage: an unknown command or flag, a missing argument, an unreadable or invalid JSON file, no arguments at all, or the daemon answered 400 (a bad event type, pattern or `--since`) |
+| 1 | the daemon or the run reported a failure: the socket is unreachable, the daemon answered an error other than 400, `run --wait` ended in any status but `succeeded`, `runs show` of a `failed` run, `reload` was refused, `health` is not `ok`, `connector restart` left the connector not `up`, `validate` found a problem, `diff` found a configuration invalid or loading a file from outside its directory, `dry-run` failed |
+| 2 | usage: an unknown command or flag, a missing argument, an unreadable or invalid JSON file, no arguments at all, a tasks file or manifest given to `diff` instead of an `agent.yaml`, or the daemon answered 400 (a bad event type, pattern or `--since`) |
 | 141 | the program reading the output closed the pipe (`oa runs list \| head -1`): `oa` stops at its next write, without a message. A shell reports the same status for a program that SIGPIPE ends |
 
 An unreachable socket prints `cannot connect to the daemon at <path> (<code>). Is
@@ -60,6 +60,140 @@ either.
 
 Exit 1 when any file has a problem, 2 with no arguments. Warnings do not change the
 exit code; [Tasks reference](task.md#what-oa-validate-checks-on-a-tasks-file) lists what they flag.
+
+### `oa diff <old> <new> [options]`
+
+Compares two configurations and prints what changed, for a person who reviews or
+approves a change, also one an agent wrote. `<old>` and `<new>` are each an `agent.yaml`
+or the directory that holds it. The daemon does not need to run.
+
+Each configuration is validated first, as `oa validate` does it. When one is invalid,
+`oa diff` prints its problems on stderr, each line starting with `old:` or `new:`, and
+exits 1.
+
+| Flag | Meaning | Default |
+|---|---|---|
+| `--json` | print the comparison as JSON | off |
+| `--max-chars <n>` | text only: stop before `n` characters (at least 200), at the end of a line, and end with a line that says what was left out | no limit |
+
+Output: the first line counts the changes by level, then one line for each change, with
+its level, what it is about, and what changed:
+
+```
+5 widened, 4 changed, 1 narrowed
+widened   chat task "assistant": run_task may now start "backup_db"
+widened   chat task "assistant": the read tools now show "backup_db"
+widened   secret "backup_token": newly referenced, by task "backup_home"
+widened   agent.yaml: defaults.sandbox: runs without a sandbox now (was bwrap)
+widened   task "backup_home": action.sandbox: runs without a sandbox now (was bwrap) (from defaults.sandbox)
+changed   task "assistant": changed: action.events
+changed   task "backup_db": added: trigger manual; runs shell (sandbox none)
+changed   task "backup_home": changed: action.env
+changed   file "prompts/assistant.md": changed (prompt of task "assistant")
+narrowed  chat task "assistant": emit_event no longer publishes "deploy.*"
+```
+
+Here the new configuration adds the task `backup_db`, which the chat task's unchanged
+pattern `backup_*` now lets it start, sets `defaults.sandbox` to `none`, gives
+`backup_home` a new secret and takes `deploy.*` out of the chat task's `events`. Two
+configurations without a difference print `no changes`. When the secrets file, the
+database, the socket or the agent work directory lies in the directory, a last line says
+that it was not compared:
+
+```
+-         not compared: "secrets.yaml", the secrets file, never read
+```
+
+| Level | Meaning |
+|---|---|
+| `widened` | the new configuration may do something that the old one could not. These lines come first |
+| `changed` | any other difference: a task or connector added, removed or changed, a setting, a file |
+| `narrowed` | the new configuration may no longer do something that the old one could |
+
+What it compares:
+
+| Subject | What it reports |
+|---|---|
+| `chat task` | the tasks that `run_task` may start, the event types that `emit_event` may publish, the tasks whose runs the events from chat can start (also several hops later) and whose waits they can end, the tools that the model is offered, the tasks that the read tools show, a chat task added or removed. Permissions are compared by what they allow in each configuration: a new task that an unchanged pattern such as `backup_*` now matches is `widened`. A field of the action that `oa diff` does not know is reported as `changed` |
+| `task` | added, removed, or changed with the paths of the parts that changed; `chat: false` removed; `tap_only` removed from a question that a `connector` step asks; an `agent` step's tool kinds, `bash_allow` commands, `mcp_servers` ops, `unasked_execute` and `post` gates; the sandbox of each `shell` step, budgets and tool-call limits, with the value from `defaults` when the step sets none of its own |
+| `secret` | a secret name that a task, connector or provider now references; never a value |
+| `agent.yaml` | each setting that changed, with its old and new value. A raised or removed budget or limit is `widened`, and so are `defaults.sandbox` set to `none` and `metrics.listen` opened beyond the loopback address |
+| `connector` | added, removed, or changed with the paths that changed; its `ops`, its sandbox binds and network allowlist |
+| `file` | a prompt, a schema or a skill file that the configuration refers to; every other file in the directory that was added, removed or changed; a symlink |
+
+What you can rely on:
+
+- A value that may be a secret is never printed. A change to a task or a connector
+  names the paths that changed, not their values. In `agent.yaml`, `headers`, `api_key`
+  and a URL with a user name or password show `(value not shown)`.
+- The secrets file of the `file` backend is never read, and neither are the database,
+  the socket and the agent work directory when they lie in the directory. The last
+  lines list them as `not compared`.
+- Names, paths and values from the configurations are in double quotes. Line breaks,
+  control characters and invisible formatting characters in them are printed as escapes
+  such as `\n` or `\u{202e}`, so text in a configuration cannot start a line of its own
+  or pass for a line of `oa diff`.
+- A path that differs only because the two configurations lie in different directories
+  is not a change. Neither is a task moved to another tasks file, a manifest moved into
+  `agent.yaml`, or a changed comment.
+- `oa diff` never follows a symlink when it lists the files. A symlink that leads out of
+  the directory is `widened`. A tasks file or manifest that lies outside the directory of
+  its `agent.yaml`, or leads out of it through a symlink, is not read, and `oa diff` exits
+  1. Write those paths relative to the directory, as the `agent.yaml` that the installer
+  writes does: in a copy of `/etc/247-agent`, `tasks: /etc/247-agent/tasks.d` leads out of
+  the copy. A skill directory written as a path outside the directory is checked as `oa
+  validate` checks it, but not compared.
+- The order of the lines is stable: by level, then chat, symlinks and paths outside the
+  directory, secrets, `agent.yaml`, connectors, tasks, files.
+
+A trigger `filter` is not evaluated: a task that a filter would turn away still counts
+as one that events from chat can start. A pause is not part of the configuration and
+does not count either. The `.git` directory is not compared, and files past the first
+20000 in a directory are reported as not compared.
+
+With `--max-chars`, the summary line stays first and the widened lines follow, so they
+are the last to be left out. The last line says how many lines were left out, and how
+many of each level. For the example above, `--max-chars 400` keeps three changes and
+ends with:
+
+```
+… shortened: 7 of 10 lines left out (2 widened, 4 changed, 1 narrowed); oa diff without --max-chars prints them all
+```
+
+`--json` prints:
+
+```json
+{
+  "changed": true,
+  "counts": { "widened": 5, "changed": 4, "narrowed": 1 },
+  "changes": [
+    {
+      "level": "widened",
+      "section": "chat",
+      "kind": "chat.start",
+      "subject": "chat task \"assistant\"",
+      "message": "run_task may now start \"backup_db\"",
+      "task": "assistant",
+      "items": ["backup_db"]
+    }
+  ],
+  "tasks": { "added": ["backup_db"], "removed": [], "changed": ["assistant", "backup_home"] },
+  "connectors": { "added": [], "removed": [], "changed": [] },
+  "secrets": { "added": ["backup_token"], "removed": [] },
+  "not_compared": []
+}
+```
+
+`changes` holds every change in the order of the text output; one is shown here. A
+change can also have `connector`, `secret`, `file`, `path`, and `items`: the names that
+a set change added or removed. `kind` is a stable code such as `chat.start`,
+`task.added` or `secret.reference`. `not_compared` lists `{file, reason}`.
+
+Exit 0 when both
+configurations were compared, whether or not anything changed; 1 when one of them is
+invalid, cannot be read, or loads a file from outside its directory; 2 with fewer or more
+than two configurations, a tasks file or manifest instead of an `agent.yaml`, or
+`--max-chars` with `--json` or below 200.
 
 ### `oa run <task> [options]`
 

@@ -14,7 +14,7 @@ agents load on every turn; this file is the human one.
 | [`agent-action.md`](agent-action.md) | you touch the agent runner, the ACP client, the permission policy, the tool bridge, workspaces or transcripts |
 | [`chat-action.md`](chat-action.md) | you touch the chat runner, its window, its tools, fixed messages or `defaults.chat` |
 | [`connectors.md`](connectors.md) | you touch the supervisor, the connector protocol, the SDK, the poller, `managed_by: systemd`, or a bundled connector |
-| [`config.md`](config.md) | you touch the config schemas, loading, `oa validate` cross-checks or reload |
+| [`config.md`](config.md) | you touch the config schemas, loading, `oa validate` cross-checks, `oa diff` or reload |
 | [`store.md`](store.md) | you touch a table, a migration or retention |
 | [`security.md`](security.md) | you touch sandboxing, secrets or anything on the trust boundary |
 | [`packaging.md`](packaging.md) | you touch `bin/`, `scripts/`, `packaging/`, `.github/` or the version |

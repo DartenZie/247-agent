@@ -26,6 +26,7 @@ failure, 2 usage.
 
 ```
 oa validate <file>...                          # tasks files, manifests, agent.yaml (follows references)
+oa diff <old> <new> [--json] [--max-chars n]   # compare two agent.yaml (or their dirs): widened permissions first, no secret values; exit 1 if a tree is invalid
 oa run <task> [--event f.json] [--type t] [--correlation id] [--wait] [--json]
 oa emit <type> [payload.json|-] [--source s] [--dedup-key k] [--parent evt] [--correlation id] [--json]   # warns when no task would run
 oa runs ls [--status s] [--task t] [-n N] [--json]   # newest runs: id, task, status, created, duration, error
