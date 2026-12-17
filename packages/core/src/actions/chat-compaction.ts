@@ -1,6 +1,7 @@
 import { parseDuration } from '../config/duration.js';
 import { errorMessage } from '../errors.js';
 import { BudgetExceededError } from '../llm/errors.js';
+import { supportsEffort } from '../llm/models.js';
 import type { LlmCall } from '../llm/types.js';
 import { redact, redactions } from '../secrets/redact.js';
 import type { ConversationEntry, ConversationRecord } from '../store/conversations.js';
@@ -282,7 +283,7 @@ export async function compact(
     system: SUMMARY_PROMPT,
     input: summaryInput(conv.summary, plan.folded, undelivered),
     maxTokens: SUMMARY_MAX_TOKENS,
-    effort: 'low',
+    ...(supportsEffort(c.summary_model) ? { effort: 'low' as const } : {}),
     maxUsd: settings.maxUsd,
     taskDailyUsd: settings.taskDailyUsd,
   };
@@ -293,7 +294,7 @@ export async function compact(
     system: call.system,
     input: call.input,
     max_tokens: call.maxTokens,
-    effort: call.effort,
+    ...(call.effort === undefined ? {} : { effort: call.effort }),
   });
   const hide = [...(ctx.redactions ?? []), ...redactions(ctx.secrets)].sort(
     (a, b) => b[0].length - a[0].length,

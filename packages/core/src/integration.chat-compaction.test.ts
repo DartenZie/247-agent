@@ -253,6 +253,7 @@ describe('compaction', () => {
     const call = rig.model.requests[0]?.req;
     expect(call?.model).toBe('claude-haiku-4-5');
     expect(call?.system).toBe(SUMMARY_PROMPT);
+    expect(call?.effort).toBeUndefined(); // Haiku 4.5 takes no effort
     const doc = JSON.parse(call?.input ?? '{}') as {
       previous_summary: unknown;
       entries: { from: string; text: string }[];
@@ -475,6 +476,7 @@ describe('the conversation API', () => {
       system: rig.model.requests[0]?.req.system,
       input: rig.model.requests[0]?.req.input,
     });
+    expect(summaryCall).not.toHaveProperty('effort');
     // No secret is kept: the tool result was redacted in the entry, the block when stored.
     const stored = JSON.stringify(inputs);
     expect(stored).not.toContain(API_KEY);
