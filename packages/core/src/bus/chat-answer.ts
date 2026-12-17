@@ -14,6 +14,7 @@
  * holds for whatever it starts or resumes, also what changed since the check here.
  */
 import type { ChatActionConfig } from '../actions/chat.js';
+import { confirmsTask } from '../actions/chat-confirm.js';
 import { callConnector } from '../actions/chat-tools.js';
 import type { ConnectorClients } from '../actions/types.js';
 import type { TaskConfig } from '../config/schema.js';
@@ -43,6 +44,8 @@ export type ChatAnswerRefusal =
   | 'invalid_option'
   /** The `chat.reply` would start or resume a task with `chat: false`. */
   | 'vetoed'
+  /** The `chat.reply` would start a task the action's `confirm` names. */
+  | 'needs_confirmation'
   /** The connector refused (approvers, answered meanwhile, …). */
   | 'refused'
   /** The connector has no `questions` or `answer` op, or its manifest does not list it. */
@@ -365,11 +368,23 @@ export function bindChatAnswer(
       .tasks.find((t) => t.outcome === 'skipped' && t.reason === 'chat_veto');
     const waits = dispatcher.matchingWaits(event);
     const vetoedWait = waits.find((w) => w.vetoed);
-    const task = vetoedTask?.task ?? vetoedWait?.task;
-    if (task !== undefined) {
+    const vetoed = vetoedTask?.task ?? vetoedWait?.task;
+    if (vetoed !== undefined) {
       throw new ChatAnswerError(
         'vetoed',
-        `the answer would ${vetoedTask === undefined ? 'resume a run of' : 'start'} task "${task}", which has chat: false: chat never causes that. Ask the person to tap the question's button.`,
+        `the answer would ${vetoedTask === undefined ? 'resume a run of' : 'start'} task "${vetoed}", which has chat: false: chat never causes that. Ask the person to tap the question's button.`,
+      );
+    }
+    // What chat causes starts a task under `confirm` (pinned or current) only through
+    // run_task and a tap; the dispatcher holds the reply too (`chatConfirmReason`).
+    const pinned = chatAction((store.runs.config(run.id) as TaskConfig | undefined) ?? task);
+    const current = deps.config().byName.get(task.name)?.config;
+    const confirm = [pinned?.confirm ?? [], (current && chatAction(current)?.confirm) ?? []];
+    const confirmed = dispatcher.wouldStart(event).find((name) => confirmsTask(confirm, name));
+    if (confirmed !== undefined) {
+      throw new ChatAnswerError(
+        'needs_confirmation',
+        `the answer would start task "${confirmed}", which this chat's confirm names: it starts from chat only through run_task and a tap on its confirmation. Ask the person to tap the question's button.`,
       );
     }
     return waits.length;

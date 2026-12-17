@@ -786,6 +786,129 @@ describe('answer_question', () => {
   });
 });
 
+describe('answer_question and the confirmation tap', () => {
+  /** A chat.reply as the connector emits it, under `ref`, from `source`. */
+  const replyFor = async (
+    r: Rig,
+    q: { message_id: number; correlation_id: string; choice: string },
+    ref: string | null,
+    n: number,
+  ): Promise<EventRecord> => {
+    const res = await r.api.emit({
+      type: 'chat.reply',
+      source: 'chat',
+      correlation_id: q.correlation_id,
+      dedup_key: `test:confirm-reply:${String(n)}`,
+      payload: {
+        correlation_id: q.correlation_id,
+        approved: q.choice === 'Start' || q.choice === 'Publish',
+        choice: q.choice,
+        text: q.choice,
+        from: { id: 7, name: 'Miro', username: null },
+        message_id: q.message_id,
+        chat_id: '42',
+        answer_message_id: null,
+        ref,
+      },
+    });
+    if (res.status !== 'inserted') {
+      throw new Error('duplicate reply');
+    }
+    return res.event;
+  };
+
+  it('refuses an answer whose chat.reply would start a task under confirm, and the dispatcher holds it too', async () => {
+    const r = new Rig({
+      script: answering,
+      action: 'tasks: [ship], confirm: [ship]',
+      tasks: `
+  - name: ship
+    trigger: { kind: event, type: chat.reply, filter: "payload.choice == 'Publish'" }
+    action: { kind: shell, cmd: [echo, ship] }`,
+    });
+    rig = r;
+    await r.boot();
+    const { run, message_id } = await r.ask('approve');
+    await r.say(`answer ${String(message_id)} Publish`);
+    const [turn] = await r.finished(1);
+    expect(lastToolResult(r).content).toMatch(/"ship".*confirm.*tap/);
+    expect(await r.calls('answer')).toEqual([]);
+    expect(await r.events('chat.reply')).toEqual([]);
+    expect((await r.api.getRun(run.id)).status).toBe('waiting');
+
+    // A chat.reply that chat caused (the assistant run's ref) starts no task under its
+    // confirm; the same reply from a tap (no ref) does.
+    const q = { message_id: 9001, correlation_id: 'cor_other', choice: 'Publish' };
+    const caused = await replyFor(r, q, `chat:${turn?.id ?? ''}:toolu_9`, 1);
+    expect(caused.origin).toBe('chat:assistant');
+    await r.settled();
+    expect(await r.runs('ship')).toEqual([]);
+    const tapped = await replyFor(r, q, null, 2);
+    expect(tapped.origin).toBeNull();
+    await until(async () => (await r.runs('ship')).length === 1);
+  });
+
+  it("never takes an answer with chat's origin as the tap, and shows the open confirmation as tap_only", async () => {
+    const script: ConverseScript = (req) => {
+      const last = req.messages.at(-1);
+      const done = last?.role === 'user' && last.content.some((p) => p.type === 'tool_result');
+      if (!done && personText(req) === 'start ship2') {
+        return fakeConverseResponse({
+          toolCalls: [{ id: 'toolu_start', name: 'run_task', input: { task: 'ship2' } }],
+        });
+      }
+      return answering(req);
+    };
+    const r = new Rig({
+      script,
+      action: 'tasks: [ship2], confirm: [ship2], confirm_timeout: 10s',
+      tasks: `
+  - name: ship2
+    trigger: { kind: manual }
+    action: { kind: shell, cmd: [echo, ship2] }`,
+    });
+    rig = r;
+    await r.boot();
+    await r.say('start ship2');
+    await until(async () => (await r.calls('ask')).some((c) => c.args.tap_only === true));
+    const asked = (await r.calls('ask')).find((c) => c.args.tap_only === true);
+    const q = {
+      message_id: Number(asked?.result.message_id),
+      correlation_id: asked?.args.correlation_id as string,
+      choice: 'Start',
+    };
+    const [held] = await r.runs();
+    await until(async () => (await r.api.getRun(held?.id ?? '')).status === 'waiting');
+
+    // A Start that chat caused: chat's origin, so it is not the tap.
+    const caused = await replyFor(r, q, `chat:${held?.id ?? ''}:toolu_9`, 1);
+    expect(caused.origin).toBe('chat:assistant');
+    await new Promise((done) => setTimeout(done, 300));
+    await r.daemon?.core.executor.idle();
+    const wait = await r.api.getRun(held?.id ?? '');
+    expect(wait.status).toBe('waiting');
+    expect(await r.runs('ship2')).toEqual([]);
+
+    // Nobody tapped: the turn ends, the question stays open in the chat.
+    await r.finished(1);
+    expect(await r.runs('ship2')).toEqual([]);
+    await r.say('answer first Start');
+    await r.finished(2);
+    const req = r.model.converses.findLast((c) => personText(c.req) === 'answer first Start')?.req;
+    expect(req === undefined ? [] : openQuestions(req)).toEqual([
+      expect.objectContaining({ message_id: q.message_id, tap_only: true }),
+    ]);
+    expect(lastToolResult(r).content).toMatch(/tap-only/);
+    expect(await r.calls('answer')).toEqual([]);
+    expect(await r.runs('ship2')).toEqual([]);
+    // The model is told that only a person's tap answers it.
+    expect(JSON.stringify(req?.system)).toMatch(/"tap_only\\": true only a person's tap answers/);
+    expect(req?.tools.find((t) => t.name === 'answer_question')?.description).toMatch(
+      /tap_only question, which only a person's tap on its button answers/,
+    );
+  });
+});
+
 describe('answer_question across a restart', () => {
   it('reports the first outcome when the daemon stops between the answer and its recorded result', async () => {
     const r = new Rig({ script: answering });

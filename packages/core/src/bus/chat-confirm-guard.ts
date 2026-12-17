@@ -5,6 +5,10 @@
  * pinned and the current lists; this guard holds for the configuration the dispatch itself
  * uses, so no reload between the two lets one through. Waits are not starts: such an event
  * still ends the waits it matches.
+ *
+ * The `chat.reply` of a question a chat turn answered in a person's words comes from the
+ * connector, not from the task, and carries the chat's origin (`answerOrigin`,
+ * `bus/chat-answer.ts`): it counts as published by that chat task. A tap's has no origin.
  */
 import { listsTask } from '../actions/chat-allow.js';
 import type { EventRecord } from '../store/types.js';
@@ -13,20 +17,33 @@ import { chatOrigin } from './origin.js';
 
 const LIFECYCLE = /^task\.[a-z][a-z0-9_]*\.(succeeded|failed|cancelled)$/;
 
+/** The chat task that published `event` from a turn, by name, or undefined. */
+function publishedBy(event: EventRecord): string | undefined {
+  if (event.source.startsWith('task:')) {
+    return LIFECYCLE.test(event.type) ? undefined : event.source.slice('task:'.length);
+  }
+  // An answer's chat.reply: only the core sets this origin on a connector's chat.reply.
+  return event.type === 'chat.reply' && event.origin?.startsWith('chat:') === true
+    ? event.origin.slice('chat:'.length)
+    : undefined;
+}
+
 /**
  * Why `event` must start no run of `task`, or undefined: the event is one the chat task
- * `<c>` published from a turn (source `task:<c>`, origin `chat:<c>`, not its run's outcome)
- * and `<c>`'s `confirm` names `task`.
+ * `<c>` published from a turn (source `task:<c>`, origin `chat:<c>`, not its run's outcome),
+ * or the `chat.reply` of a question `<c>` answered (origin `chat:<c>`), and `<c>`'s `confirm`
+ * names `task`.
  */
 export function chatConfirmReason(
   config: CompiledConfig,
   task: string,
   event: EventRecord,
 ): string | undefined {
-  if (!event.source.startsWith('task:') || LIFECYCLE.test(event.type)) {
+  const name = publishedBy(event);
+  if (name === undefined) {
     return undefined;
   }
-  const chat = config.byName.get(event.source.slice('task:'.length))?.config;
+  const chat = config.byName.get(name)?.config;
   if (
     chat?.action.kind !== 'chat' ||
     event.origin !== chatOrigin(chat.name) ||

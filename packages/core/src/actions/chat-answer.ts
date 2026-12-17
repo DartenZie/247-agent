@@ -46,7 +46,7 @@ function shown(q: OpenQuestion, turn: ChatTurn, ctx: ActionContext): JsonValue {
 const answerQuestion: ChatTool = defineChatTool({
   name: 'answer_question',
   description:
-    "Answer an open question (open_questions in the context) for the person who wrote to you, when their message clearly answers it, such as \"yes, publish it\". option must be exactly one of the question's options. The daemon records the answer under that person's name, and the chat shows which option was recorded. It refuses a tap_only question, a person who may not answer, a question that guards a task chat may not touch, and a turn in which several people wrote: then tell the person to tap the question's button. When the message could mean more than one option, ask instead of answering.",
+    "Answer an open question (open_questions in the context) for the person who wrote to you, when their message clearly answers it, such as \"yes, publish it\". option must be exactly one of the question's options. The daemon records the answer under that person's name, and the chat shows which option was recorded. It refuses a tap_only question, which only a person's tap on its button answers (the confirmation run_task posts is one), a person who may not answer, a question that guards a task chat may not touch, and a turn in which several people wrote: then tell the person to tap the question's button. When the message could mean more than one option, ask instead of answering.",
   input: z.strictObject({
     message_id: z
       .union([z.number().int(), z.string().min(1).max(200)])
