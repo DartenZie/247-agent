@@ -85,11 +85,11 @@ widened   chat task "assistant": run_task may now start "backup_db"
 widened   chat task "assistant": the read tools now show "backup_db"
 widened   secret "backup_token": newly referenced, by task "backup_home" (shell step)
 widened   agent.yaml: defaults.sandbox: runs without a sandbox now (was bwrap)
-widened   task "backup_db": added: trigger manual; runs shell commands without a sandbox; runs "backup db"; chat task "assistant" can start it with run_task
+widened   task "backup_db": added: trigger manual; runs shell commands without a sandbox; runs "backup db"; chat task "assistant" can start it with run_task; in full: {"action":{"cmd":["backup","db"],"kind":"shell","result":"text_stdout"},"concurrency":1,"name":"backup_db","trigger":{"kind":"manual"}}
 widened   task "backup_home": now runs shell commands without a sandbox
 widened   task "deploy": now runs shell commands without a sandbox
 widened   task "notify": now runs shell commands without a sandbox
-changed   task "backup_home": action: a shell step changed: env; needs reading: runs "backup home"; env "TOKEN"
+changed   task "backup_home": action.env: unset → {"TOKEN":"${secrets.backup_token}"}; needs reading
 changed   file "prompts/assistant.md": content changed, needs reading (prompt of task "assistant")
 narrowed  chat task "assistant": emit_event no longer publishes "deploy.*"
 narrowed  chat task "assistant": events chat causes no longer start runs of "notify"
@@ -110,42 +110,52 @@ in the directory, or a skill outside it:
 
 | Level | Meaning |
 |---|---|
-| `widened` | the new configuration may do something that the old one could not, or something `oa diff` cannot judge as safe: a changed connector `exec`, extra `bwrap` arguments, another secrets backend. These lines come first |
-| `changed` | any other difference. A difference that only reading can judge, such as a command, a prompt, a filter or a template, says `needs reading` and comes first among the changed lines |
-| `narrowed` | the new configuration may no longer do something that the old one could |
+| `widened` | the new configuration may do something that the old one could not, or something `oa diff` cannot judge as safe: a changed connector `exec`, extra `bwrap` arguments, a changed `post` gate, another secrets backend. These lines come first |
+| `changed` | any other difference. A difference that only reading can judge, such as a command, a prompt, a filter or a template, says `needs reading` and comes first among the changed lines. A task, a step or a secret reference that went away is `changed` with `needs reading`, not `narrowed`: what it did may have been a check |
+| `narrowed` | the new configuration may no longer do something that the old one could, and `oa diff` knows that this restricts it |
 
 What it compares:
 
 | Subject | What it reports |
 |---|---|
-| `chat task` | the tasks that `run_task` may start, the event types that `emit_event` may publish, the tasks whose runs the events from chat can start (also several hops later) and whose waits they can end, the tools that the model is offered, the tasks that the read tools show, the tasks that start without a confirmation tap, a chat task added, removed or moved to another connector, and its settings: `system`, `system_file`, `model`, limits and budgets with the values from `defaults.chat`. Permissions are compared by what they allow in each configuration: a new task that an unchanged pattern such as `backup_*` now matches is `widened`. A field of the action that `oa diff` does not know is reported as `changed` |
-| `task` | what the task can do, over all its steps wherever they are, with the values from `defaults` applied: the event types it starts on and whether it has a filter; each `shell` step's sandbox, binds, network and extra arguments; each `agent` step's connector, tool kinds, `bash_allow` commands, `mcp_servers` ops, `unasked_execute`, worktree and `post` gates; each connector op it calls; each question that may be answered in words; each wait; each file a model reads. Moving a step changes none of them. Also each step's command, prompt, input or arguments, shown with what may be a secret masked; budgets, tool-call limits, the timeout and retries; `chat: false` removed. A new task lists all it can do and says whether chat can start it, or `chat cannot start it` |
-| `secret` | each place a secret name goes: a task's step, a connector, a provider; never a value |
+| `chat task` | the tasks that `run_task` may start, the event types that `emit_event` may publish, the tasks whose runs the events from chat can start (also several hops later) and whose waits they can end, the tools that the model is offered, the tasks that the read tools show, the tasks that start without a confirmation tap, a chat task added, removed or moved to another connector, and its settings: `system`, `system_file`, `model`, `confirm_timeout`, limits and budgets with the values from `defaults.chat`. Permissions are compared by what they allow in each configuration: a new task that an unchanged pattern such as `backup_*` now matches is `widened`. A task under `confirm` counts as one that events from chat start only through events that the routing publishes, since `emit_event` refuses an event that would start it. A field of the action that `oa diff` does not know is `changed`, not classified, with its old and new value |
+| `task` | what each step can do, with the values from `defaults` applied: the event types the task starts on and whether it has a filter; a `shell` step's sandbox, binds, network and extra arguments (`--unshare-*` arguments narrow, others widen); an `agent` step's connector, tool kinds, `bash_allow` commands, `mcp_servers` ops, `unasked_execute`, worktree and `post` gates; each connector op it calls; each question that may be answered in words; each wait; each file a model reads. These are compared step by step, so a power that moves from one step to another shows, and a step that only moved is not reported. A `post` gate is a command that runs without a sandbox, as the daemon user, over what the agent wrote: one added, changed or removed is `widened`. An agent that moves to another connector is one line, `widened` only when the other connector is less confined. New or looser `trigger.params` of a task that chat can start are `widened`, since chat now supplies that input. An op that acts in the name of any user its caller names, such as the chat connector's `answer`, is `widened` with a text that says so wherever it is newly named. A new task or step is shown in full |
+| `secret` | each place a secret name goes: a step of a task, with its position in the task, a `post` gate (`post gate, unsandboxed`), a connector, a provider; never a value |
 | `agent.yaml` | each setting that changed, with its old and new value, masked. A raised or removed budget or limit is `widened`, and so are `defaults.sandbox` loosened, `metrics.listen` opened beyond the loopback address, a provider's `base_url` on another host, and any change of `secrets` |
-| `connector` | added with what it runs, removed, or changed with the paths that changed; its `exec`, `env`, `ops`, sandbox, and for a chat connector `approvers` and `allowed_chat_ids` |
+| `connector` | added with what it runs and its `config`, removed, or changed: its `exec`, `env`, `ops`, `emits`, sandbox, and each value of `config` that changed. `widened` also: for a chat connector `approvers` and `allowed_chat_ids` loosened; for the webhook connector a listen address beyond the loopback address, a route added or checked by a weaker `verify` kind; more `emits` |
 | `file` | each file that the configuration refers to, compared by the content the daemon reads: a prompt, a result schema, a skill directory, a script that a `shell` step names, a program that a manifest runs; every other file in the directory that was added, removed or changed, its executable bit included; a symlink |
 
 What you can rely on:
 
-- A value that may be a secret is masked as `***`: the user name and password and every
-  query value in a URL, the value of a flag, variable or header whose name looks like a
-  key, token, secret, password or authorization, and the value of `--setenv`. A
-  `${secrets.name}` template is a name and stays visible. A change to a connector's
-  `config` names the paths that changed, not their values.
+- Every value of a task, a manifest or `agent.yaml` that changed is shown with its old
+  and new value, unless a line above says what it does. Such a line says `needs reading`.
+  A value longer than 300 characters is shown from just before where the two differ, and
+  says how much of it is shown.
+- Masking is best effort. A value that may be a secret is masked as `***`: the user name
+  and password, every query value and a token in the path of a URL, the value of a flag,
+  variable or header whose name looks like a key, token, secret, password, PAT or
+  authorization, the password flags of common commands such as `curl -u` or `mysql -p`,
+  also inside a `sh -c` string, the value of `--setenv`, and text shaped like a well-known
+  token such as `ghp_…` or `AKIA…`. What a command does is never masked: `$(…)`,
+  backticks, `$VAR`, `<`, `>` and `|` stay visible, and only the literal text between
+  them is masked. A `${secrets.name}` template is a name and stays visible. A credential
+  written into a configuration does not belong there: refer to it as `${secrets.name}`.
 - The secrets file of the `file` backend is never read, and neither are the database
   and the socket. A configured file that is one of them, or lies in `.git`, is `widened`
-  and not read. The last lines list them as `not compared`.
+  and not read; when the old configuration referred to it too, it is only listed. A file
+  that a command names, also inside a `sh -c` string, counts as configured. The last
+  lines list them as `not compared`.
 - A file that cannot be read is reported as `cannot be read: not compared`, never as
   unchanged. Every file is compared by its whole content.
 - Names, paths and values from the configurations are in double quotes. Line breaks,
   control characters and invisible formatting characters in them are printed as escapes
   such as `\n` or `\u{202e}`, so text in a configuration cannot start a line of its own
-  or pass for a line of `oa diff`. A command or prompt longer than 300 characters is cut
-  and says so.
-- A path that differs only because the two configurations lie in different directories
-  is not a change. Neither is a task moved to another tasks file, a manifest moved into
-  `agent.yaml`, or a changed comment. A change to a task that does not change what it
-  can do, such as two steps swapped, is `changed`, with `no change in what it can do`.
+  or pass for a line of `oa diff`.
+- A path that differs only because the two configurations lie in different directories,
+  or only in how it is written, such as `./a/` for `a`, is not a change. Neither is a task
+  moved to another tasks file, a manifest moved into `agent.yaml`, or a changed comment.
+  When the only change to a task is the order of steps that are otherwise equal, it is
+  `changed`, with `no change in what it can do`.
 - `oa diff` never follows a symlink when it lists the files. A symlink that leads out of
   the directory is `widened`, and so is a configured file that lies outside it. A tasks
   file or manifest that lies outside the directory of its `agent.yaml`, leads out of it
