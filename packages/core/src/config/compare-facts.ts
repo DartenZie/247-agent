@@ -17,6 +17,7 @@ import { canonical, quote, quoteList, quoteLong, type ChangeLevel } from './comp
 import { maskArgv, maskDeep, maskText, maskValue, secretName } from './compare-mask.js';
 import { isInsideDir, modelFiles, type ConfigTree } from './compare-tree.js';
 import type { ConnectorConfig } from './connector.js';
+import { EXPLICIT_GRANT_OPS } from './crosscheck.js';
 import type { TaskConfig } from './schema.js';
 import { taskActions, type TaskAction } from './walk.js';
 
@@ -131,7 +132,23 @@ function grantedOps(
   if (ops.length > 0) {
     return ops;
   }
-  return manifest === undefined || manifest.ops.length === 0 ? ['*'] : manifest.ops;
+  // A grant of every op leaves out the ops that only a grant naming them reaches.
+  const explicit = explicitOps(manifest);
+  return manifest === undefined || manifest.ops.length === 0
+    ? ['*']
+    : manifest.ops.filter((op) => !explicit.includes(op));
+}
+
+/** The ops of a bundled connector that act in the name of whoever the caller names. */
+export function explicitOps(manifest: ConnectorConfig | undefined): readonly string[] {
+  return EXPLICIT_GRANT_OPS[manifest?.exec?.[0] ?? ''] ?? [];
+}
+
+/** What a text about op `op` of `manifest` adds when the op acts in anyone's name. */
+export function inAnyName(op: string, manifest: ConnectorConfig | undefined): string {
+  return explicitOps(manifest).includes(op)
+    ? ', which acts in the name of any user its caller names'
+    : '';
 }
 
 const ofKey =
@@ -321,10 +338,12 @@ function agentFacts(
         text:
           op === '*'
             ? `lets ${on} call every op of connector ${quote(g.connector)}`
-            : `lets ${on} call ${quote(op)} of connector ${quote(g.connector)}`,
+            : `lets ${on} call ${quote(op)} of connector ${quote(g.connector)}${inAnyName(op, manifests.get(g.connector))}`,
         src: ['mcp_servers'],
         items: [g.connector, op],
-        ...(op === '*' ? {} : { coveredBy: ofKey(`mcp:${g.connector}:*`) }),
+        ...(op === '*' || explicitOps(manifests.get(g.connector)).includes(op)
+          ? {}
+          : { coveredBy: ofKey(`mcp:${g.connector}:*`) }),
       });
     }
   }
@@ -591,7 +610,7 @@ export function profileTask(
           key: `connector:${a.connector}:${a.op}`,
           cls: 'grant',
           kind: 'task.connector',
-          text: `calls ${quote(a.op)} of connector ${quote(a.connector)}`,
+          text: `calls ${quote(a.op)} of connector ${quote(a.connector)}${inAnyName(a.op, manifests.get(a.connector))}`,
           src: ['connector', 'op'],
           items: [a.connector, a.op],
           // A call that goes away may have been a check, a question before a deploy.

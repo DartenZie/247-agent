@@ -15,6 +15,8 @@ import { chatReach, chatSide, compareChatTask, compareVeto, startable } from './
 import {
   argsText,
   compareFacts,
+  explicitOps,
+  inAnyName,
   narrowingArg,
   profileTask,
   type FactChange,
@@ -788,8 +790,18 @@ function compareConnectors(
       } else {
         const added = opsB.filter((x) => !opsA.includes(x));
         const removed = opsA.filter((x) => !opsB.includes(x));
-        if (added.length > 0) {
-          ops({ level: 'widened', message: `now serves ${quoteList(added)}`, items: added });
+        // An op that acts in the name of whoever its caller names gets a line of its own.
+        const anyName = explicitOps(cb);
+        for (const op of added.filter((x) => anyName.includes(x))) {
+          ops({
+            level: 'widened',
+            message: `now serves ${quote(op)}${inAnyName(op, cb)}`,
+            items: [op],
+          });
+        }
+        const plain = added.filter((x) => !anyName.includes(x));
+        if (plain.length > 0) {
+          ops({ level: 'widened', message: `now serves ${quoteList(plain)}`, items: plain });
         }
         if (removed.length > 0) {
           ops({

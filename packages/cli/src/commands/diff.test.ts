@@ -281,7 +281,7 @@ describe('oa diff', () => {
       'widened   chat task "assistant": the read tools now show "approve", "assistant", "deploy", "fix", "notify"',
     );
     expect(lines.find((l) => l.includes('the model is now offered'))).toMatch(
-      /^widened {3}chat task "assistant": the model is now offered "cancel_run", "emit_event", .*"remember"/,
+      /^widened {3}chat task "assistant": the model is now offered "answer_question", "cancel_run", "emit_event", .*"remember"/,
     );
     expect(await changes(tree(), narrow)).toContain(
       'narrowed  chat task "assistant": the read tools no longer show "approve", "assistant", "deploy", "fix", "notify"',
@@ -1303,5 +1303,60 @@ describe('oa diff: round 2 of the review', () => {
         chat('      confirm: [backup_go]\n      confirm_timeout: 10m\n'),
       ),
     ).toEqual(['changed   chat task "assistant": confirm_timeout: "5m" → "10m"']);
+  });
+
+  it('widens answer_question, and an op that acts in the name of any user', async () => {
+    const ops = edit(
+      'connectors.d/chat.yaml',
+      'ops: [send, ask, typing]',
+      'ops: [send, ask, typing, questions, answer]',
+    );
+    const tools = (list: string): string =>
+      edit(
+        'tasks.d/chat.yaml',
+        '      tasks: [backup_*]\n',
+        `      tasks: [backup_*]\n      tools: ${list}\n`,
+      );
+    expect(
+      await between(
+        { 'tasks.d/chat.yaml': tools('[run_task]') },
+        { 'tasks.d/chat.yaml': tools('[run_task, answer_question]') },
+      ),
+    ).toEqual(['widened   chat task "assistant": the model is now offered "answer_question"']);
+    expect(await between({}, { 'connectors.d/chat.yaml': ops })).toEqual([
+      'widened   connector "chat": now serves "answer", which acts in the name of any user its caller names',
+      'widened   connector "chat": now serves "questions"',
+    ]);
+    // A grant of every op does not reach "answer": only a grant that names it does.
+    const grant = (list: string): Record<string, string> => ({
+      'connectors.d/chat.yaml': ops,
+      'tasks.d/ops.yaml': edit('tasks.d/ops.yaml', 'ops: [send] }', `ops: ${list} }`),
+    });
+    expect(await between(grant('[send]'), grant('[]'))).toEqual([
+      'widened   task "fix": now lets the agent call "ask" of connector "chat"',
+      'widened   task "fix": now lets the agent call "questions" of connector "chat"',
+      'widened   task "fix": now lets the agent call "typing" of connector "chat"',
+    ]);
+    expect(await between(grant('[]'), grant('[send, answer]'))).toEqual([
+      'widened   task "fix": now lets the agent call "answer" of connector "chat", which acts in the name of any user its caller names',
+      'narrowed  task "fix": no longer lets the agent call "ask" of connector "chat"',
+      'narrowed  task "fix": no longer lets the agent call "questions" of connector "chat"',
+      'narrowed  task "fix": no longer lets the agent call "typing" of connector "chat"',
+    ]);
+    const step = edit(
+      'tasks.d/ops.yaml',
+      '    action: { kind: shell, cmd: [notify] }',
+      '    action: { kind: connector, connector: chat, op: answer, args: { option: Publish } }',
+    );
+    expect(
+      (
+        await between(
+          { 'connectors.d/chat.yaml': ops },
+          { 'connectors.d/chat.yaml': ops, 'tasks.d/ops.yaml': step },
+        )
+      )[0],
+    ).toBe(
+      'widened   task "notify": now calls "answer" of connector "chat", which acts in the name of any user its caller names',
+    );
   });
 });
