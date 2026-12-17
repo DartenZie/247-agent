@@ -11,7 +11,10 @@ get <ns> <key>          one value as JSON; exit 1 when the key is not set
 set <ns> <key> <json>   write a value; a text that is not JSON is stored as a string
 rm <ns> <key>           delete a key; exit 1 when it was not set
 
-A chat conversation's remembered notes are the namespace chat_notes_<conversation id>.
+A value that starts with "-" goes last, after the options and "--":
+  oa state set ns key --json -- -1
+A chat conversation's remembered notes are the namespace chat_notes_<conversation id>;
+the id is conversation.id in the result of a turn of the chat task (oa runs show <id>).
 
 options:
   --json                print the response as JSON

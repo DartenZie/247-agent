@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { ChatAction } from './chat.js';
 import type { ChatTurn } from './chat-extension.js';
 import { CHAT_EXTENSIONS, chatToolNames } from './chat-registry.js';
+import { CHAT_TOOL_NAMES } from './chat-tool-names.js';
 import { testContext } from './testing.js';
 
 const turn: ChatTurn = {
@@ -21,18 +22,9 @@ describe('the chat registry', () => {
     }
   });
 
-  it('names each tool once', () => {
+  it('names each tool once, and exactly the names validation knows', () => {
     const all = CHAT_EXTENSIONS.flatMap((e) => e.toolNames ?? []);
     expect(new Set(all).size).toBe(all.length);
-    expect(chatToolNames()).toEqual(
-      expect.arrayContaining([
-        'forget',
-        'get_run',
-        'list_runs',
-        'list_tasks',
-        'remember',
-        'search_history',
-      ]),
-    );
+    expect(chatToolNames()).toEqual(CHAT_TOOL_NAMES);
   });
 });

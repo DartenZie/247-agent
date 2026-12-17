@@ -8,9 +8,15 @@ import type { JsonValue } from './types.js';
  * (`ctx.notes`), never through the store.
  */
 
+/**
+ * What every notes namespace starts with. No task's `state_updates` may write there
+ * (`oa validate`): a template would put an event's text in front of the model as a note.
+ */
+export const NOTES_PREFIX = 'chat_notes_';
+
 /** The state namespace of a conversation's notes. */
 export function notesNamespace(conversationId: number): string {
-  return `chat_notes_${String(conversationId)}`;
+  return `${NOTES_PREFIX}${String(conversationId)}`;
 }
 
 /** One note as stored: any JSON, since a person may have edited it through the API. */

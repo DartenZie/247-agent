@@ -9,8 +9,14 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { afterEach, describe, expect, it } from 'vitest';
+import { z } from 'zod';
 
+import type { ChatExtension } from './actions/chat-extension.js';
+import { CHAT_EXTENSIONS } from './actions/chat-registry.js';
+import { createChatRunner } from './actions/chat.js';
+import { defineChatTool } from './actions/chat-tools.js';
 import { ApiClient } from './api/client.js';
+import { defaultRunners } from './core.js';
 import { startDaemon, type Daemon } from './daemon.js';
 import { converseParams } from './llm/anthropic.js';
 import { fakeConverseResponse, fakeProviderFactory, type FakeProvider } from './llm/testing.js';
@@ -39,7 +45,7 @@ connectors:
     exec: [node, ${FIXTURES}fake-chat.ts]
     emits: [chat.reply, chat.sent]
     ops: [send, ask, typing]
-    config: { emit_sent: true, delay_ms: 10, chat_id: "42", auto_reply: false }
+    config: { emit_sent: true, delay_ms: 10, chat_id: "42", allowed_chat_ids: ["43"], auto_reply: false }
 `;
 
 const tasksYaml = (action: string): string => `
@@ -114,19 +120,32 @@ class Rig {
   lines: string[] = [];
   private next = 100;
 
-  constructor(plan: Plan, action = '') {
+  constructor(
+    plan: Plan,
+    action = '',
+    private readonly extensions?: ChatExtension[],
+    custom?: (req: ConverseRequest) => ConverseResponse,
+  ) {
     writeFileSync(join(this.dir, 'agent.yaml'), agentYaml);
     writeFileSync(join(this.dir, 'tasks.yaml'), tasksYaml(action));
     writeFileSync(join(this.dir, 'keys.yaml'), 'anthropic_api_key: "sk-ant-test-0123456789"\n', {
       mode: 0o600,
     });
-    this.model = fakeProviderFactory(undefined, undefined, undefined, script(plan));
+    this.model = fakeProviderFactory(undefined, undefined, undefined, custom ?? script(plan));
   }
 
   async boot(): Promise<void> {
     this.daemon = await startDaemon({
       configFile: join(this.dir, 'agent.yaml'),
       llmFactories: { anthropic: this.model.factory },
+      ...(this.extensions === undefined
+        ? {}
+        : {
+            runners: {
+              ...defaultRunners,
+              chat: createChatRunner({ extensions: [...CHAT_EXTENSIONS, ...this.extensions] }),
+            },
+          }),
       log: createLogger({ level: 'debug', sink: (l) => this.lines.push(l) }),
     });
     this.api = new ApiClient({ socketPath: this.daemon.config.socket });
@@ -144,16 +163,16 @@ class Rig {
   }
 
   /** A person writes in the chat, and the turn it starts finishes. */
-  async say(text: string): Promise<RunRecord> {
+  async say(text: string, chat = '42'): Promise<RunRecord> {
     this.next += 1;
     const res = await this.api.emit({
       type: 'chat.message',
       source: 'chat',
-      dedup_key: `chat:message:42:${String(this.next)}`,
+      dedup_key: `chat:message:${chat}:${String(this.next)}`,
       payload: {
         text,
         message_id: this.next,
-        chat_id: '42',
+        chat_id: chat,
         from: { id: 7, name: 'Miro', username: 'miro' },
         date: new Date().toISOString(),
       },
@@ -310,7 +329,7 @@ describe('chat read tools', () => {
     await rig.say('what tasks?');
     expect(JSON.parse(await rig.lastPosted())).toEqual({
       tasks: [
-        { name: 'assistant', description: null, trigger: 'event', paused: false },
+        { name: 'assistant', trigger: 'event', events: ['chat.message'], paused: false },
         {
           name: 'site_build',
           description: 'Builds the web site and uploads it.',
@@ -363,6 +382,116 @@ describe('chat read tools', () => {
   });
 });
 
+describe('chat read tools across conversations', () => {
+  it("get_run shows another chat's turn without its reply, what started it or its result", async () => {
+    const plan: Plan = {};
+    rig = new Rig(plan);
+    await rig.boot();
+    const other = await rig.say('my test results are private', '43');
+    const own = await rig.say('hello');
+    expect([other.status, own.status]).toEqual(['succeeded', 'succeeded']);
+    plan['the other chat?'] = [call('get_run', { id: other.id })];
+    plan['my own turn?'] = [call('get_run', { id: own.id })];
+    plan['what is going on?'] = [call('list_runs', { status: 'active' })];
+
+    await rig.say('the other chat?');
+    const shown = await rig.lastPosted();
+    const view = JSON.parse(shown) as Record<string, unknown>;
+    expect(view).toMatchObject({ id: other.id, task: 'assistant', status: 'succeeded' });
+    expect(view).not.toHaveProperty('result');
+    expect(view).not.toHaveProperty('started_by');
+    expect(view).not.toHaveProperty('output');
+    expect(view.left_out).toMatch(/another conversation/);
+    expect(shown).not.toMatch(/private|"43"/);
+
+    await rig.say('my own turn?');
+    const mine = JSON.parse(await rig.lastPosted()) as Record<string, unknown>;
+    expect(mine).toMatchObject({ id: own.id, started_by: { event: 'chat.message' } });
+    expect(mine.result).toMatch(/"reply":"ok"/);
+
+    const asking = await rig.say('what is going on?');
+    const active = JSON.parse(await rig.lastPosted()) as { runs: Record<string, unknown>[] };
+    expect(active.runs).toEqual([
+      expect.objectContaining({ id: asking.id, status: 'running', this_turn: true }),
+    ]);
+  });
+});
+
+describe('the frozen tools of a turn', () => {
+  it('runs only a call the frame offered that the live set still has', async () => {
+    let offered = ['wait_go'];
+    const waitTool = defineChatTool({
+      name: 'wait_go',
+      description: 'Waits for go.',
+      input: z.strictObject({}),
+      execute: (_input, ctx) =>
+        ctx.resumed !== undefined
+          ? Promise.resolve({ resumed: true })
+          : ctx.park({ type: 'test.go', timeoutMs: 60_000, on_timeout: 'fail' }, {}),
+    });
+    let ran = 0;
+    const lateTool = defineChatTool({
+      name: 'late',
+      description: 'Was not there when the turn began.',
+      input: z.strictObject({}),
+      execute: () => {
+        ran += 1;
+        return Promise.resolve('ran');
+      },
+    });
+    const gated: ChatExtension = {
+      name: 'gated',
+      tools: () => [waitTool, lateTool].filter((t) => offered.includes(t.name)),
+    };
+    // Park first; once resumed, call `late`, which the frame never offered.
+    const parkThenLate = (req: ConverseRequest): ConverseResponse => {
+      const done = results(req);
+      if (done.length === 0) {
+        return fakeConverseResponse({ toolCalls: [call('wait_go')] });
+      }
+      return done[0]?.includes('resumed') === true
+        ? fakeConverseResponse({ toolCalls: [call('late')] })
+        : fakeConverseResponse({ text: done.join('\n') });
+    };
+    rig = new Rig({}, '', [gated], parkThenLate);
+    await rig.boot();
+    await rig.api.emit({
+      type: 'chat.message',
+      source: 'chat',
+      payload: {
+        text: 'go',
+        message_id: 1,
+        chat_id: '42',
+        from: { id: 7, name: 'Miro', username: 'miro' },
+        date: new Date().toISOString(),
+      },
+    });
+    const api = rig.api;
+    await until(async () =>
+      (await api.listRuns({ task: 'assistant' })).some((r) => r.status === 'waiting'),
+    );
+    offered = ['wait_go', 'late'];
+    await api.emit({ type: 'test.go', source: 'api', payload: {} });
+    await until(async () =>
+      (await api.listRuns({ task: 'assistant' })).some((r) => TERMINAL.includes(r.status)),
+    );
+    const [run] = await api.listRuns({ task: 'assistant' });
+    expect(ran).toBe(0);
+    expect(run?.result).toMatchObject({
+      tool_calls: [
+        { name: 'wait_go', outcome: 'ok' },
+        { name: 'late', outcome: 'unknown' },
+      ],
+    });
+    const shown = rig.model.converses.map((c) => c.req.tools.map((t) => t.name));
+    expect(shown).toHaveLength(3);
+    for (const names of shown) {
+      expect(names).toContain('wait_go');
+      expect(names).not.toContain('late');
+    }
+  });
+});
+
 describe('the tools list', () => {
   it('offers only the listed tools, and none at all with a valid request over earlier tool calls', async () => {
     rig = new Rig({ 'what tasks?': [call('list_tasks')] }, 'tools: [list_tasks, get_run]');
@@ -385,6 +514,7 @@ describe('the tools list', () => {
     expect(params.tools).toBeUndefined();
     expect(JSON.stringify(params.messages)).not.toMatch(/"type":"tool_(use|result)"/);
     expect(JSON.stringify(params.messages)).toContain('[tool call list_tasks: {}]');
+    expect(JSON.stringify(params.messages)).toContain('[tool result: \\"{\\\\\\"tasks');
   });
 
   it('refuses a reload that names an unknown tool', async () => {

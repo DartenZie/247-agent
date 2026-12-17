@@ -117,6 +117,17 @@ describe('Task schema: emit, retry, state_updates and templates', () => {
     ]);
   });
 
+  it("refuses state_updates into a chat's notes, which would put an event's text in front of the model", () => {
+    expect(
+      issues({ ...base, state_updates: { 'chat_notes_7.menu': '${event.payload.text}' } }),
+    ).toEqual([
+      expect.stringMatching(
+        /^state_updates\.chat_notes_7\.menu: "chat_notes_\*" holds a chat's notes/,
+      ),
+    ]);
+    expect(issues({ ...base, state_updates: { 'chat_notesx.a': 1 } })).toEqual([]);
+  });
+
   it('checks templates inside the action and refuses whole-object secrets', () => {
     expect(issues({ ...base, action: { kind: 'shell', cmd: ['${ event[ }'] } })).toEqual([
       expect.stringMatching(/^action: invalid JMESPath/),

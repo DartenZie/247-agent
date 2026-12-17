@@ -1,3 +1,4 @@
+import { isChatTask } from '../bus/origin.js';
 import type { CompiledConfig } from '../bus/matcher.js';
 import type { AttemptRecord } from '../store/attempts.js';
 import type { Store } from '../store/store.js';
@@ -13,10 +14,14 @@ import type { WaitRecord } from '../store/waits.js';
 export interface InspectPort {
   /** The tasks of the active configuration, in config order. */
   tasks(): InspectTask[];
-  /** Runs of the named tasks, newest first; `limit` is capped at 100. */
+  /**
+   * The newest runs, newest first: of every task (`tasks` undefined) or of those named, in
+   * any status or in those named; `limit` is capped at 100. Bounded by the (task, status)
+   * pairs asked for, whatever the store holds (`RunStore.recent`).
+   */
   runs(filter: {
-    tasks: readonly string[];
-    status?: RunStatus | undefined;
+    tasks?: readonly string[] | undefined;
+    statuses?: readonly RunStatus[] | undefined;
     limit: number;
   }): RunRecord[];
   /** One run with what explains it; undefined when the store has no such run. */
@@ -28,6 +33,13 @@ export interface InspectTask {
   description: string | null;
   trigger: 'cron' | 'event' | 'manual';
   paused: boolean;
+  /** A `chat` task: its runs hold a conversation's text. */
+  chat: boolean;
+  /** Cron: the schedule and when it fires next. */
+  schedule: string | null;
+  next_fire: string | null;
+  /** Event: the types or patterns the trigger names. */
+  types: string[] | null;
 }
 
 export interface RunDetail {
@@ -38,26 +50,59 @@ export interface RunDetail {
   wait: WaitRecord | undefined;
   /** The event that started it; undefined when retention removed it. */
   trigger: EventRecord | undefined;
+  /**
+   * A run of a `chat` task, by the task's current definition, else the one the run was
+   * pinned to; a run of a removed task with no pinned definition counts as one too, since
+   * whether it holds a conversation's text cannot be told.
+   */
+  chat: boolean;
 }
 
-/** The port over the store and the configuration current at each call (a reload changes it). */
-export function bindInspect(store: Store, config: () => CompiledConfig): InspectPort {
+function chatRun(run: RunRecord, config: CompiledConfig, pinned?: unknown): boolean {
+  const task = config.byName.get(run.task);
+  if (task !== undefined) {
+    return isChatTask(task.config);
+  }
+  if (pinned === undefined) {
+    return true;
+  }
+  const action: unknown =
+    pinned !== null && typeof pinned === 'object' ? (pinned as { action?: unknown }).action : null;
+  return (
+    action !== null && typeof action === 'object' && (action as { kind?: unknown }).kind === 'chat'
+  );
+}
+
+/**
+ * The port over the store and the configuration current at each call (a reload changes
+ * it). `nextFire` is the cron scheduler's next tick of a task.
+ */
+export function bindInspect(
+  store: Store,
+  config: () => CompiledConfig,
+  nextFire: (task: string) => Date | null = () => null,
+): InspectPort {
   return {
     tasks: () =>
-      config().tasks.map((t) => ({
-        name: t.name,
-        description: t.config.description ?? null,
-        trigger: t.kind,
-        paused: store.pauses.pausedAt(t.name) !== undefined,
-      })),
-    runs: (filter) =>
-      filter.tasks.length === 0
-        ? []
-        : store.runs.list({
-            tasks: filter.tasks,
-            status: filter.status,
-            limit: Math.min(Math.max(filter.limit, 1), 100),
-          }),
+      config().tasks.map((t) => {
+        const trigger = t.config.trigger;
+        return {
+          name: t.name,
+          description: t.config.description ?? null,
+          trigger: t.kind,
+          paused: store.pauses.pausedAt(t.name) !== undefined,
+          chat: isChatTask(t.config),
+          schedule: trigger.kind === 'cron' ? trigger.schedule : null,
+          next_fire: trigger.kind === 'cron' ? (nextFire(t.name)?.toISOString() ?? null) : null,
+          types:
+            trigger.kind === 'event'
+              ? trigger.type !== undefined
+                ? [trigger.type]
+                : [...(trigger.type_any ?? [])]
+              : null,
+        };
+      }),
+    runs: (filter) => store.runs.recent(filter),
     run: (id) => {
       const run = store.runs.getById(id);
       if (run === undefined) {
@@ -69,6 +114,7 @@ export function bindInspect(store: Store, config: () => CompiledConfig): Inspect
         attempts: store.attempts.listByRun(run.id),
         wait: wait?.outcome === null ? wait : undefined,
         trigger: store.events.getById(run.event_id),
+        chat: chatRun(run, config(), store.runs.config(run.id)),
       };
     },
   };

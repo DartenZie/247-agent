@@ -225,9 +225,11 @@ history holds, the adapter sends a valid request:
   sent as one.
 - A request without tools (a `chat` action whose `tools` list leaves none) sends every
   earlier tool call as a text block `[tool call <name>: <input JSON>]` after the turn's
-  text, every result as `[tool result: <content>]` (`(error)` when it is one), and no
-  thinking: the API refuses `tool_use` and `tool_result` blocks in a request without tool
-  definitions. Only the history changes form; nothing is answered as not run.
+  text, every result as `[tool result: <content as a JSON string>]` (`(error)` when it is
+  one), and no thinking: the API refuses `tool_use` and `tool_result` blocks in a request
+  without tool definitions. The content is JSON-encoded so a result cannot close the
+  bracket and pass for a message of the conversation. Only the history changes form;
+  nothing is answered as not run.
 - Cache marks become `cache_control: {type: 'ephemeral'}` on the last block of each marked
   system block or sent turn that can carry one: not a thinking block, and not a blank text
   block. A mark on a user message merged with the next moves to the end of the merged turn.

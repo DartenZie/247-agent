@@ -5,6 +5,7 @@ import type { ConversationEntry } from '../store/conversations.js';
 import type { JsonValue } from '../store/types.js';
 import type { ChatExtension, ChatTurn } from './chat-extension.js';
 import { localIso } from './chat-inspect.js';
+import { MEMORY_TOOLS } from './chat-tool-names.js';
 import {
   capText,
   ChatToolError,
@@ -12,7 +13,6 @@ import {
   type ChatTool,
   type ChatToolContext,
 } from './chat-tools.js';
-import { MAX_WINDOW_ENTRIES } from './chat-window.js';
 import type { ActionContext } from './types.js';
 
 /**
@@ -42,8 +42,19 @@ function noteText(value: JsonValue): string {
 }
 
 /**
+ * What a note counts against `NOTES_CHARS`: its key and its text (cut to `NOTE_CHARS`) as
+ * the notes block writes them, JSON-escaped, with the colon and comma between. `remember`
+ * and `notesBlock` count alike, so the block's data stays within `NOTES_CHARS` plus a
+ * constant whatever the state API stored.
+ */
+function noteSize(key: string, text: string): number {
+  return JSON.stringify(key).length + JSON.stringify(capText(text, NOTE_CHARS)).length + 2;
+}
+
+/**
  * The notes as the model reads them, sorted by key: each cut to `NOTE_CHARS`, and only as
- * many as fit `NOTES_CHARS` together, whatever a person stored through the API.
+ * many as fit `NOTES_CHARS` together, whatever a person stored through the API. A key
+ * `remember` would not accept is left out and counted as such.
  */
 export function notesBlock(notes: readonly StoredNote[]): string | undefined {
   if (notes.length === 0) {
@@ -54,11 +65,12 @@ export function notesBlock(notes: readonly StoredNote[]): string | undefined {
   let left = 0;
   for (const n of [...notes].sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0))) {
     const text = capText(noteText(n.value), NOTE_CHARS);
-    if (total + text.length > NOTES_CHARS) {
+    const size = NOTE_KEY.test(n.key) ? noteSize(n.key, text) : Infinity;
+    if (total + size > NOTES_CHARS) {
       left += 1;
       continue;
     }
-    total += text.length;
+    total += size;
     shown[n.key] = text;
   }
   const data = { from: 'notes', notes: shown, ...(left === 0 ? {} : { left_out: left }) };
@@ -83,7 +95,7 @@ const noteKey = z
 
 const remember = defineChatTool({
   name: 'remember',
-  description: `Writes down a fact or preference to keep beyond the recent messages, under a key; a key written again replaces its note. Use it when a person asks you to remember something, or states a lasting preference or decision. Every note is shown to you from the next turn on. One fact per note, at most ${String(NOTE_CHARS)} characters; all notes together at most ${String(NOTES_CHARS)}.`,
+  description: `Writes down a fact or preference to keep beyond the recent messages, under a key; a key written again replaces its note. Use it when a person asks you to remember something, or states a lasting preference or decision. Every note is shown to you from the next turn on. One fact per note, at most ${String(NOTE_CHARS)} characters; all notes together, keys included, at most about ${String(NOTES_CHARS)}.`,
   input: z.strictObject({
     key: noteKey,
     note: z.string().trim().min(1).max(NOTE_CHARS).describe('The fact, in a sentence.'),
@@ -95,9 +107,9 @@ const remember = defineChatTool({
     const id = t.turn.conversation.id;
     const others = notes
       .list(id)
-      .filter((n) => n.key !== input.key)
-      .reduce((sum, n) => sum + Math.min(noteText(n.value).length, NOTE_CHARS), 0);
-    if (others + input.note.length > NOTES_CHARS) {
+      .filter((n) => n.key !== input.key && NOTE_KEY.test(n.key))
+      .reduce((sum, n) => sum + noteSize(n.key, noteText(n.value)), 0);
+    if (others + noteSize(input.key, input.note) > NOTES_CHARS) {
       throw new ChatToolError(
         `the notes are full (${String(others)} of ${String(NOTES_CHARS)} characters): forget a note first, or shorten this one`,
       );
@@ -162,28 +174,17 @@ function writtenAt(e: ConversationEntry): string | null {
   return localIso(typeof date === 'string' ? date : e.ts);
 }
 
-/**
- * The newest entry the model already reads in full: everything after the last answer of
- * another run is this turn's, the message that asks included.
- */
-function answeredUpto(t: ChatToolContext): number {
-  const recent = t.action.conversations?.entries(t.turn.conversation.id, {
-    last: MAX_WINDOW_ENTRIES,
-  });
-  const last = (recent ?? []).findLast((e) => {
-    const c = e.content;
-    const final = c !== null && typeof c === 'object' && !Array.isArray(c) && c.final === true;
-    return e.role === 'assistant' && e.run_id !== t.action.run.id && final;
-  });
-  return last?.id ?? 0;
-}
-
 const searchHistory = defineChatTool({
   name: 'search_history',
   description:
-    'Searches the whole conversation, the oldest messages included, for words: case and diacritics are ignored and each word matches as the start of a word; a message must hold all of them. Returns who wrote each match and when (local time), best match first. Use it when someone refers to something said earlier that you do not see in the recent messages.',
+    'Searches the messages of the whole conversation, the oldest included, for words: case and diacritics are ignored and each word matches as the start of a word; a message must hold all of them. Returns who wrote each match and when (local time), best match first. Use it when someone refers to something said earlier that you do not see in the recent messages. Search in the chat\'s language with one to three word beginnings (such as "zaloh" for any form of "záloha"); with no match, retry with fewer or other words.',
   input: z.strictObject({
-    query: z.string().trim().min(1).max(200).describe('A few distinctive words.'),
+    query: z
+      .string()
+      .trim()
+      .min(1)
+      .max(200)
+      .describe("One to three word beginnings, in the chat's language."),
     limit: z.number().int().min(1).max(20).default(8).describe('How many matches, at most.'),
   }),
   maxResultChars: 8000,
@@ -192,17 +193,19 @@ const searchHistory = defineChatTool({
     if (conversations === undefined) {
       throw new Error('no conversation store');
     }
-    const upto = answeredUpto(t);
+    // Messages only, from before this turn: never the message that asks.
     const matches = conversations
-      .search(t.turn.conversation.id, input.query, { limit: 50 })
-      .filter((e) => e.id <= upto && (e.text ?? '').trim() !== '')
+      .search(t.turn.conversation.id, input.query, {
+        limit: input.limit,
+        messages_only: true,
+        before_run: t.action.run.id,
+      })
       .flatMap((e) => {
         const who = author(e);
         return who === undefined
           ? []
           : [{ ...who, at: writtenAt(e), text: capText(e.text ?? '', MATCH_CHARS) }];
-      })
-      .slice(0, input.limit);
+      });
     return Promise.resolve({ matches });
   },
 });
@@ -214,7 +217,7 @@ function memoryTools(turn: ChatTurn): ChatTool[] {
 
 export const chatMemory: ChatExtension = {
   name: 'memory',
-  toolNames: ['remember', 'forget', 'search_history'],
+  toolNames: MEMORY_TOOLS,
   tools: (turn) => memoryTools(turn),
   system: (turn, _action, ctx) => {
     const block =

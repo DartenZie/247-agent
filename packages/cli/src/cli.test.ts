@@ -668,6 +668,15 @@ describe('oa state', () => {
     expect(JSON.parse(out[0] ?? '')).toMatchObject({
       entries: [{ key: 'limits', value: { max: 3 } }],
     });
+    // A value that starts with "-" goes after "--"; without it, it is an unknown option.
+    const sock = daemon.config.socket;
+    expect(
+      await main(['state', 'set', 'chat_notes_1', 'delta', '--socket', sock, '--', '-1'], io),
+    ).toBe(0);
+    out = [];
+    expect(await oa('state', 'get', 'chat_notes_1', 'delta')).toBe(0);
+    expect(out).toEqual(['-1']);
+    expect(await oa('state', 'set', 'chat_notes_1', 'delta', '-1')).toBe(2);
     expect(await oa('state', 'get', 'chat_notes_1')).toBe(2);
     expect(await oa('state', 'frob')).toBe(2);
   });

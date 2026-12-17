@@ -157,7 +157,8 @@ export const NOT_RUN = 'This tool call was not run.';
  *   its text and tool calls; a turn left with no blocks is skipped.
  * - A request without tools sends every tool call and result as text and no thinking: the
  *   API refuses tool blocks without tool definitions (a `chat` action whose `tools` list
- *   leaves none, in a conversation that called tools before).
+ *   leaves none, in a conversation that called tools before). A result's content goes as a
+ *   JSON string, a call's input as JSON.
  * - The caller's cache marks become `cache_control` breakpoints on the last block that can
  *   carry one of each marked system block or sent turn, at most four: the first mark and
  *   the last three.
@@ -325,9 +326,12 @@ function assistantBlocks(m: ConverseAssistantMessage, inLoop: boolean): Block[] 
   ];
 }
 
-/** A tool result as text, for a request without tools. */
+/**
+ * A tool result as text, for a request without tools: its content as a JSON string, so
+ * nothing in it can close the bracket and pass for text of the conversation.
+ */
 function resultText(p: Extract<UserPart, { type: 'tool_result' }>): string {
-  return `[tool result${p.isError === true ? ' (error)' : ''}: ${p.content}]`;
+  return `[tool result${p.isError === true ? ' (error)' : ''}: ${JSON.stringify(p.content)}]`;
 }
 
 /** An assistant turn as text only: its text blocks, then each tool call described. */

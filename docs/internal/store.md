@@ -9,8 +9,8 @@ migration, or retention.
 `store/db.ts` opens the file with `better-sqlite3` and sets `journal_mode = WAL`,
 `synchronous = NORMAL`, `foreign_keys = ON`, `busy_timeout = 5000`. Migrations
 (`store/migrations.ts`) run in order, all pending ones in one transaction, and set
-`PRAGMA user_version` to the number applied; sixteen ship, so a current database reads
-`user_version = 16`. A failed migration leaves the file at the version it had. A
+`PRAGMA user_version` to the number applied; seventeen ship, so a current database reads
+`user_version = 17`. A failed migration leaves the file at the version it had. A
 `user_version` above the number this build ships means a newer release migrated the file:
 `migrate` throws before it runs a migration, `openDatabase` closes the handle, and the
 daemon exits 1 with both numbers in the message. `store.transaction(fn)` is
@@ -74,8 +74,13 @@ TEXT` (the task definition the run's first attempt started with, as JSON; cleare
 the run finishes), `wait_origin TEXT` (the origin of the first event with one that ended
 a wait of the run, written by the dispatcher's `endWait`, migration 14;
 [`architecture.md`](architecture.md#chat-origin-and-the-veto)),
-`UNIQUE (task, event_id)`. Indexes `runs_task_status(task, status)`,
-`runs_status_created(status, created_at)`, `runs_event(event_id)`. Inserted by the
+`UNIQUE (task, event_id)`. Indexes `runs_task_status_created(task, status, created_at,
+id)`, `runs_task_created(task, created_at, id)`, `runs_created(created_at, id)` (migration
+17, which dropped `runs_task_status(task, status)`, a prefix of the first),
+`runs_status_created(status, created_at)`, `runs_event(event_id)`. `runs.recent({tasks?,
+statuses?, limit})` reads the newest runs with one query per (task, status) pair, each in
+index order with a `LIMIT`, and merges them: its cost does not grow with the table (a
+chat's `list_runs`). Inserted by the
 dispatcher as `queued`; status, attempt, timings, result, error, progress and config written by
 the executor. `RunRecord` leaves `progress`, `config` and `wait_origin` out; the executor
 reads them with `runs.progress(id)`, `runs.config(id)` and `runs.waitOrigin(id)`, hands the progress to the next attempt
@@ -182,7 +187,12 @@ written before it to `legacy:<id>`, as delivered.
 content, `content_rowid = 'id'`), tokenizer `unicode61 remove_diacritics 2`, kept by an
 insert and a delete trigger on the entries. Case and diacritics fold, so `zlutoucky kun`
 finds "žluťoučký kůň". `ftsQuery()` turns what a person typed into quoted prefix terms
-joined by AND, so no input is read as query syntax.
+joined by AND, so no input is read as query syntax. `search(id, query, {limit,
+messages_only, before_run})` filters in SQL before the `LIMIT`: `messages_only` keeps what
+was said in the chat (a person's message, a reply or notice, a daemon message), and
+`before_run` keeps the entries older than the first one that run read, wrote or was
+handed over. The `MATCH` runs over every conversation's index and is then narrowed to one
+conversation; that cost is accepted.
 
 ## Conversations
 

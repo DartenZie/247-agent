@@ -208,7 +208,9 @@ emit:
 
 `<namespace>.<key>: <value or template>`, written after success in the same transaction
 as the emitted events. Read back as `${state.<namespace>.<key>}` (a snapshot at run
-start). Connectors use the same store under their own name via the API.
+start). Connectors use the same store under their own name via the API. A namespace
+`chat_notes_*` holds a chat assistant's notes: `oa validate` refuses `state_updates`
+there.
 
 ## Retry semantics
 

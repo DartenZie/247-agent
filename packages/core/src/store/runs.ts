@@ -26,8 +26,6 @@ export interface NewRun {
 export interface RunFilter {
   status?: RunStatus | undefined;
   task?: string | undefined;
-  /** Only runs of these tasks (with `task`, of both). */
-  tasks?: readonly string[] | undefined;
   /** Capped at 1000; default 50. */
   limit?: number | undefined;
 }
@@ -44,6 +42,8 @@ export interface RunPatch {
 
 export class RunStore {
   private readonly db: Database;
+  /** `recent`'s queries: by neither, task, status, both; each reads an index in order. */
+  private readonly recentStmts: Statement[];
   private readonly insertStmt: Statement;
   private readonly hasActiveStmt: Statement;
   private readonly byStatusStmt: Statement;
@@ -65,6 +65,14 @@ export class RunStore {
 
   constructor(db: Database) {
     this.db = db;
+    this.recentStmts = [
+      '',
+      'WHERE task = @task ',
+      'WHERE status = @status ',
+      'WHERE task = @task AND status = @status ',
+    ].map((where) =>
+      db.prepare(`SELECT * FROM runs ${where}ORDER BY created_at DESC, id DESC LIMIT @limit`),
+    );
     this.insertStmt = db.prepare(
       `INSERT OR IGNORE INTO runs (id, task, event_id, correlation_id, status, created_at)
        VALUES (@id, @task, @event_id, @correlation_id, 'queued', @created_at)`,
@@ -149,16 +157,49 @@ export class RunStore {
       where.push('task = ?');
       params.push(filter.task);
     }
-    if (filter.tasks !== undefined) {
-      where.push('task IN (SELECT value FROM json_each(?))');
-      params.push(JSON.stringify(filter.tasks));
-    }
     const clause = where.length === 0 ? '' : `WHERE ${where.join(' AND ')} `;
     const limit = Math.min(Math.max(filter.limit ?? 50, 1), 1000);
     return this.db
       .prepare(`SELECT * FROM runs ${clause}ORDER BY created_at DESC, id DESC LIMIT ?`)
       .all(...params, limit)
       .map(rowToRun);
+  }
+
+  /**
+   * The newest `limit` runs (capped at 100), newest first: of every task (`tasks`
+   * undefined) or of the tasks named, in any status or in those named. Each (task, status)
+   * pair is one query that reads an index in order and stops at `limit`, so the cost is
+   * bounded by the pairs, not by how many runs the store holds.
+   */
+  recent(filter: {
+    tasks?: readonly string[] | undefined;
+    statuses?: readonly RunStatus[] | undefined;
+    limit: number;
+  }): RunRecord[] {
+    const limit = Math.min(Math.max(filter.limit, 1), 100);
+    const tasks: (string | undefined)[] =
+      filter.tasks === undefined ? [undefined] : [...new Set(filter.tasks)];
+    const statuses: (RunStatus | undefined)[] =
+      filter.statuses === undefined ? [undefined] : [...new Set(filter.statuses)];
+    const rows: RunRecord[] = [];
+    for (const task of tasks) {
+      for (const status of statuses) {
+        const stmt =
+          this.recentStmts[(task === undefined ? 0 : 1) + (status === undefined ? 0 : 2)];
+        rows.push(...(stmt?.all({ task, status, limit }) ?? []).map(rowToRun));
+      }
+    }
+    return rows
+      .sort((a, b) =>
+        a.created_at === b.created_at
+          ? a.id < b.id
+            ? 1
+            : -1
+          : a.created_at < b.created_at
+            ? 1
+            : -1,
+      )
+      .slice(0, limit);
   }
 
   getById(id: string): RunRecord | undefined {

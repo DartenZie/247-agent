@@ -2,7 +2,8 @@ import { z } from 'zod';
 
 import { AgentAction } from '../actions/agent.js';
 import { ChatAction } from '../actions/chat.js';
-import { chatToolNames } from '../actions/chat-registry.js';
+import { CHAT_TOOL_NAMES } from '../actions/chat-tool-names.js';
+import { NOTES_PREFIX } from '../store/chat-notes.js';
 import { ConnectorAction } from '../actions/connector.js';
 import { DecideAction } from '../actions/decide.js';
 import { LlmAction } from '../actions/llm.js';
@@ -231,6 +232,12 @@ export const Task = TaskShape.superRefine((task, ctx) => {
           path: ['state_updates', key],
           message: 'state keys are <namespace>.<key>, each [a-z0-9_-]+',
         });
+      } else if (key.startsWith(NOTES_PREFIX)) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['state_updates', key],
+          message: `"${NOTES_PREFIX}*" holds a chat's notes, which only its assistant writes`,
+        });
       }
     }
     checkTemplates(task.state_updates, ['state_updates'], ctx, { secrets: false });
@@ -265,7 +272,7 @@ export const Task = TaskShape.superRefine((task, ctx) => {
 function checkChatTask(task: z.infer<typeof TaskShape>, ctx: z.RefinementCtx): void {
   const action = task.action;
   if (action.kind === 'chat' && action.tools !== undefined) {
-    const known = chatToolNames();
+    const known = CHAT_TOOL_NAMES;
     action.tools.forEach((name, i) => {
       if (!known.includes(name)) {
         ctx.addIssue({

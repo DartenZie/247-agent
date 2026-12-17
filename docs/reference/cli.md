@@ -330,8 +330,11 @@ Reads and writes the key-value state that tasks read as `${state.<ns>.<key>}`, a
 
 `no state in <ns>` when it has none. `get` prints the value as JSON; exit 1 with
 `no state for <ns>/<key>` when the key is not set. `set` writes the value, parsed as
-JSON when it is JSON and stored as a string otherwise, and prints the key's line. `rm`
-deletes the key and prints `deleted <ns>/<key>`; exit 1 when it was not set.
+JSON when it is JSON and stored as a string otherwise, and prints the key's line; a
+value that starts with `-` goes last, after the options and `--` (`oa state set ns key
+--json -- -1`), or it is read as an option. `rm` deletes the key and prints `deleted <ns>/<key>`; exit 1 when it was not
+set. The conversation id of a chat is `conversation.id` in the result of a turn of the
+chat task (`oa runs show <id>`).
 
 ```sh
 oa state set chat_notes_3 language '"Answer in Czech."'

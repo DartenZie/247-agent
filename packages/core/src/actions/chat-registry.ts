@@ -11,7 +11,10 @@ import type { ActionRunner } from './types.js';
  */
 export const CHAT_EXTENSIONS: readonly ChatExtension[] = [chatInspect, chatMemory];
 
-/** Every tool name the extensions register: what a `chat` action's `tools` list may name. */
+/**
+ * Every tool name the extensions declare, sorted: equal to `CHAT_TOOL_NAMES`
+ * (`chat-tool-names.ts`), which validation reads (`chat-registry.test.ts`).
+ */
 export function chatToolNames(): string[] {
   return [...new Set(CHAT_EXTENSIONS.flatMap((e) => e.toolNames ?? []))].sort();
 }

@@ -91,7 +91,8 @@ wildcard. Templates are `${ <JMESPath> }`; see [Templates](../tasks/templates.md
   `wait`'s `for.filter`, and only as `secrets.<name>`, never as a whole.
 - Every `emit` type is concrete, `when` is valid JMESPath, and `each` is a single
   whole `${…}` template.
-- Every `state_updates` key follows the grammar.
+- Every `state_updates` key follows the grammar, and none is in a `chat_notes_*`
+  namespace, which holds a [`chat`](../tasks/chat.md#notes) assistant's notes.
 - A `sequence` has only `shell`, `connector`, `wait`, `llm`, `decide` and `agent`
   steps, at most one of them `agent`, each with valid `when`. The checks below for an
   `llm`, `decide` or `agent` action apply to such a step too.

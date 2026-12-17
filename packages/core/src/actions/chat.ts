@@ -779,12 +779,26 @@ class Turn {
   }
 
   /**
+   * The tools a call may run: those the turn's frame offered the model that the live set
+   * still has. A tool a reload removed, or one the model was never offered (a `tools` list
+   * changed after the frame was made), answers as an unknown tool.
+   */
+  private offered(): ReadonlyMap<string, ChatTool> {
+    const frame = this.progress.frame;
+    if (frame === undefined) {
+      return this.tools;
+    }
+    const names = new Set(frame.tools.map((t) => t.name));
+    return new Map([...this.tools].filter(([name]) => names.has(name)));
+  }
+
+  /**
    * One call. A park and a stop propagate; an error the next attempt may fix fails this one;
    * any other error goes back to the model as an `error` result, so the turn goes on.
    */
   private async execute(call: ToolCall, started: boolean): Promise<ToolCallOutcome> {
     try {
-      return await runToolCall(this.tools, call, this.toolContext(call, started));
+      return await runToolCall(this.offered(), call, this.toolContext(call, started));
     } catch (err) {
       if (
         this.parking ||
