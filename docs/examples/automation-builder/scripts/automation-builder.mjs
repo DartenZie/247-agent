@@ -1,27 +1,38 @@
 #!/usr/bin/env node
 // The deterministic half of the automation builder (docs/recipes/automation-builder.md),
-// run by the `automation_review` task in tasks.d/automation-builder.yaml. Node built-ins,
-// git and oa only. Prints one JSON object on stdout; exits 1 only on an error it did not
-// expect, after undoing a merge it made, so the task's retry runs it again.
+// run by the tasks in tasks.d/automation-builder.yaml. Node built-ins, git and oa only.
+// Always the copy in the live configuration directory, by absolute path: never the copy
+// in an agent's worktree, which the agent can write.
 //
-//   automation-builder.mjs propose --repo <dir> --branch main --run <run_id> --max-chars <n> --protect <paths>
-//       Reads the commit the agent left on branch agent/<run_id> and the commit it started
-//       from, and decides whether the change can be offered: { offer, outcome, base, commit,
-//       question, message }. Changes nothing.
+//   automation-builder.mjs check --repo <dir> --allow <dirs> --protect <paths>
+//       A `post` gate of automation_build, run in the agent's worktree after `git add`:
+//       checks what the index would commit against the commit the worktree started from,
+//       by the rules below and with `oa diff` on a checkout outside the agents' work
+//       directory. Exit 0, or 1 with the problems on stderr for the agent's next attempt.
+//   automation-builder.mjs propose --repo <dir> --branch main --run <run_id>
+//       --max-chars <n> --max-total <n> --allow <dirs> --protect <paths>
+//       Reads the commit on branch agent/<run_id> and the commit it was made on, and
+//       decides whether the change can be offered: { offer, outcome, base, commit,
+//       question, change, message }. Changes nothing.
 //   automation-builder.mjs settle --repo <dir> --branch main --run <run_id> --outcome <propose's>
-//       --base <sha> --commit <sha> --choice <Apply|Discard|''> --protect <paths>
-//       Applies exactly <commit> on Apply, or drops it: { outcome, applied, message }.
+//       --base <sha> --commit <sha> --choice <Apply|Discard|''> --allow <dirs> --protect <paths>
+//       Applies exactly <commit> on Apply, or drops it: { outcome, applied, commit, message }.
 //
-// <repo> is the configuration directory, a git work tree on <branch>. <paths> is a comma
-// separated list of paths (files or directories, relative to <repo>) that a change must not
-// touch: the builder's own files.
+// propose and settle print one JSON object on stdout and exit 1 only on an error they did
+// not expect, after undoing a merge they made, so the task's retry runs them again.
+//
+// <repo> is the configuration directory, a git work tree on <branch>. A change may touch
+// only paths below one of the comma separated directories <dirs>, none of whose
+// components starts with a dot, and none of the comma separated paths <paths> (files or
+// directories): the builder's own files.
 
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync } from 'node:fs';
+import { tmpdir, userInfo } from 'node:os';
 import { join } from 'node:path';
 import process from 'node:process';
-import { parseArgs } from 'node:util';
+import { fileURLToPath } from 'node:url';
+import { parseArgs, TextDecoder } from 'node:util';
 
 const SHA = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/;
 const RUN = /^[A-Za-z0-9_-]{1,100}$/;
@@ -31,8 +42,54 @@ const PROBLEM_LINES = 20;
 
 class Unexpected extends Error {}
 
+/**
+ * Whether a code point must be escaped to show what the text really holds: the rule of
+ * `unsafeCodePoint` in packages/core/src/text-escape.ts, which a test keeps equal to this.
+ */
+export function unsafeCodePoint(cp) {
+  return (
+    cp < 0x20 ||
+    (cp >= 0x7f && cp <= 0xa0) ||
+    cp === 0xad ||
+    cp === 0x034f ||
+    cp === 0x061c ||
+    cp === 0x115f ||
+    cp === 0x1160 ||
+    cp === 0x1680 ||
+    cp === 0x17b4 ||
+    cp === 0x17b5 ||
+    (cp >= 0x180b && cp <= 0x180f) ||
+    (cp >= 0x2000 && cp <= 0x200f) ||
+    (cp >= 0x2028 && cp <= 0x202f) ||
+    (cp >= 0x205f && cp <= 0x206f) ||
+    cp === 0x3000 ||
+    cp === 0x3164 ||
+    (cp >= 0xfe00 && cp <= 0xfe0f) ||
+    cp === 0xfeff ||
+    cp === 0xffa0 ||
+    (cp >= 0xfff9 && cp <= 0xfffb) ||
+    (cp >= 0xd800 && cp <= 0xdfff) ||
+    (cp >= 0xe0000 && cp <= 0xe0fff)
+  );
+}
+
+/** One line as it holds: every unsafe character as `\u{…}`. */
+export function visible(line) {
+  let out = '';
+  for (const ch of line) {
+    const cp = ch.codePointAt(0) ?? 0;
+    out += unsafeCodePoint(cp) ? `\\u{${cp.toString(16)}}` : ch;
+  }
+  return out;
+}
+
+/** A path or value in double quotes, for a message: `"` and `\` escaped, then made visible. */
+function quote(text) {
+  return `"${visible(text.replaceAll('\\', '\\\\').replaceAll('"', '\\"'))}"`;
+}
+
 /** git with hooks and the fsmonitor off, as the daemon runs it for agent workspaces. */
-function git(repo, args, { env, input, ok = [0] } = {}) {
+function git(repo, args, { env, input, ok = [0], buffer = false } = {}) {
   const r = spawnSync(
     'git',
     [
@@ -47,7 +104,7 @@ function git(repo, args, { env, input, ok = [0] } = {}) {
       ...args,
     ],
     {
-      encoding: 'utf8',
+      encoding: buffer ? 'buffer' : 'utf8',
       env: env ?? process.env,
       input,
       maxBuffer: 64 * 1024 * 1024,
@@ -57,7 +114,9 @@ function git(repo, args, { env, input, ok = [0] } = {}) {
     throw new Unexpected(`git: ${r.error.message}`);
   }
   if (!ok.includes(r.status)) {
-    throw new Unexpected(`git ${args[0]} failed (exit ${String(r.status)}): ${r.stderr.trim()}`);
+    throw new Unexpected(
+      `git ${args[0]} failed (exit ${String(r.status)}): ${visible(String(r.stderr).trim())}`,
+    );
   }
   return r;
 }
@@ -71,17 +130,6 @@ function oa(args, cwd) {
 }
 
 const short = (sha) => sha.slice(0, 12);
-
-/**
- * Characters that would display as nothing or as something else (controls, line and
- * paragraph separators, direction marks, zero-width and private-use characters) as
- * `\u{…}` escapes, so a line shows what it holds and cannot pass for another line.
- */
-function visible(line) {
-  return line.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Co}\p{Cn}]/gu, (c) =>
-    `\\u{${c.codePointAt(0).toString(16)}}`,
-  );
-}
 
 /** Words that name a credential, set to a literal value rather than a `${…}` template. */
 const CREDENTIAL_ASSIGNMENT =
@@ -106,77 +154,141 @@ function check(name, value, pattern) {
   return value;
 }
 
-/** The changed entries between two commits: `{ status, oldMode, newMode, path }`. */
-function changedEntries(repo, base, commit) {
-  const out = git(repo, ['diff', '--raw', '-z', '--no-renames', '--no-ext-diff', base, commit])
+/** The rules of a change: the directories it may touch and the builder's own files. */
+function rulesOf(o) {
+  const allow = parseList(o.allow);
+  if (allow.length === 0) {
+    throw new Unexpected('--allow is missing: the directories a change may touch');
+  }
+  return { live: o.repo, allow, protect: parseList(o.protect) };
+}
+
+/** The changed entries between two trees: `{ status, oldMode, newMode, blob, path }`. */
+function changedEntries(repo, oldTree, newTree) {
+  const out = git(repo, ['diff', '--raw', '-z', '--no-renames', '--no-ext-diff', oldTree, newTree])
     .stdout.split('\0')
     .filter((s) => s !== '');
   const entries = [];
   for (let i = 0; i + 1 < out.length; i += 2) {
-    const [oldMode, newMode, , , status] = out[i].slice(1).split(' ');
-    entries.push({ status, oldMode, newMode, path: out[i + 1] });
+    const [oldMode, newMode, , blob, status] = out[i].slice(1).split(' ');
+    entries.push({ status, oldMode, newMode, blob, path: out[i + 1] });
   }
   return entries;
 }
 
+/** Why `path` is outside what a change may touch, or null. */
+function pathRefusal(path, rules) {
+  if (path.split('/').some((part) => part.startsWith('.'))) {
+    return `it changes ${quote(path)}: a change touches no path with a part that starts with a dot. Change such files by hand`;
+  }
+  const hit = rules.protect.find((p) => path === p || path.startsWith(`${p}/`));
+  if (hit !== undefined) {
+    return `it changes ${quote(path)}, a file of the automation builder itself. Change the builder by hand`;
+  }
+  if (!rules.allow.some((dir) => path.startsWith(`${dir}/`))) {
+    return `it changes ${quote(path)}, outside ${rules.allow.map((d) => `${d}/`).join(', ')}. Change other files by hand`;
+  }
+  return null;
+}
+
+const UTF8 = new TextDecoder('utf-8', { fatal: true });
+
 /**
- * Why a change must not be offered or applied, in words for the chat, or null. The rules
- * hold for every change, whatever `oa diff` makes of it: the builder's own files stay as
- * they are, every changed file must be shown as text (no symlinks, submodules or binary
- * files), nothing may land on a path the repository ignores (such as the secrets file),
- * and no added line may look like a literal credential.
+ * Why the change from `oldTree` to `newTree` must not be offered or applied, in words for
+ * the chat, or null. The rules hold for every change, whatever `oa diff` makes of it: only
+ * paths the rules allow, every file a regular file of UTF-8 text (no symlinks, submodules,
+ * binary files), nothing that lands on a path the live repository ignores (such as the
+ * secrets file), no added line that looks like a literal credential, and each file written
+ * byte for byte as its lines show it (no attribute or filter that converts it on checkout).
+ * `checkoutDir` holds `newTree` as git checks it out.
  */
-function refusal(repo, base, commit, protectedPaths) {
-  const entries = changedEntries(repo, base, commit);
+function refusal(repo, oldTree, newTree, rules, checkoutDir) {
+  const entries = changedEntries(repo, oldTree, newTree);
   for (const e of entries) {
-    const hit = protectedPaths.find((p) => e.path === p || e.path.startsWith(`${p}/`));
-    if (hit !== undefined) {
-      return `it changes ${JSON.stringify(e.path)}, a file of the automation builder itself. Change the builder by hand`;
+    const why = pathRefusal(e.path, rules);
+    if (why !== null) {
+      return why;
     }
-    if (e.status !== 'D' && (e.newMode === '120000' || e.newMode === '160000')) {
-      return `it makes ${JSON.stringify(e.path)} a ${e.newMode === '120000' ? 'symbolic link' : 'submodule'}, which a chat message cannot show`;
+    if (e.status !== 'D' && e.newMode !== '100644' && e.newMode !== '100755') {
+      const what =
+        e.newMode === '120000'
+          ? 'a symbolic link'
+          : e.newMode === '160000'
+            ? 'a submodule'
+            : `mode ${e.newMode}`;
+      return `it makes ${quote(e.path)} ${what}, which a chat message cannot show`;
     }
   }
-  const present = entries.filter((e) => e.status !== 'D').map((e) => e.path);
+  const present = entries.filter((e) => e.status !== 'D');
   if (present.length > 0) {
-    const ignored = git(repo, ['check-ignore', '--no-index', '-z', '--stdin'], {
-      input: present.join('\0') + '\0',
+    const ignored = git(rules.live, ['check-ignore', '--no-index', '-z', '--stdin'], {
+      input: present.map((e) => e.path).join('\0') + '\0',
       ok: [0, 1],
     })
       .stdout.split('\0')
       .filter((s) => s !== '');
     if (ignored.length > 0) {
-      return `it writes ${JSON.stringify(ignored[0])}, a path the repository ignores, such as the secrets file`;
+      return `it writes ${quote(ignored[0])}, a path the repository ignores, such as the secrets file`;
     }
   }
-  const numstat = git(repo, ['diff', '--numstat', '-z', '--no-renames', '--no-textconv', base, commit])
-    .stdout.split('\0')
-    .filter((s) => s !== '');
-  for (const row of numstat) {
-    const [added, deleted, path] = row.split('\t');
-    if (added === '-' && deleted === '-') {
-      return `${JSON.stringify(path)} is a binary file, which a chat message cannot show`;
+  for (const e of present) {
+    const bytes = git(repo, ['cat-file', 'blob', e.blob], { buffer: true }).stdout;
+    let text;
+    try {
+      text = UTF8.decode(bytes);
+    } catch {
+      text = null;
     }
-  }
-  const diff = lineDiff(repo, base, commit);
-  for (const { file, line } of diff.added) {
-    if (
-      CREDENTIAL_ASSIGNMENT.test(line) ||
-      CREDENTIAL_SHAPE.test(line) ||
-      CREDENTIAL_IN_URL.test(line)
-    ) {
-      return `a line it adds to ${JSON.stringify(file)} looks like a literal credential. A secret belongs in the secrets backend and is named in the configuration as \${secrets.<name>}`;
+    if (text === null || text.includes('\0')) {
+      return `${quote(e.path)} is not UTF-8 text, which a chat message cannot show`;
+    }
+    let written;
+    try {
+      written = readFileSync(join(checkoutDir, e.path));
+    } catch {
+      written = null;
+    }
+    if (written === null || !written.equals(bytes)) {
+      return `git would write ${quote(e.path)} differently from what its lines show (an attribute or filter converts it)`;
+    }
+    for (const line of addedLines(repo, oldTree, newTree, e.path)) {
+      if (
+        CREDENTIAL_ASSIGNMENT.test(line) ||
+        CREDENTIAL_SHAPE.test(line) ||
+        CREDENTIAL_IN_URL.test(line)
+      ) {
+        return `a line it adds to ${quote(e.path)} looks like a literal credential. A secret belongs in the secrets backend and is named in the configuration as \${secrets.<name>}`;
+      }
     }
   }
   return null;
 }
 
+/** The lines `newTree` adds to `path` against `oldTree`. */
+function addedLines(repo, oldTree, newTree, path) {
+  const raw = git(repo, [
+    'diff',
+    '--no-color',
+    '--no-ext-diff',
+    '--no-textconv',
+    '--no-renames',
+    '--unified=0',
+    oldTree,
+    newTree,
+    '--',
+    `:(literal)${path}`,
+  ]).stdout;
+  return raw
+    .split('\n')
+    .filter((l) => l.startsWith('+') && !l.startsWith('+++ '))
+    .map((l) => l.slice(1));
+}
+
 /**
  * The change line by line, as `git diff` shows it without the blob ids and the ---/+++
- * lines (the `diff --git` line names the file), every line made visible, and the lines it
- * adds with their file.
+ * lines (the `diff --git` line names the file), every line made visible.
  */
-function lineDiff(repo, base, commit) {
+function lineDiff(repo, oldTree, newTree) {
   const raw = git(repo, [
     'diff',
     '--no-color',
@@ -184,46 +296,121 @@ function lineDiff(repo, base, commit) {
     '--no-textconv',
     '--no-renames',
     '--unified=2',
-    base,
-    commit,
+    oldTree,
+    newTree,
   ]).stdout;
   const lines = [];
-  const added = [];
-  let file = '';
   let inHeader = false;
   for (const line of raw.split('\n')) {
     if (line.startsWith('diff --git ')) {
       inHeader = true;
-      file = line.slice('diff --git '.length);
-      lines.push(visible(line));
-      continue;
-    }
-    if (inHeader) {
+    } else if (inHeader) {
       if (line.startsWith('@@')) {
         inHeader = false;
       } else if (line.startsWith('index ') || line.startsWith('--- ') || line.startsWith('+++ ')) {
         continue;
       }
-    } else if (line.startsWith('+')) {
-      added.push({ file, line: line.slice(1) });
     }
     lines.push(visible(line));
   }
   while (lines.length > 0 && lines[lines.length - 1] === '') {
     lines.pop();
   }
-  return { text: lines.join('\n'), added };
+  return lines.join('\n');
 }
 
-/** Writes the tree of `commit` into a new directory `dir`, through an index of its own. */
-function checkout(repo, commit, dir, index) {
+/** Writes `tree` into a new directory `dir` as git checks it out, through an index of its own. */
+function checkout(repo, tree, dir, index) {
   const env = { ...process.env, GIT_INDEX_FILE: index };
   mkdirSync(dir);
-  git(repo, ['read-tree', commit], { env });
+  git(repo, ['read-tree', tree], { env });
   git(repo, ['--work-tree', dir, 'checkout-index', '--all', '--force'], { env });
 }
 
-/** The commit on the agent's branch and the one it started from, or why there is none. */
+/**
+ * A temporary directory outside the agents' work directory (the system's temporary
+ * directory), removed when `fn` returns: `oa diff` refuses a tree inside that directory.
+ */
+function withTemp(fn) {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'oa-automation-')));
+  try {
+    return fn(dir);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+/** `oa diff`'s problems, without the temporary directories, made visible and cut visibly. */
+function problemLines(stderr, dirs) {
+  let text = stderr;
+  for (const d of dirs) {
+    text = text.split(`${d}/`).join('').split(d).join('.');
+  }
+  const problems = text.trimEnd().split('\n').map(visible);
+  const shown = problems.slice(0, PROBLEM_LINES);
+  const left = problems.length - shown.length;
+  return [...shown, ...(left > 0 ? [`… and ${String(left)} more lines.`] : [])];
+}
+
+/**
+ * Checks out both trees, applies the rules and runs `oa diff` on the checkouts:
+ * `{ refused }`, `{ invalid: lines }`, or `{ text, summary, lines }`.
+ */
+function examine(repo, oldTree, newTree, rules, { compare = true } = {}) {
+  return withTemp((dir) => {
+    const oldDir = join(dir, 'old');
+    const newDir = join(dir, 'new');
+    checkout(repo, newTree, newDir, join(dir, 'new.index'));
+    const why = refusal(repo, oldTree, newTree, rules, newDir);
+    if (why !== null) {
+      return { refused: why };
+    }
+    if (!compare) {
+      return {};
+    }
+    checkout(repo, oldTree, oldDir, join(dir, 'old.index'));
+    const text = oa(['diff', oldDir, newDir]);
+    if (text.status === 1) {
+      return { invalid: problemLines(text.stderr, [oldDir, newDir, dir]) };
+    }
+    if (text.status !== 0) {
+      throw new Unexpected(`oa diff exited ${String(text.status)}`);
+    }
+    const json = oa(['diff', '--json', oldDir, newDir]);
+    if (json.status !== 0) {
+      throw new Unexpected(`oa diff --json exited ${String(json.status)}`);
+    }
+    return {
+      text: problemLines(text.stdout, [oldDir, newDir, dir]).join('\n'),
+      summary: JSON.parse(json.stdout),
+      lines: lineDiff(repo, oldTree, newTree),
+    };
+  });
+}
+
+/** The gate: what the worktree's index would commit, against the commit it started from. */
+function gate(o) {
+  const rules = rulesOf(o);
+  const cwd = process.cwd();
+  const base = git(cwd, ['rev-parse', '--verify', 'HEAD^{commit}']).stdout.trim();
+  const tree = git(cwd, ['write-tree']).stdout.trim();
+  const r = examine(cwd, base, tree, rules);
+  if (r.refused !== undefined) {
+    throw new GateFailure([`This change cannot be offered: ${r.refused}.`]);
+  }
+  if (r.invalid !== undefined) {
+    throw new GateFailure(['oa diff found the configuration invalid:', ...r.invalid]);
+  }
+  return null;
+}
+
+class GateFailure extends Error {
+  constructor(lines) {
+    super(lines.join('\n'));
+  }
+}
+
+/** The commit on the agent's branch and the one it was made on, or why there is none. */
 function proposal(repo, run) {
   const ref = `refs/heads/agent/${run}`;
   const found = git(repo, ['rev-parse', '--verify', '--quiet', `${ref}^{commit}`], { ok: [0, 1] });
@@ -241,13 +428,20 @@ function proposal(repo, run) {
   return { commit, base: parents[0] };
 }
 
+/** How a person reads the change on the server, as the daemon's user. */
+function readOnServer(repo, base, commit) {
+  return `sudo -u ${userInfo().username} git -C ${repo} diff ${short(base)} ${short(commit)}`;
+}
+
 function propose(o) {
   const repo = o.repo;
   const run = check('run', o.run, RUN);
   const branch = check('branch', o.branch, BRANCH);
   const maxChars = Number(check('max-chars', o['max-chars'], /^[1-9][0-9]*$/));
+  const maxTotal = Number(check('max-total', o['max-total'] ?? '0', /^[0-9]+$/));
+  const rules = rulesOf(o);
   const p = proposal(repo, run);
-  const none = { offer: false, run_id: run, question: null };
+  const none = { offer: false, run_id: run, question: null, change: null };
   if (p.missing !== undefined) {
     return {
       ...none,
@@ -258,92 +452,82 @@ function propose(o) {
     };
   }
   const { base, commit } = p;
+  const c = short(commit);
   const ids = { ...none, base, commit };
-  const why = refusal(repo, base, commit, parseList(o.protect));
-  if (why !== null) {
+  const r = examine(repo, base, commit, rules);
+  if (r.refused !== undefined) {
     return {
       ...ids,
       outcome: 'refused',
-      message: `The automation builder's change (commit ${short(commit)}) is not offered: ${why}. Nothing was applied.`,
+      message: `The automation builder's change (commit ${c}) is not offered: ${r.refused}. Nothing was applied.`,
     };
   }
-  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'oa-automation-')));
-  try {
-    const oldDir = join(dir, 'old');
-    const newDir = join(dir, 'new');
-    checkout(repo, base, oldDir, join(dir, 'old.index'));
-    checkout(repo, commit, newDir, join(dir, 'new.index'));
-    const text = oa(['diff', oldDir, newDir]);
-    if (text.status === 1) {
-      const problems = text.stderr
-        .split(`${oldDir}/`)
-        .join('')
-        .split(`${newDir}/`)
-        .join('')
-        .trimEnd()
-        .split('\n')
-        .map(visible);
-      const shown = problems.slice(0, PROBLEM_LINES);
-      const left = problems.length - shown.length;
-      return {
-        ...ids,
-        outcome: 'invalid',
-        message: [
-          `The automation builder's change (commit ${short(commit)}) is not offered: oa diff found a configuration invalid. Nothing was applied.`,
-          ...shown,
-          ...(left > 0 ? [`… and ${String(left)} more lines.`] : []),
-        ].join('\n'),
-      };
-    }
-    if (text.status !== 0) {
-      throw new Unexpected(`oa diff exited ${String(text.status)}: ${text.stderr.trim()}`);
-    }
-    const json = oa(['diff', '--json', oldDir, newDir]);
-    if (json.status !== 0) {
-      throw new Unexpected(`oa diff --json exited ${String(json.status)}: ${json.stderr.trim()}`);
-    }
-    const summary = JSON.parse(json.stdout);
-    const lines = lineDiff(repo, base, commit).text;
-    if (summary.changed !== true && lines === '') {
-      return {
-        ...ids,
-        outcome: 'no_change',
-        message: `The automation builder made no change to the configuration (run ${run}), so there is nothing to apply.`,
-      };
-    }
+  if (r.invalid !== undefined) {
+    return {
+      ...ids,
+      outcome: 'invalid',
+      message: [
+        `The automation builder's change (commit ${c}) is not offered: oa diff found a configuration invalid. Nothing was applied.`,
+        ...r.invalid,
+      ].join('\n'),
+    };
+  }
+  if (r.summary.changed !== true && r.lines === '') {
+    return {
+      ...ids,
+      outcome: 'no_change',
+      message: `The automation builder made no change to the configuration (run ${run}), so there is nothing to apply.`,
+    };
+  }
+  const answer = `Apply merges exactly commit ${c} into ${branch}, checks it with oa validate and reloads the daemon. Discard drops it. Tap a button or reply with Apply or Discard; the assistant cannot answer this question.`;
+  const body = ['What it changes, by oa diff:', r.text, '', 'The change, line by line:', r.lines];
+  const whole = [
+    `The automation builder proposes a configuration change (run ${run}).`,
+    `Commit: ${commit}`,
+    `Made on: ${branch} at ${short(base)}`,
+    '',
+    ...body,
+    '',
+    answer,
+  ].join('\n');
+  if (whole.length <= maxChars) {
+    return { ...ids, offer: true, outcome: 'offer', question: whole, message: null };
+  }
+  const change = [
+    `Change in commit ${commit}, proposed by the automation builder (run ${run}), made on ${branch} at ${short(base)}.`,
+    '',
+    ...body,
+    '',
+    `End of the change in commit ${c}.`,
+  ].join('\n');
+  if (change.length <= maxTotal) {
+    const counts = r.summary.counts ?? {};
     const question = [
       `The automation builder proposes a configuration change (run ${run}).`,
       `Commit: ${commit}`,
       `Made on: ${branch} at ${short(base)}`,
+      `oa diff: ${String(counts.widened ?? 0)} widened, ${String(counts.changed ?? 0)} changed, ${String(counts.narrowed ?? 0)} narrowed.`,
+      `The messages above, from "Change in commit ${c}" to "End of the change in commit ${c}", are the whole change.`,
       '',
-      'What it changes, by oa diff:',
-      text.stdout.trimEnd(),
-      '',
-      'The change, line by line:',
-      lines,
-      '',
-      `Apply merges exactly commit ${short(commit)} into ${branch}, checks it with oa validate and reloads the daemon. Discard drops it. The assistant cannot answer this question: tap a button.`,
+      answer,
     ].join('\n');
-    if (question.length > maxChars) {
-      return {
-        ...ids,
-        outcome: 'too_long',
-        message: [
-          `The automation builder's change (commit ${short(commit)}) is not offered: what it changes takes ${String(question.length)} characters, more than the ${String(maxChars)} one question here can show whole. Nothing was applied.`,
-          `It stays on branch agent/${run}. To read it on the server: git -C ${repo} diff ${short(base)} ${short(commit)}. Or ask for a smaller change.`,
-        ].join('\n'),
-      };
-    }
-    return { ...ids, offer: true, outcome: 'offer', question, message: null };
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
+    return { ...ids, offer: true, outcome: 'offer', question, change, message: null };
   }
+  const limit = Math.max(maxChars, maxTotal);
+  return {
+    ...ids,
+    outcome: 'too_long',
+    message: [
+      `The automation builder's change (commit ${c}) is not offered: it takes ${String(change.length)} characters, more than the ${String(limit)} this chat is given for one change. Nothing was applied.`,
+      `It stays on branch agent/${run}. To read it on the server: ${readOnServer(repo, base, commit)}. Or ask for a smaller change.`,
+    ].join('\n'),
+  };
 }
 
 /**
- * Moves branch agent/<run> back to the commit it started from, when it still holds the
- * proposal, so that retention may remove the worktree. The commit itself stays in git
- * until git prunes it.
+ * Moves branch agent/<run> back to the commit it was made on, when it still holds the
+ * proposal, so that retention may remove the worktree. The commit stays in git until git
+ * prunes it, so a message may still name it.
  */
 function drop(repo, run, base, commit) {
   const ref = `refs/heads/agent/${run}`;
@@ -351,6 +535,14 @@ function drop(repo, run, base, commit) {
   if (at === commit) {
     git(repo, ['update-ref', '-m', 'automation builder: dropped', ref, base, commit]);
   }
+}
+
+/** The files `git status` lists in `repo`: uncommitted, staged or untracked. */
+function dirtyFiles(repo) {
+  return git(repo, ['status', '--porcelain=v1', '-z', '--untracked-files=all'])
+    .stdout.split('\0')
+    .filter((s) => s !== '' && /^[ MADRCU?!]{2} /.test(s))
+    .map((s) => s.slice(3));
 }
 
 function settle(o) {
@@ -362,75 +554,87 @@ function settle(o) {
   const config = o.config ?? join(repo, 'agent.yaml');
   const c = short(commit);
   const result = (outcome, message, applied = false) => ({ outcome, applied, commit, message });
+  /** A final outcome: the proposal is dropped, so retention can sweep its worktree. */
+  const final = (outcome, message, applied = false) => {
+    drop(repo, run, base, commit);
+    return result(outcome, message, applied);
+  };
 
   if (o.outcome !== 'offer') {
     // Not offered: propose said why. A change too long to show stays for the server.
-    if (o.outcome !== 'too_long') {
-      drop(repo, run, base, commit);
-    }
-    return result(o.outcome ?? 'not_offered', null);
+    return o.outcome === 'too_long'
+      ? result('too_long', null)
+      : final(o.outcome ?? 'not_offered', null);
   }
   if (o.choice === 'Discard') {
-    drop(repo, run, base, commit);
-    return result('discarded', `Discarded: commit ${c} was not applied.`);
+    return final('discarded', `Discarded: commit ${c} was not applied.`);
   }
   if (o.choice !== 'Apply') {
-    drop(repo, run, base, commit);
     return o.choice === undefined || o.choice === ''
-      ? result(
+      ? final(
           'expired',
-          `Expired: nobody tapped Apply or Discard in time, so commit ${c} was not applied. A tap on the question now changes nothing.`,
+          `Expired: nobody answered Apply or Discard in time, so commit ${c} was not applied. An answer to the question now changes nothing.`,
         )
-      : result(
-          'not_applied',
-          `Not applied: the answer ${JSON.stringify(visible(o.choice))} is neither Apply nor Discard.`,
-        );
+      : final('not_applied', `Not applied: the answer ${quote(o.choice)} is neither Apply nor Discard.`);
   }
 
   const parents = git(repo, ['rev-list', '--parents', '--max-count=1', commit]).stdout.trim();
   if (parents !== `${commit} ${base}`) {
-    return result('not_applied', `Not applied: commit ${c} does not sit on ${short(base)}.`);
+    return final('not_applied', `Not applied: commit ${c} does not sit on ${short(base)}.`);
   }
   const head = git(repo, ['symbolic-ref', '--quiet', 'HEAD'], { ok: [0, 1] }).stdout.trim();
   const at = git(repo, ['rev-parse', '--verify', 'HEAD']).stdout.trim();
   if (head !== `refs/heads/${branch}` || (at !== base && at !== commit)) {
-    return result(
+    return final(
       'moved_on',
-      `Not applied: ${repo} is ${head === `refs/heads/${branch}` ? `at ${short(at)}` : `not on ${branch}`} now, not at ${short(base)} where this change was made. Nothing changed. Ask again for the change on the current configuration.`,
+      `Not applied: ${repo} is ${head === `refs/heads/${branch}` ? `at ${short(at)}` : `not on ${branch}`} now, not at ${short(base)} where commit ${c} was made. Nothing changed. Ask again for the change on the current configuration.`,
+    );
+  }
+  // Whether this run merged before (a retry) or not: a person's edit is never overwritten.
+  const dirty = dirtyFiles(repo);
+  if (dirty.length > 0) {
+    const files = `${String(dirty.length)} uncommitted or untracked files, such as ${quote(dirty[0])}`;
+    return final(
+      'dirty',
+      at === base
+        ? `Not applied: ${repo} has ${files}. Nothing changed. Commit, ignore or remove them, then ask again.`
+        : `${branch} holds commit ${c} already, but ${repo} has ${files}, so it was neither checked nor reloaded nor put back. Commit or remove them, then run oa validate and oa reload on the server.`,
     );
   }
   if (at === base) {
-    const dirty = git(repo, ['status', '--porcelain=v1', '-z', '--untracked-files=all'])
-      .stdout.split('\0')
-      .filter((s) => s !== '');
-    if (dirty.length > 0) {
-      return result(
-        'dirty',
-        `Not applied: ${repo} has ${String(dirty.length)} uncommitted or untracked files, such as ${JSON.stringify(visible(dirty[0].slice(3)))}. Nothing changed. Commit, ignore or remove them, then ask again.`,
-      );
-    }
-    const why = refusal(repo, base, commit, parseList(o.protect));
-    if (why !== null) {
-      return result('refused', `Not applied: ${why}. Nothing changed.`);
+    const r = examine(repo, base, commit, rulesOf(o), { compare: false });
+    if (r.refused !== undefined) {
+      return final('refused', `Not applied: ${r.refused}. Nothing changed.`);
     }
   }
-  // From here on the directory may hold the commit, whole or in part (a merge that failed
-  // half way): anything that fails puts it back at base. Nothing else was there to lose,
-  // since the directory was clean at base.
+  // From here on the directory may hold the commit. A failure puts it back at base with
+  // `reset --keep`, which refuses rather than overwrite an edit made meanwhile.
   const rollback = () => {
     const now = git(repo, ['rev-parse', '--verify', 'HEAD']).stdout.trim();
-    if (now === commit || now === base) {
-      git(repo, ['reset', '--quiet', '--hard', base]);
+    if (now === commit) {
+      git(repo, ['reset', '--quiet', '--keep', base]);
     }
   };
   try {
     if (at === base) {
-      git(repo, ['merge', '--ff-only', '--quiet', commit]);
+      const merge = git(
+        repo,
+        ['merge', '--ff-only', '--no-overwrite-ignore', '--quiet', commit],
+        { ok: [0, 1, 128] },
+      );
+      if (merge.status !== 0) {
+        rollback();
+        const reason = visible(merge.stderr.trim().split('\n')[0] ?? '');
+        return final(
+          'not_applied',
+          `Not applied: git refused to fast-forward ${branch} to commit ${c} (${reason}). Nothing changed.`,
+        );
+      }
     }
     const valid = oa(['validate', config], repo);
     if (valid.status !== 0) {
       rollback();
-      return result(
+      return final(
         'invalid',
         `Not applied: oa validate refused the configuration with commit ${c}, so ${branch} is back at ${short(base)} and the daemon runs what it ran. Run oa validate ${config} on the server to see why.`,
       );
@@ -439,7 +643,7 @@ function settle(o) {
     if (reload.status !== 0) {
       rollback();
       const again = oa(['reload'], repo);
-      return result(
+      return final(
         'reload_failed',
         again.status === 0
           ? `Not applied: the reload with commit ${c} failed, so ${branch} is back at ${short(base)} and the daemon runs what it ran. Its log says why.`
@@ -448,7 +652,7 @@ function settle(o) {
     }
     const reloaded = reload.stdout.split('\n').find((l) => l.startsWith('reloaded:'));
     const restart = /restart required for: [a-z, ]+/.exec(reload.stderr)?.[0];
-    return result(
+    return final(
       'applied',
       `Applied commit ${c} to ${branch} and reloaded the daemon${reloaded === undefined ? '' : ` (${reloaded})`}.${restart === undefined ? '' : ` Not in effect until a restart: ${restart}.`}`,
       true,
@@ -465,8 +669,8 @@ function settle(o) {
   }
 }
 
-function main() {
-  const [command, ...rest] = process.argv.slice(2);
+function main(argv) {
+  const [command, ...rest] = argv;
   const { values } = parseArgs({
     args: rest,
     options: {
@@ -474,6 +678,8 @@ function main() {
       branch: { type: 'string', default: 'main' },
       run: { type: 'string' },
       'max-chars': { type: 'string' },
+      'max-total': { type: 'string' },
+      allow: { type: 'string' },
       protect: { type: 'string' },
       outcome: { type: 'string' },
       base: { type: 'string' },
@@ -483,8 +689,11 @@ function main() {
     },
     strict: true,
   });
-  if (typeof values.repo !== 'string' || values.repo === '') {
-    throw new Unexpected('--repo is missing');
+  if (typeof values.repo !== 'string' || values.repo === '' || !statSync(values.repo).isDirectory()) {
+    throw new Unexpected('--repo is missing or not a directory');
+  }
+  if (command === 'check') {
+    return gate(values);
   }
   if (command === 'propose') {
     return propose(values);
@@ -492,12 +701,19 @@ function main() {
   if (command === 'settle') {
     return settle(values);
   }
-  throw new Unexpected(`unknown command ${JSON.stringify(command ?? null)}: propose or settle`);
+  throw new Unexpected(`unknown command ${JSON.stringify(command ?? null)}: check, propose or settle`);
 }
 
-try {
-  process.stdout.write(`${JSON.stringify(main())}\n`);
-} catch (err) {
-  process.stderr.write(`automation-builder: ${err instanceof Error ? err.message : String(err)}\n`);
-  process.exitCode = 1;
+if (process.argv[1] !== undefined && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  try {
+    const out = main(process.argv.slice(2));
+    process.stdout.write(out === null ? 'ok\n' : `${JSON.stringify(out)}\n`);
+  } catch (err) {
+    process.stderr.write(
+      err instanceof GateFailure
+        ? `${err.message}\n`
+        : `automation-builder: ${err instanceof Error ? err.message : String(err)}\n`,
+    );
+    process.exitCode = 1;
+  }
 }

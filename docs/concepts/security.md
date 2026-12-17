@@ -153,6 +153,24 @@ A `connector` step that calls the chat connector's `answer` names the person its
 whoever can start that task chooses who answered. An agent never gets `answer` unless its
 task names it.
 
+## What the automation builder opens
+
+The [automation builder](../recipes/automation-builder.md) lets an agent write changes to
+the configuration and applies one when a person answers **Apply**. To apply it, the
+daemon's user must be able to write `/etc/247-agent`, which the installer otherwise keeps
+closed to it. Once you open it:
+
+- Every process that runs as `247-agent` can change the configuration and its git
+  history: the daemon, every `shell` step without a sandbox, and every connector. The
+  next reload runs what they wrote.
+- Git in `/etc/247-agent` runs hooks and settings that this user can write, so run git
+  there only as that user, never as root.
+- Whoever may answer the question decides what runs on the server: set the chat
+  connector's `approvers`.
+
+The agent itself stays confined: its sandbox shows it the repository's history read-only
+and hides the live directory, so it changes nothing until the question is answered.
+
 ## A connector with more privileges
 
 A connector that must bind a port below 1024, read another user's files or hold a

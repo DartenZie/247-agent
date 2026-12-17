@@ -14,6 +14,8 @@
  * - `auto_reply: false` never answers a question: it stays open.
  * - `fail_send_containing: [...]` makes `send` fail, posting nothing, for a text that
  *   contains any of these strings: the chat is down for those messages.
+ * - `fail_send_after_parts: <n>` makes `send` of a text split into more than `n` parts
+ *   post the first `n` and then fail, every time: the chat goes down halfway.
  * - `exit_after_ask: <n>` makes the process exit after `ask` did its work (a first one
  *   posted, a repeat found its ref) and before it answers, `n` times in all: the core
  *   never learns the outcome.
@@ -109,6 +111,8 @@ await runConnector({
     const failSend = Array.isArray(config.fail_send_containing)
       ? config.fail_send_containing.map(String)
       : [];
+    const failAfterParts =
+      typeof config.fail_send_after_parts === 'number' ? config.fail_send_after_parts : undefined;
     const from = { id: 7, name: 'Fake Human', username: 'fake' };
     const approvers = Array.isArray(config.approvers) ? config.approvers.map(String) : undefined;
     const mayAnswer = (id: number | string | null): boolean =>
@@ -379,6 +383,17 @@ await runConnector({
               reply_to: args.reply_to,
               parse_mode: args.parse_mode,
             };
+            if (failAfterParts !== undefined && message.parts.length > failAfterParts) {
+              const ids: number[] = [];
+              while (ids.length < failAfterParts) {
+                ids.push(await newMessageId());
+              }
+              await emitAll(message, ids, new Date().toISOString());
+              await append('calls', { op: 'send', args, result: 'partial' } as JsonValue);
+              throw new Error(
+                `fake-chat: the chat went down after ${String(failAfterParts)} parts`,
+              );
+            }
             const known = await lookup(message, 'send');
             if (known !== undefined) {
               const stored = known === 'other' ? (await refs())[args.ref ?? ''] : known;

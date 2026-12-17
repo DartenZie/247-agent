@@ -3,7 +3,7 @@
 # agent, which only writes files in its own worktree.
 #
 #   automation_build    the agent writes the change in a worktree of /etc/247-agent/.git;
-#                       the post gates validate it and commit it to branch agent/<run_id>
+#                       the post gates check it and commit it to branch agent/<run_id>
 #   automation_review   compares a checkout of the commit the worktree started from with a
 #                       checkout of the proposed commit (`oa diff`, then the change line by
 #                       line), asks Apply or Discard with a tap-only question, and applies
@@ -25,6 +25,7 @@ tasks:
       filter: "type(payload.request) == 'string' && length(payload.request) > `0`"
     concurrency: 1
     timeout: 20m
+    retry: { attempts: 2, backoff: fixed, base: 10s }   # the second attempt sees the gate's error
     action:
       kind: agent
       connector: builder
@@ -33,8 +34,7 @@ tasks:
       max_tool_calls: 40
       budget: { max_usd: 1.00 }
       workspace: { kind: git-worktree, repo: /etc/247-agent/.git, branch: main }
-      tools: [read, edit, delete, move, search, think, execute]
-      bash_allow: ["git status"]      # no other command: the gates validate and commit
+      tools: [read, edit, delete, move, search, think]   # no commands: the gates check and commit
       system_file: prompts/automation-builder.md
       prompt: |
         Change the configuration in your working directory as the request below asks.
@@ -44,10 +44,21 @@ tasks:
         </request>
       result: { path: RESULT.json, schema: schemas/automation-result.json }
       post:
-        # Validates the worktree as `oa diff` loads a tree: it reads nothing outside it,
-        # where `oa validate` would follow a path the agent wrote and print what it read.
-        - shell: [oa, diff, ".", "."]
         - shell: [git, add, --all, --, ".", ":(exclude)RESULT.json"]
+        # The live copy of the script, never the worktree's, which the agent can write. It
+        # checks the index against the paths and rules below, and runs `oa diff` on a
+        # checkout outside the agents' work directory. `oa validate` would follow a path
+        # the agent wrote and print what it read there.
+        - shell:
+            - node
+            - /etc/247-agent/scripts/automation-builder.mjs
+            - check
+            - --repo
+            - /etc/247-agent
+            - --allow                 # the only directories a change may touch
+            - &allow tasks.d,connectors.d,prompts,schemas,scripts
+            - --protect               # the builder's own files, changed by hand only
+            - &protect tasks.d/automation-builder.yaml,connectors.d/builder.yaml,prompts/automation-builder.md,schemas/automation-result.json,scripts/automation-builder.mjs
         # The message names the run, never the request: what a person wrote stays out of
         # every command line.
         - shell: [git, commit, --allow-empty, --message, "automation: proposed by run ${run.id}"]
@@ -76,14 +87,15 @@ tasks:
       kind: sequence
       steps:
         # 0. Compare and decide whether the change can be offered. Read-only; its result
-        #    holds the commit, the commit it started from and the question's text.
+        #    holds the commit, the commit it was made on, the question and, for a change
+        #    longer than one question, the whole change as a message of its own.
         - kind: shell
           cwd: /etc/247-agent
           sandbox: none
           result: json_stdout
           cmd:
             - node
-            - scripts/automation-builder.mjs
+            - /etc/247-agent/scripts/automation-builder.mjs
             - propose
             - --repo
             - /etc/247-agent
@@ -92,10 +104,24 @@ tasks:
             - --run
             - ${event.payload.run_id}
             - --max-chars
-            - "3500"                  # the whole question, so that it fits one Telegram message
-            - --protect               # changes to the builder itself are never offered
-            - &protect tasks.d/automation-builder.yaml,connectors.d/builder.yaml,prompts/automation-builder.md,schemas/automation-result.json,scripts/automation-builder.mjs,.claude/skills/247-agent-tasks
-        # 1. The question: what changes, the commit, two buttons. Only a person answers it.
+            - "3500"                  # one question, whole: one Telegram message
+            - --max-total
+            - "12000"                 # a longer change: posted first, split into messages
+            - --allow
+            - *allow
+            - --protect
+            - *protect
+        # 1. A change too long for one question: all of it, which the connector splits.
+        #    It returns once every part is posted; if it cannot, no question is asked.
+        - kind: connector
+          when: "steps[0].offer && steps[0].change"
+          connector: chat
+          op: send
+          args:
+            text: ${steps[0].change}
+            ref: "automation:${run.id}:change"
+            correlation_id: ${event.correlation_id}
+        # 2. The question: the commit, two buttons. Only a person answers it.
         - kind: connector
           when: "steps[0].offer"
           connector: chat
@@ -106,17 +132,18 @@ tasks:
             tap_only: true
             ref: "automation:${run.id}:question"
             correlation_id: ${event.correlation_id}
-        # 2. The answer to this very question, from the chat connector, tapped or written as
+        # 3. The answer to this very question, from the chat connector, tapped or written as
         #    a reply by the person; never one the assistant recorded (`ref` is set then).
         - kind: wait
           when: "steps[0].offer"
           for:
             type: chat.reply
-            filter: "source == 'chat' && payload.message_id == ${steps[1].message_id} && payload.chat_id == ${steps[1].chat_id} && payload.ref == `null`"
+            filter: "source == 'chat' && payload.message_id == ${steps[2].message_id} && payload.chat_id == ${steps[2].chat_id} && payload.ref == `null`"
           timeout: 24h
           on_timeout: succeed
-        # 3. Apply exactly steps[0].commit, or drop it. Refuses when main moved on, the
-        #    directory has uncommitted changes, or `oa validate` or the reload fails.
+        # 4. Apply exactly steps[0].commit, or drop it. Refuses when main moved on or the
+        #    directory has uncommitted changes, and puts main back when `oa validate` or
+        #    the reload fails.
         - kind: shell
           when: "steps[0].commit"
           cwd: /etc/247-agent
@@ -125,7 +152,7 @@ tasks:
           env: { OA_CORE_SOCKET: /run/247-agent/core.sock }   # the daemon's `socket`, for oa reload
           cmd:
             - node
-            - scripts/automation-builder.mjs
+            - /etc/247-agent/scripts/automation-builder.mjs
             - settle
             - --repo
             - /etc/247-agent
@@ -140,17 +167,19 @@ tasks:
             - --commit
             - ${steps[0].commit}
             - --choice
-            - ${steps[2].payload.choice}
+            - ${steps[3].payload.choice}
+            - --allow
+            - *allow
             - --protect
             - *protect
-        # 4. What happened, as a reply to the question, or why there was no question.
+        # 5. What happened, as a reply to the question, or why there was no question.
         - kind: connector
           when: "steps[0].offer"
           connector: chat
           op: send
           args:
-            text: ${steps[3].message}
-            reply_to: ${steps[1].message_id}
+            text: ${steps[4].message}
+            reply_to: ${steps[2].message_id}
             ref: "automation:${run.id}:outcome"
             correlation_id: ${event.correlation_id}
         - kind: connector

@@ -11,9 +11,10 @@ schedule, an address or a name. Never put a secret's value in a request.
 
 Then tell the person what happens next:
 
-- The builder posts the change in this chat as a question, with what it changes and the
-  commit it would apply, and the buttons Apply and Discard. Only their tap applies it:
-  you cannot answer that question, and a "yes" written to you applies nothing.
+- The builder posts the change in this chat, with what it changes and the commit it
+  would apply, and asks Apply or Discard. Only the person answers: a tap, or their own
+  reply to the question naming Apply or Discard. You cannot answer that question, and a
+  "yes" written to you applies nothing.
 - When the builder needs more, it says so here; ask the person and publish a new,
   complete request.
 - A new task cannot be started from this chat unless the request asks for that and the

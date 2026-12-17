@@ -51,6 +51,8 @@ that does the job, and every call is recorded with its cost.
    event, and the commands that show you what happened. Fifteen minutes.
 3. [Your first workflow](getting-started/first-workflow.md): a mailbox, one model
    call, and a reply. Connectors, secrets and a budget.
+4. [Your first chat assistant](getting-started/chat-assistant.md): a Telegram bot that
+   answers with a Claude model, on the packaged configuration.
 
 Then:
 

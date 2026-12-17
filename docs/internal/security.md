@@ -421,7 +421,9 @@ read is never counted as unchanged. The rules and where they live are in
 chat get a configuration change written and applied. It is an example, not engine code,
 and it trades one boundary away on purpose: the configuration directory becomes writable
 by the daemon's group (`ReadWritePaths=`, `UMask=0007`, `core.sharedRepository=group`),
-undoing for that server the root-owned config of #117. Every process running as the
+undoing for that server the root-owned config of #117. A package upgrade resets the modes of
+`/etc/247-agent`, `tasks.d` and `connectors.d` (`scripts/install.sh`, dpkg), so the recipe's
+mode block is repeated after each upgrade. Every process running as the
 daemon's uid can then change what the next reload runs, and git in that directory runs
 hooks and config that uid wrote, so the admin runs git there only as that uid. What holds:
 
@@ -431,16 +433,37 @@ hooks and config that uid wrote, so the admin runs git there only as that uid. W
   the live tree, the secrets file, the database and the socket are masked. Without the
   sandbox the agent would run as the daemon's uid with write access to the live tree, so
   the recipe requires it.
-- The validating gate is `oa diff . .`, not `oa validate`: `oa validate` follows a path the
-  agent wrote in `agent.yaml` to any file the daemon can read and quotes it in a YAML
-  error, which a gate's stderr carries into `run.error`, the store and the retry prompt.
+- The agent runs no commands (`tools` has no `execute`). The gates run as the daemon:
+  `git add`, then the live copy of the script (`check`, never the worktree's copy, which
+  the agent can write), then `git commit`. `check` runs `oa diff`, not `oa validate`, on a
+  checkout of the index into a temp dir outside the agents' `work_dir`: `oa validate`
+  follows a path the agent wrote in `agent.yaml` to any file the daemon can read and
+  quotes it in a YAML error, which a gate's stderr carries into `run.error`, the store and
+  the retry prompt; `oa diff` refuses a tree under `work_dir` when `db` is absolute. Temp
+  paths are stripped from what it prints.
 - `scripts/automation-builder.mjs` compares checkouts of two commits (`read-tree` plus
   `checkout-index` into temporary directories, not the live tree, not `git archive`,
-  which `export-ignore` could thin out), refuses what a chat message cannot show as text
-  or what looks like a literal credential, and applies only the commit it showed, by
-  fast-forward from the commit it was made on, with git hooks and fsmonitor off; a failed
-  `oa validate` or reload resets the branch. The question is `tap_only` and the wait
-  takes only the chat connector's own reply to that message (`payload.ref == null`).
+  which `export-ignore` could thin out). A change may touch only an allowlist of
+  directories (`--allow`), no path with a component starting with a dot and none of the
+  builder's own files (`--protect`); both lists are parameters, anchored once in the
+  tasks file. It refuses symlinks, submodules, non-UTF-8 blobs, ignored paths, added lines
+  that look like a literal credential, and any file whose checkout bytes differ from its
+  blob (an attribute or filter would make what lands differ from what was shown).
+  Protection is by path, not by effect: a new task listening to `automation.proposed` is
+  shown in full and the person decides. Text is escaped with the rule of
+  `packages/core/src/text-escape.ts` (`unsafeCodePoint`, copied; a test keeps the two
+  equal over every code point), paths included.
+- The question is `tap_only` and the wait takes only the chat connector's own reply to
+  that message (`payload.ref == null`): a tap or the person's own reply naming an option,
+  never an answer the assistant recorded. `approvers` on the connector limits who that
+  is. A change longer than one question is `send` first (the connector splits and the
+  `ref` makes a repeat post only what is missing); a failed post means no question.
+- `settle` applies only the commit it showed: fast-forward from the commit it was made
+  on (`--ff-only --no-overwrite-ignore`), with git hooks and fsmonitor off, refusing while
+  the live tree has uncommitted or untracked files, on the first attempt and on a retry
+  that finds `main` already at the commit. A failed `oa validate` or reload moves `main`
+  back with `reset --keep`. Every final outcome but a too-long change moves the agent
+  branch back to its base so retention can sweep the worktree.
 
 ## Invariants a change must keep
 
