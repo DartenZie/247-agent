@@ -1040,12 +1040,6 @@ export class Executor {
     return redactions(values);
   }
 
-  /**
-   * `ctx.suspend`: records the wait and parks the run. Events published since the run's
-   * trigger are checked right away, so a reply that arrived while the asking step was still
-   * running is not missed. The check skips the events that ended the run's earlier waits,
-   * so one reply never ends two waits (#12). Always rejects with `RunSuspendedError`.
-   */
   /** The acting and answering ports of a `chat` run; none without the acting binder. */
   private chatPorts(
     run: RunRecord,
@@ -1065,6 +1059,12 @@ export class Executor {
     return { chatControl, chatAnswer };
   }
 
+  /**
+   * `ctx.suspend`: records the wait and parks the run. Events published since the run's
+   * trigger are checked right away, so a reply that arrived while the asking step was still
+   * running is not missed. The check skips the events that ended the run's earlier waits,
+   * so one reply never ends two waits (#12). Always rejects with `RunSuspendedError`.
+   */
   private suspend(
     run: RunRecord,
     trigger: EventRecord,

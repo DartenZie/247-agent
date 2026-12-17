@@ -717,8 +717,8 @@ export async function loadPendingState<T>(core: CoreLike): Promise<Record<string
 }
 
 /**
- * Stores the questions, keeping `limit` of them, answered ones dropped first (`evictionOrder`): the open ones and those
- * the `answer` op closed (`answers.ts`).
+ * Stores the questions, the open ones and those the `answer` op closed (`answers.ts`).
+ * Over `limit`, the closed ones are dropped first, then the oldest (`evictionOrder`).
  */
 export async function savePendingState<T extends { asked_at: string; answered?: unknown }>(
   core: CoreLike,
