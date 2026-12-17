@@ -12,7 +12,7 @@ name: chat
 exec: ["247-agent-connector-chat"]
 transport: stdio
 emits: [chat.message, chat.reply, chat.sent]   # chat.sent only with emit_sent: true
-ops: [send, ask, typing]
+ops: [send, ask, typing, questions, answer]   # a chat action calls questions and answer
 config:
   token: "${secrets.chat_token}"        # from @BotFather
   chat_id: "${secrets.chat_id}"         # the one chat the bot listens to and posts in

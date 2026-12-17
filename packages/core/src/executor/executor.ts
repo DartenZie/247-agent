@@ -17,6 +17,7 @@ import {
 import type { SandboxConfig, SandboxHost } from '../actions/sandbox.js';
 import { eventView } from '../actions/wait.js';
 import type { EventBus } from '../bus/bus.js';
+import { bindChatAnswer } from '../bus/chat-answer.js';
 import type { ChatControlPort } from '../bus/chat-control.js';
 import { isChatTask, runOrigins } from '../bus/origin.js';
 import {
@@ -987,9 +988,7 @@ export class Executor {
             chatMetrics: bindChatMetrics(this.metrics, run.task),
             inspect: bindInspect(this.store, this.config, this.nextFire),
             notes: bindNotes(this.store.state, () => this.clock.now().toISOString()),
-            ...(this.chatControl === undefined
-              ? {}
-              : { chatControl: this.chatControl(run, task.config, chatHide ?? []) }),
+            ...this.chatPorts(run, task.config, chatHide ?? []),
           }
         : {}),
       output,
@@ -1039,6 +1038,25 @@ export class Executor {
       }
     }
     return redactions(values);
+  }
+
+  /** The acting and answering ports of a `chat` run; none without the acting binder. */
+  private chatPorts(
+    run: RunRecord,
+    task: TaskConfig,
+    hide: readonly (readonly [string, string])[],
+  ): Pick<ActionContext, 'chatControl' | 'chatAnswer'> {
+    if (this.chatControl === undefined) {
+      return {};
+    }
+    const chatControl = this.chatControl(run, task, hide);
+    const chatAnswer = bindChatAnswer(
+      { store: this.store, bus: this.bus, config: this.config, connectors: this.connectors },
+      run,
+      task,
+      chatControl,
+    );
+    return { chatControl, chatAnswer };
   }
 
   /**

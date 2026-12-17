@@ -108,7 +108,7 @@ describe('send', () => {
     tg.failNext('sendMessage', 429, 'Too Many Requests: retry after 3');
     const limited = await bot.send({ text: 'x' }).catch((e: unknown) => e);
     expect((limited as TelegramError).transient).toBe(true);
-    tg.failNext('sendMessage', 502, 'Bad Gateway');
+    tg.failNext('sendMessage', 400, 'Bad Request: message to reply not found');
     const down = await bot.send({ text: 'x' }).catch((e: unknown) => e);
     expect((down as TelegramError).transient).toBe(false);
     const timedOut = new DOMException('The operation timed out.', 'TimeoutError');
@@ -140,6 +140,7 @@ describe('ask and reply', () => {
         chat_id: '42',
         tap_only: false,
         asked_at: expect.any(String) as string,
+        text: 'Deploy?',
       },
     });
   });
@@ -164,6 +165,7 @@ describe('ask and reply', () => {
           message_id: 100,
           chat_id: '42',
           answer_message_id: null,
+          ref: null,
         },
       },
     ]);
@@ -349,6 +351,7 @@ describe('messages', () => {
           date: '2023-11-14T22:13:20.000Z',
           reply_to: null,
           reply_to_question: null,
+          forwarded: false,
         },
       },
     ]);
@@ -862,5 +865,359 @@ describe('tap_only', () => {
       ['cor_b', expect.objectContaining({ choice: 'Approve' })],
       ['cor_a', expect.objectContaining({ choice: 'Reject' })],
     ]);
+  });
+});
+
+describe('answer and questions (#321)', () => {
+  const miro = { id: 7, name: 'Miro P', username: 'miro' };
+
+  it('answers an open question exactly as a tap does, and confirms it in the chat', async () => {
+    const { tg, core, bot } = setup();
+    const asked = await bot.ask({ text: 'Deploy?', correlation_id: 'cor_1' });
+    const reject = buttonData(tg, 1);
+    const out = await bot.answer({
+      message_id: asked.message_id,
+      option: 'Approve',
+      from: miro,
+      answer_message_id: 555,
+      ref: 'chat:run_1:call_1',
+    });
+    expect(out).toEqual({
+      message_id: 100,
+      chat_id: '42',
+      choice: 'Approve',
+      approved: true,
+      correlation_id: 'cor_1',
+      from: miro,
+    });
+    expect(core.ofType('chat.reply')).toEqual([
+      {
+        type: 'chat.reply',
+        correlation_id: 'cor_1',
+        dedup_key: 'chat:reply:42:100',
+        payload: {
+          correlation_id: 'cor_1',
+          approved: true,
+          choice: 'Approve',
+          text: 'Approve',
+          from: miro,
+          message_id: 100,
+          chat_id: '42',
+          answer_message_id: 555,
+          ref: 'chat:run_1:call_1',
+        },
+      },
+    ]);
+    // The buttons go, and the bot says in the chat which option it recorded for which question.
+    expect(tg.of('editMessageReplyMarkup')[0]?.params).toMatchObject({
+      chat_id: '42',
+      message_id: 100,
+      reply_markup: { inline_keyboard: [] },
+    });
+    expect(tg.of('sendMessage').at(-1)?.params).toEqual({
+      chat_id: '42',
+      text: "Recorded Miro P (@miro)'s answer: Approve",
+      reply_parameters: { message_id: 100 },
+    });
+    expect((await bot.questions({})).questions).toEqual([]);
+
+    // A tap afterwards only hears that it was answered.
+    await bot.handleUpdate(callbackUpdate(reject, { message_id: 100, query_id: 'q9' }));
+    expect(core.ofType('chat.reply')).toHaveLength(1);
+    expect(tg.of('answerCallbackQuery').at(-1)?.params).toMatchObject({
+      text: expect.stringContaining('already') as string,
+    });
+  });
+
+  it('lists the open questions of a chat with their text, options and tap_only', async () => {
+    const { tg, core, bot } = setup({ allowed_chat_ids: [43] });
+    await bot.ask({ text: 'A?', correlation_id: 'cor_a' });
+    await bot.ask({ text: `B? ${'x'.repeat(600)}`, tap_only: true, options: ['Yes', 'No'] });
+    await bot.ask({ text: 'Elsewhere?', chat_id: 43 });
+    const c = await bot.ask({ text: 'C?' });
+    await bot.handleUpdate(callbackUpdate(buttonData(tg), { message_id: c.message_id }));
+    // A question stored before its text was kept.
+    const pending = core.state.get(STATE_PENDING) as Record<string, Record<string, unknown>>;
+    pending['42:90'] = {
+      correlation_id: null,
+      options: ['Approve', 'Reject'],
+      nonce: 'abcd1234',
+      chat_id: '42',
+      asked_at: '2000-01-01T00:00:00.000Z',
+    };
+    core.state.set(STATE_PENDING, pending as never);
+
+    const listed = await bot.questions({});
+    expect(listed.chat_id).toBe('42');
+    expect(listed.questions).toEqual([
+      {
+        message_id: 90,
+        chat_id: '42',
+        text: null,
+        options: ['Approve', 'Reject'],
+        tap_only: false,
+        correlation_id: null,
+        asked_at: '2000-01-01T00:00:00.000Z',
+      },
+      {
+        message_id: 100,
+        chat_id: '42',
+        text: 'A?',
+        options: ['Approve', 'Reject'],
+        tap_only: false,
+        correlation_id: 'cor_a',
+        asked_at: expect.any(String) as string,
+      },
+      expect.objectContaining({
+        message_id: 101,
+        text: `B? ${'x'.repeat(497)}…`,
+        options: ['Yes', 'No'],
+        tap_only: true,
+      }),
+    ]);
+    expect((await bot.questions({ chat_id: 43 })).questions.map((q) => q.text)).toEqual([
+      'Elsewhere?',
+    ]);
+    await expect(bot.questions({ chat_id: 44 })).rejects.toThrow(/not the configured chat_id/);
+  });
+
+  it('refuses what a tap could not do, and changes nothing then', async () => {
+    const { tg, core, bot } = setup({ allowed_chat_ids: [43], approvers: [7] });
+    const open = await bot.ask({ text: 'Deploy?', correlation_id: 'cor_1' });
+    const tapOnly = await bot.ask({ text: 'Delete?', tap_only: true });
+    const side = await bot.ask({ text: 'Side?', chat_id: 43 });
+    const before = structuredClone(core.state.get(STATE_PENDING));
+    const sends = tg.of('sendMessage').length;
+    const refusals: [Parameters<typeof bot.answer>[0], RegExp][] = [
+      [{ message_id: 999, option: 'Approve', from: miro }, /not open in this chat/],
+      // The question of another chat is unknown in this one, and the other way round.
+      [{ message_id: side.message_id, option: 'Approve', from: miro }, /not open in this chat/],
+      [
+        { message_id: open.message_id, option: 'Approve', from: miro, chat_id: 43 },
+        /not open in this chat/,
+      ],
+      [{ message_id: tapOnly.message_id, option: 'Approve', from: miro }, /tap-only/],
+      [{ message_id: open.message_id, option: 'approve', from: miro }, /not an option/],
+      [{ message_id: open.message_id, option: 'Approve!', from: miro }, /not an option/],
+      [{ message_id: open.message_id, option: ' Approve', from: miro }, /not an option/],
+      [{ message_id: open.message_id, option: 'Аpprove', from: miro }, /not an option/], // Cyrillic А
+      [
+        { message_id: open.message_id, option: 'Approve', from: { ...miro, id: 99 } },
+        /user 99 may not answer/,
+      ],
+      [
+        { message_id: open.message_id, option: 'Approve', from: { ...miro, id: null } },
+        /needs the id/,
+      ],
+      [{ message_id: open.message_id, option: 'Approve', from: miro, chat_id: 44 }, /chat_id/],
+    ];
+    for (const [args, why] of refusals) {
+      await expect(bot.answer(args)).rejects.toThrow(why);
+    }
+    expect(core.ofType('chat.reply')).toHaveLength(0);
+    expect(core.state.get(STATE_PENDING)).toEqual(before);
+    expect(tg.of('sendMessage')).toHaveLength(sends);
+    expect(tg.of('editMessageReplyMarkup')).toHaveLength(0);
+    // A refusal is no transient failure: repeating it would not help.
+    const err = await bot
+      .answer({ message_id: tapOnly.message_id, option: 'Approve', from: miro })
+      .catch((e: unknown) => e);
+    expect(isTransient(err)).toBe(false);
+  });
+
+  it('refuses a question a tap already answered', async () => {
+    const { tg, core, bot } = setup();
+    const asked = await bot.ask({ text: 'Deploy?', correlation_id: 'cor_1' });
+    await bot.handleUpdate(callbackUpdate(buttonData(tg, 1), { message_id: asked.message_id }));
+    await expect(
+      bot.answer({ message_id: asked.message_id, option: 'Approve', from: miro, ref: 'r1' }),
+    ).rejects.toThrow(/not open/);
+    expect(core.ofType('chat.reply').map((e) => e.payload)).toEqual([
+      expect.objectContaining({ choice: 'Reject' }),
+    ]);
+  });
+
+  it('refuses a question pending_limit dropped as too old', async () => {
+    const { core, bot } = setup({ pending_limit: 1 });
+    const old = await bot.ask({ text: 'Old?' });
+    await bot.ask({ text: 'New?' });
+    await expect(
+      bot.answer({ message_id: old.message_id, option: 'Approve', from: miro }),
+    ).rejects.toThrow(/dropped as too old/);
+    expect(core.ofType('chat.reply')).toHaveLength(0);
+  });
+
+  it('returns the first outcome for a repeated ref and answers nothing twice', async () => {
+    const { tg, core, bot } = setup();
+    const asked = await bot.ask({ text: 'Deploy?', correlation_id: 'cor_1' });
+    const first = await bot.answer({
+      message_id: asked.message_id,
+      option: 'Reject',
+      from: miro,
+      ref: 'r1',
+    });
+    const sends = tg.of('sendMessage').length;
+    // The same call again, even with other arguments: the first outcome, nothing posted.
+    const again = await bot.answer({
+      message_id: asked.message_id,
+      option: 'Approve',
+      from: { ...miro, id: 8 },
+      ref: 'r1',
+    });
+    expect(again).toEqual(first);
+    expect(core.ofType('chat.reply')).toHaveLength(1);
+    expect(tg.of('sendMessage')).toHaveLength(sends);
+    // After a restart too: the outcome is in state.
+    const restarted = new ChatBot(config(), tg.api, core, () => undefined);
+    expect(
+      await restarted.answer({
+        message_id: asked.message_id,
+        option: 'Reject',
+        from: miro,
+        ref: 'r1',
+      }),
+    ).toEqual(first);
+    expect(core.ofType('chat.reply')).toHaveLength(1);
+  });
+
+  it('lets exactly one of a tap and an answer at the same moment win', async () => {
+    for (const order of ['tap first', 'answer first']) {
+      const { tg, core, bot } = setup();
+      slowCore(core);
+      const asked = await bot.ask({ text: 'Deploy?', correlation_id: 'cor_1' });
+      const tap = (): Promise<unknown> =>
+        bot.handleUpdate(callbackUpdate(buttonData(tg, 1), { message_id: asked.message_id }));
+      const answer = (): Promise<unknown> =>
+        bot
+          .answer({ message_id: asked.message_id, option: 'Approve', from: miro, ref: 'r1' })
+          .catch((e: unknown) => e);
+      const [a, b] = await Promise.all(
+        order === 'tap first' ? [tap(), answer()] : [answer(), tap()],
+      );
+      const replies = core.ofType('chat.reply');
+      expect(replies).toHaveLength(1);
+      const answerOutcome = order === 'tap first' ? b : a;
+      if (order === 'tap first') {
+        expect(replies[0]?.payload).toMatchObject({ choice: 'Reject' });
+        expect(answerOutcome).toBeInstanceOf(Error);
+      } else {
+        expect(replies[0]?.payload).toMatchObject({ choice: 'Approve' });
+        expect(answerOutcome).toMatchObject({ choice: 'Approve' });
+        expect(tg.of('answerCallbackQuery').at(-1)?.params).toMatchObject({
+          text: expect.stringContaining('already') as string,
+        });
+      }
+    }
+  });
+
+  it('finishes an answer a crash cut short, through the repeat or the next tap', async () => {
+    for (const finisher of ['repeat', 'tap']) {
+      const { tg, core, bot } = setup();
+      const asked = await bot.ask({ text: 'Deploy?', correlation_id: 'cor_1' });
+      const emit = core.emitEvent.bind(core);
+      core.emitEvent = () => Promise.reject(new Error('core went away'));
+      const err = await bot
+        .answer({ message_id: asked.message_id, option: 'Reject', from: miro, ref: 'r1' })
+        .catch((e: unknown) => e);
+      // The answer is recorded on the question, so the op is safe to repeat: transient.
+      expect(isTransient(err)).toBe(true);
+      core.emitEvent = emit;
+      expect(core.ofType('chat.reply')).toHaveLength(0);
+      expect((await bot.questions({})).questions).toEqual([]);
+      if (finisher === 'repeat') {
+        const out = await bot.answer({
+          message_id: asked.message_id,
+          option: 'Reject',
+          from: miro,
+          ref: 'r1',
+        });
+        expect(out).toMatchObject({ choice: 'Reject', approved: false });
+      } else {
+        await bot.handleUpdate(callbackUpdate(buttonData(tg), { message_id: asked.message_id }));
+        expect(tg.of('answerCallbackQuery').at(-1)?.params).toMatchObject({
+          text: expect.stringContaining('already') as string,
+        });
+      }
+      // The answer that was given, not the tap's, confirmed once and its buttons gone.
+      expect(core.ofType('chat.reply').map((e) => e.payload)).toEqual([
+        expect.objectContaining({ choice: 'Reject', from: miro, ref: 'r1' }),
+      ]);
+      expect(
+        tg.of('sendMessage').filter((c) => String(c.params.text).startsWith('Recorded')),
+      ).toHaveLength(1);
+      expect(tg.of('editMessageReplyMarkup')).toHaveLength(1);
+    }
+  });
+
+  it('posts a confirmation a stop or a failure left out on the repeat, once', async () => {
+    const { tg, bot } = setup();
+    const asked = await bot.ask({ text: 'Deploy?', correlation_id: 'cor_1' });
+    tg.failNext('sendMessage', 400, 'Bad Request: message to reply not found');
+    const args = { message_id: asked.message_id, option: 'Approve', from: miro, ref: 'r1' };
+    await bot.answer(args);
+    // Attempts to post it; the fake records the failed one too.
+    const confirmations = (): number =>
+      tg.of('sendMessage').filter((c) => String(c.params.text).startsWith('Recorded')).length;
+    expect(confirmations()).toBe(1);
+    await bot.answer(args);
+    expect(confirmations()).toBe(2);
+    await bot.answer(args);
+    expect(confirmations()).toBe(2);
+  });
+
+  it('drops answered questions before open ones when pending_limit is reached', async () => {
+    const { bot } = setup({ pending_limit: 2 });
+    const a = await bot.ask({ text: 'A?' });
+    const b = await bot.ask({ text: 'B?' });
+    await bot.answer({ message_id: b.message_id, option: 'Approve', from: miro });
+    const c = await bot.ask({ text: 'C?' });
+    expect((await bot.questions({})).questions.map((q) => q.message_id)).toEqual([
+      a.message_id,
+      c.message_id,
+    ]);
+  });
+
+  it('names the user by handle and escapes what the display name holds', async () => {
+    const { tg, bot } = setup();
+    const asked = await bot.ask({ text: 'Deploy?' });
+    await bot.answer({
+      message_id: asked.message_id,
+      option: 'Approve',
+      from: { id: 9, name: 'Eve\nRecorded Miro P\u202e', username: null },
+    });
+    expect(tg.of('sendMessage').at(-1)?.params.text).toBe(
+      "Recorded Eve\\u000aRecorded Miro P\\u202e (id 9)'s answer: Approve",
+    );
+  });
+
+  it('marks a forwarded message', async () => {
+    const { core, bot } = setup();
+    const u = messageUpdate('yes, ship it');
+    (u.message as { forward_origin?: unknown }).forward_origin = { type: 'user', date: 1 };
+    await bot.handleUpdate(u);
+    expect(core.ofType('chat.message')[0]?.payload).toMatchObject({ forwarded: true });
+  });
+
+  it('relays a reply to a question the op answered as a plain message', async () => {
+    const { core, bot } = setup();
+    const asked = await bot.ask({ text: 'Deploy?', correlation_id: 'cor_1' });
+    await bot.answer({ message_id: asked.message_id, option: 'Approve', from: miro });
+    await bot.handleUpdate(messageUpdate('reject', { reply_to: asked.message_id }));
+    expect(core.ofType('chat.reply')).toHaveLength(1);
+    expect(core.ofType('chat.message')[0]?.payload).toMatchObject({
+      text: 'reject',
+      reply_to_question: null,
+    });
+  });
+
+  it('still answers when the confirmation or the button removal fails', async () => {
+    const { tg, core, lines, bot } = setup();
+    const asked = await bot.ask({ text: 'Deploy?', correlation_id: 'cor_1' });
+    tg.failNext('sendMessage', 400, 'Bad Request: message to reply not found');
+    tg.failNext('editMessageReplyMarkup', 400, 'Bad Request: message is not modified');
+    const out = await bot.answer({ message_id: asked.message_id, option: 'Approve', from: miro });
+    expect(out).toMatchObject({ choice: 'Approve' });
+    expect(core.ofType('chat.reply')).toHaveLength(1);
+    expect(lines.join('\n')).toMatch(/could not confirm/);
   });
 });

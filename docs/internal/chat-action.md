@@ -26,6 +26,8 @@ in [`store.md`](store.md#conversations); `converse` and the Anthropic replay rul
 | `actions/chat-confirm.ts` | pure: the confirmation tap ([Confirmation](#confirmation)): `confirm_timeout`, the question's text, `confirmCorrelation`, `confirmAnswer`, `confirmWait` |
 | `bus/chat-confirm-guard.ts` | `chatConfirmReason`: the dispatcher starts no task under a chat task's `confirm` from an event that chat task published |
 | `bus/chat-control.ts` | the acting port, `ctx.chatControl`, bound to one run: every effect and every check before it |
+| `actions/chat-answer.ts` | the `answering` extension: `answer_question`, `open_questions` in the tail from the connector's list ([Answering](#answering)) |
+| `bus/chat-answer.ts` | the answering port, `ctx.chatAnswer`, bound to one run: `answeringPerson()` (whose answer it is), the veto check on the reply to come, the connector's `questions` and `answer` ops; `answerOrigin()`, the origin the core gives that reply |
 | `bus/chat-loop.ts` | `chatLoopReason`: the events that open no turn, asked by the dispatcher and by `resolveTurn` |
 | `actions/chat-skills.ts` | the `skills` extension: the index block, `load_skill`, `read_skill_file` ([Skills](#skills)) |
 | `skills/skills.ts`, `skills/read.ts` | the `ctx.skills` port: `SKILL.md` parsing, `checkSkillDirs`, `skillProtectedPaths`, files read on real paths and by identity |
@@ -162,9 +164,11 @@ moved forward until it opens on a `user` or `daemon` entry so it never starts on
 result. Each entry's text is cut at `MAX_ENTRY_CHARS` (20000). The window's start therefore
 stays put between compactions, and the cached prefix with it, until the part after the
 summary outgrows `max_tokens`: then the start moves every turn, which compaction exists
-to prevent. Open questions are the `daemon` `sent` entries of kind `question` among the
-newest `MAX_WINDOW_ENTRIES` of the conversation, summarised ones included, with no
-`chat.reply` to their message id among them: a compaction does not close a question.
+to prevent. The built-in `open_questions` are the `daemon` `sent` entries of kind
+`question` among the newest `MAX_WINDOW_ENTRIES` of the conversation, summarised ones
+included, with no `chat.reply` to their message id among them: a compaction does not close
+a question. The `answering` extension replaces them with the connector's own list when the
+connector can give it ([Answering](#answering)).
 
 Before each `converse` the runner records the call's whole input through
 `ctx.modelInputs.record('reply:<n>', …)`: provider, model, system blocks, messages, tools,
@@ -233,8 +237,8 @@ A `ChatTurn` object lives for one attempt up to a park: the turn resumed after a
 and a retried attempt, get a new one. An extension that must do something at most once per
 turn keeps the flag in `turn.marks`, which the runner stores in `runs.progress`.
 
-`CHAT_EXTENSIONS` runs `inspect`, `acting`, `skills`, `memory`, `compaction`: system text
-that rarely changes first, what changes from turn to turn last. `compaction` is last so
+`CHAT_EXTENSIONS` runs `inspect`, `acting`, `answering`, `skills`, `memory`, `compaction`:
+system text that rarely changes first, what changes from turn to turn last. `compaction` is last so
 that a turn another `beforeTurn` ends (`acting`, on an event already reported) pays for no
 summary (`chat-registry.test.ts`).
 
@@ -409,7 +413,10 @@ port enforces it; `run_task` only walks the steps.
   synchronous step, so the dispatch sees the configuration the check saw; besides, the
   dispatcher skips a task the current `confirm` of the chat task names for an event
   that chat task published from a turn (source `task:<c>`, origin `chat:<c>`, not its
-  outcome) as `chat_confirm` (`bus/chat-confirm-guard.ts`, `task.skipped_chat_confirm`),
+  outcome), or for the `chat.reply` of a question it answered (type `chat.reply`, origin
+  `chat:<c>`, which only `answerOrigin` gives a connector's event; see
+  [Answering](#answering)), as `chat_confirm` (`bus/chat-confirm-guard.ts`,
+  `task.skipped_chat_confirm`),
   which also holds if the drain failed and a reload came before the next one. Waits are
   not starts: the event still ends a wait in a run of a confirmed task. One step
   removed (a task chat may start without a tap whose `emit` or outcome starts a task
@@ -458,6 +465,104 @@ port enforces it; `run_task` only walks the steps.
   `ask`; `chatAllowlistWarnings` warns about a `confirm` entry that matches no task chat
   may start (by `run_task` or an `events` pattern overlapping its trigger, no chat task,
   no `chat: false`); `chatConfirmWarnings` as under `publish`.
+
+## Answering
+
+The `answering` extension (`actions/chat-answer.ts`) over the port `ctx.chatAnswer`
+(`bus/chat-answer.ts`), which the executor binds for every `chat` run next to
+`ctx.chatControl` (`Executor.chatPorts`). The connector's ops do the answering
+([`connectors.md`](connectors.md#the-chat-connectors-questions)); the port decides
+whose answer it is and what the core must refuse:
+
+```ts
+interface ChatAnswerPort {
+  openQuestions(chatId: string, signal: AbortSignal): Promise<OpenQuestion[]>; // the connector's `questions`; throws when it cannot say
+  answer(messageId: string | number, option: string,
+    opts: { dedupKey: string; repeat: boolean; signal: AbortSignal }): Promise<ChatAnswerOutcome>;
+}
+```
+
+`answer` throws `ChatAnswerError(reason, message)`; the tool turns it into a
+`ChatToolError` and logs `chat.act_refused` with the reason. In order:
+
+1. **Who acts.** `chatControl.actRefusal()`: a user turn only (`not_user_turn`). The tool
+   is offered in user turns only and checks `turn.kind` too.
+2. **Whose answer.** `answeringPerson()` reads the conversation's newest
+   `PEOPLE_WINDOW` (500) entries after the last final assistant entry of another run:
+   every person's `chat.message`, addressed or not, since each is in the model's input.
+   Nobody, a message without a user id, or more than one distinct user id is
+   `unclear_person`, whose message tells the model to ask that person to repeat the
+   answer at once or to tap. A message whose event's source is not the action's connector
+   (`oa emit`, the API) is `not_from_chat`; that is defence in depth, since whoever
+   publishes a `chat.message` sets its source. A message with `forwarded: true` is
+   `forwarded`: its words are someone else's. The person is never taken from the tool's
+   input, the trigger alone or `turn.people()`, which counts only addressed messages. The
+   answer names the person's newest addressed message as `answer_message_id`.
+3. **The question.** From the connector's `questions` for the trigger's chat: none with
+   that id is `unknown_question` (unknown, answered, dropped by `pending_limit`, another
+   chat or another connector); `tap_only`; an option not exactly equal to one of its
+   options is `invalid_option`. The connector checks all of it again.
+4. **What the reply would reach.** The port builds the `chat.reply` the connector will
+   emit (its payload with `ref: dedupKey`, the connector as source, the chat's origin)
+   and asks the dispatcher's own matching: `explain()` for the tasks it would start and
+   `matchingWaits()` for the waits it would end. A task whose trigger matches and that
+   has `chat: false` (a `chat_veto` skip), or a matching wait whose run's task has
+   `chat: false` pinned or now (`runVetoesChat`), is `vetoed`, naming the task, before
+   anything is answered: the question is not used up for nothing. A task
+   `Dispatcher.wouldStart` gives that the action's `confirm` names (pinned or current,
+   `confirmsTask`) is `needs_confirmation`, as for `publish`. Nothing is marked on any
+   run.
+5. **The op.** `answer {chat_id, message_id, option, from, answer_message_id, ref:
+   dedupKey}` through `callConnector` (waits for a connector a start has not spawned
+   yet). A definite refusal (a non-retryable `ConnectorOpError`) is `refused` with the
+   connector's message. An op the manifest does not list, or the connector does not
+   have, is `unsupported`. Any other error is rethrown: the answer may have gone out,
+   and a repeat by `ref` tells. On the last attempt the tool turns a missing reply
+   (`OutcomeUnknownError`) into a refusal that says it is not known whether the answer
+   was recorded, never that the call is repeated.
+
+**The origin is the event's.** The connector puts the op's `ref` in the `chat.reply` the
+answer causes; a tap's, a reaction's and a typed reply's carry `ref: null`. Where the core
+takes a connector's event in (`POST /v1/events`, `api/routes.ts`), `answerOrigin()` gives a
+`chat.reply` whose `ref` is a `chat` run's dedup key (`chat:<run>:<call>`) and whose source
+is the connector of that run's action (pinned definition, else current) the origin
+`chat:<task>`, derived from the stored run. From there the dispatcher's veto applies as for
+any chat-origin event: a `chat: false` task it triggers is skipped with a `chat.refused`, a
+`chat: false` run's wait is not ended, and a run it resumes records the origin
+(`setWaitOrigin` in `endWait`) and publishes with it. That is the backstop for whatever
+changed between step 4 and the event. A forged `ref` can only add the origin, which
+restricts what the event reaches. A run of the same chain that does not wait for the reply
+is never touched. The same origin keeps the reply from counting as a confirmation tap
+(`confirmAnswer` and `confirmWait` take only `origin: null`) and from starting a task the
+chat's `confirm` names (`chatConfirmReason`). The confirmation question itself is
+`tap_only`, so the tail shows it with `tap_only: true` and the port refuses it; the
+preamble and the tool's description tell the model that only a person's tap answers
+such a question.
+
+`ChatAnswerOutcome.waiting_runs` is the number of waits step 4 found the reply ends; `0`
+makes the tool tell the model that no task waited any more.
+
+**Repeats.** The call's `ref` is `ctx.dedupKey`. The connector stores the answer on the
+question (`answered`) before it emits the `chat.reply`, and a call whose `ref` it finds
+returns the first outcome, emits the reply if it was not out yet and posts the
+confirmation if it was not posted yet. With `ctx.repeat`, a question no longer in
+`questions` is asked about by `ref` alone, skipping steps 3 and 4, so a stop between the
+op and the recorded tool result reports the first outcome. The `chat.reply` is
+deduplicated by its `dedup_key` either way.
+
+**Trigger chain.** The `chat.reply` opens no turn: `resolveTurn` treats `chat.reply` and
+`chat.sent` as read-only (`chatLoopReason`), and validation refuses a `chat` trigger that
+matches `chat.reply`. The conversation reads it as a person's answer
+(`answered_question`), not as a turn to report.
+
+**Tail.** `open_questions`: the newest `TAIL_QUESTIONS` (20) of the connector's list,
+`{message_id, text, options, tap_only, asked_at}`, the text the connector's or else the
+conversation's quote, capped at 2000 characters. When the connector has no `questions`
+op, is down or answers past `QUESTIONS_TIMEOUT_MS` (5s, no wait for a connector that is
+down), the hook adds nothing, so the built-in list from the window stays: the turn loses
+the authoritative list, not the turn. It logs `chat.questions_unavailable` each time,
+except for a connector that cannot list questions at all (`unsupported`, an older
+connector or a manifest without the op), which is logged once per connector and process.
 
 ## Compaction
 
@@ -579,7 +684,8 @@ step repeated after a crash may count twice.
 
 A tool is `defineChatTool({name, description, input, maxResultChars?, execute})`: a zod
 object schema (sent as JSON Schema via `z.toJSONSchema`, `io: 'input'`), and
-`execute(input, ctx)` returning a string or JSON. Extensions offer them; in the default runner's registry, `inspect` offers `list_tasks`, `list_runs`, `get_run`, `memory` offers `remember`, `forget`, `search_history`, and `acting` offers `run_task`, `emit_event`, `cancel_run`. Each tool's
+`execute(input, ctx)` returning a string or JSON. Extensions offer them; in the default runner's registry, `inspect` offers `list_tasks`, `list_runs`, `get_run`, `memory` offers `remember`, `forget`, `search_history`, `acting` offers `run_task`, `emit_event`, `cancel_run`, and `answering` offers
+`answer_question`. Each tool's
 description says what it returns and when to use it; its input is a strict object whose
 fields carry a `describe()`. A tool reaches the daemon only through a port on
 `ActionContext`, never the store or the bus.
@@ -894,3 +1000,12 @@ stop between its effect and its saved result. The steps the scenarios visit must
 of `CHAT_STEPS`, so a new step needs a scenario. A hard crash on the last attempt is
 emulated by a stop plus `runs.attempt` set to the last: that is the state a crash leaves,
 and recovery then fails the run without the runner.
+
+`integration.chat-answer.test.ts` drives `answer_question` with the fake chat connector's
+`questions`, `answer` and a test-only `tap` op: every refusal, two people, a forward, a
+non-approver followed by a tap, an older connector, a stop at `tool_done`, a `chat: false`
+task on `chat.reply` and a `chat: false` wait under another correlation id refused before
+the answer, a run of the same chain left unmarked, which `chat.reply` gets the origin, the
+origin of what the resumed run publishes, a task under `confirm` that the reply would
+start (refused before, skipped by the dispatcher after), and a confirmation question that
+a reply with chat's origin does not answer and that the tail shows as `tap_only`.

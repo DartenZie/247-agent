@@ -266,6 +266,37 @@ Code that lets chat end a wait or cancel a run outside the dispatcher (a tool th
 answers a question, one that cancels) records the origin on the run with
 `runs.setWaitOrigin` and asks `runVetoesChat` first.
 
+## Chat answering a question
+
+An answer can approve a deploy, so the person it is recorded for is decided in code
+([`chat-action.md`](chat-action.md#answering)):
+
+- The person comes from the conversation the daemon recorded, never from the model or the
+  tool's input: exactly one person with a user id wrote since the assistant's last answer,
+  addressed or not, none of their messages is a forward, and every one came from the
+  action's connector (defence in depth: whoever publishes a `chat.message` sets its
+  source). Two people, a message without a user id, a forward, or a message published
+  with `oa emit` or the API refuse, so nobody gains from another person's words.
+- The connector applies `approvers` to that person, refuses a `tap_only` question and an
+  option that is not exactly one of the question's, and lets the first answer win
+  against a tap.
+- What chat causes never gets past `chat: false`, and what chat did not cause is never
+  marked. The `chat.reply` of an answer carries the op's `ref`, and the core gives a
+  reply whose `ref` is a `chat` run's call, from that run's connector, the chat's origin
+  as it takes the event in (`answerOrigin`). The dispatcher's veto then holds for every
+  task it would start and every wait it would end, pinned or current definition, and a
+  run it resumes publishes with the origin. A tap's reply has no `ref`, so a tap that
+  wins the race stays a human's. Before the answer, the port asks the dispatcher what
+  that reply would reach and refuses when any of it vetoes chat, so a question is not
+  used up for nothing; the origin on the event covers what changes in between. A forged
+  `ref` only adds a restriction.
+- The connector's `answer` op believes the `from` it is given. A `connector` step of any
+  task can call it with any `from`, so whoever can start such a task chooses who
+  answered. An agent never gets it from a grant of every op: the op is marked for an
+  explicit grant (`EXPLICIT_GRANT_META_KEY`), the tool bridge leaves it out unless the
+  task names it in `mcp_servers` `ops`, and `oa validate` warns when one does
+  (`EXPLICIT_GRANT_OPS`, `config/crosscheck.ts`).
+
 ## What chat may start directly
 
 The veto says what chat must never reach; the action's `tasks` and `events` say what a

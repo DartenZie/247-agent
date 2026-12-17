@@ -125,7 +125,9 @@ chat answers a run's `wait`, everything that run publishes afterwards carries it
 These carry no origin, so a task with `chat: false` can still start from them:
 
 - a chain that leaves the daemon and comes back: a mail a task sends that someone
-  answers, a webhook or a poll that sees what chat changed;
+  answers, a webhook or a poll that sees what chat changed. The one exception is the
+  `chat.reply` of a question the assistant answered for someone, which carries the
+  origin;
 - a state key one task writes and another reads;
 - `oa emit` or `oa run` called from a `shell` step;
 - `loop.detected` and `budget.exceeded`, also when a chat conversation set them off;
@@ -138,6 +140,18 @@ such as the `git push` after an approval. Give such a task `chat: false` itself 
 must not approve it, and give the tasks at the end of the paths above `chat: false`
 too. When the veto stops a task, the daemon publishes `chat.refused`
 ([Events](../reference/events.md#when-chat-cannot-start-a-task)).
+
+When the assistant answers a question for someone
+([Answering questions](../tasks/chat.md#answering-questions)), the answer is recorded for
+the one person who wrote in the chat, never for a name the model gives, and the
+connector's `approvers` applies to that person. The `chat.reply` it causes carries the
+chat's origin, so a task with `chat: false` neither starts on it nor resumes on it,
+whatever it waits for. The assistant is refused before it answers when that would happen,
+and tells the person to tap. A tap carries no origin.
+
+A `connector` step that calls the chat connector's `answer` names the person itself, so
+whoever can start that task chooses who answered. An agent never gets `answer` unless its
+task names it.
 
 ## A connector with more privileges
 

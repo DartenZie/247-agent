@@ -239,7 +239,10 @@ straight from TypeScript source; the test fixtures depend on that. The contract:
 - `CoreClient({socket, name, timeoutMs = 10_000})`: `emitEvent(input)` posts to
   `/v1/events` with `source: name`; `getState(key)` returns `undefined` on 404;
   `putState(key, value)`; errors are `CoreApiError` with `.status`.
-- `defineTool({name, description?, input (zod raw shape), handler})`,
+- `defineTool({name, description?, input (zod raw shape), explicitGrant?, handler})`;
+  `explicitGrant: true` lists the tool with `_meta: {"oa/explicit_grant": true}`
+  (`EXPLICIT_GRANT_META_KEY`), for an op whose caller vouches for something the
+  connector cannot check: the agent tool bridge offers it only to a grant that names it.
   `createConnectorServer({name, version, tools, transient?})` (an `McpServer`; a
   handler's return value becomes one JSON text block, a throw becomes `isError` with the
   message, plus the `oa/transient` mark when `isTransient(err)` or `transient(err)` holds),
@@ -307,7 +310,7 @@ in [`security.md`](security.md); the metrics are `oa_sandbox_net_requests_total`
 |---|---|---|---|---|
 | `email` | imapflow (IMAP), an own POP3 client, nodemailer (SMTP), mailparser | poll-style: a cron task calls `fetch_new` and fans out `email.received` | `fetch_new`, `mark_read`, `send` | `uidvalidity` (IMAP), `seen_uidls` (POP3, capped at 20 000) and `pending_uidls` (POP3); the cursor is the calling task's state |
 | `ftp` | ssh2-sftp-client, basic-ftp | ops only, one connection per call, every path confined to `root`; `sync` is the one op that reads local disk, under `local_roots` | `list`, `stat`, `read`, `write`, `delete`, `rename`, `mkdir`, `sync` (eight) | none |
-| `chat` | Telegram Bot API, or the Matrix Client-Server API with `backend: matrix` | push-style: long polls and emits `chat.message` and `chat.reply`; `ask` stores the question; with `emit_sent`, `send` and `ask` emit `chat.sent` per message part | `send`, `ask`, `typing` | `offset` (Telegram) or `since` (Matrix), `pending`, `refs` |
+| `chat` | Telegram Bot API, or the Matrix Client-Server API with `backend: matrix` | push-style: long polls and emits `chat.message` and `chat.reply`; `ask` stores the question; `answer` answers one for a given user as a tap; with `emit_sent`, `send` and `ask` emit `chat.sent` per message part | `send`, `ask`, `typing`, `questions`, `answer` | `offset` (Telegram) or `since` (Matrix), `pending`, `refs` |
 | `webhook` | `node:http` | push-style, `transport: none`: one event per verified request | none | none |
 | `github` | GitHub REST | ops only, confined to `repos`; list ops return `{repo, <items>: […]}` for the poller | 15 ops | none |
 | `jira` | Jira REST v3 (Cloud, ADF converted) or v2 (Data Center) | ops only, confined to `projects`; JQL wrapped as `project in (…) AND (…)` | 8 ops | none |
@@ -342,6 +345,46 @@ and the event's slot (`p<i>` for parts, `r<i>` for reactions), which is what mak
 a send idempotent at the homeserver. `emit_sent` is opt-in because a connector event has
 no parent: `sentEventWarnings` (`config/crosscheck.ts`) flags a wildcard trigger that
 would loop on it.
+
+### The chat connector's questions
+
+`connectors/chat/src/answers.ts` holds what both backends share about answering. `pending`
+is the source of the open questions: `questions` lists those of a chat that are not
+answered, oldest first, with the first `QUESTION_TEXT_CHARS` (500) of their text.
+`answer` keeps these invariants, which the `chat` action's port relies on
+([`chat-action.md`](chat-action.md#answering)):
+
+- Telegram's `chat.message` carries `forwarded: true` for a forward (`forward_origin`, or
+  `forward_date` before Bot API 7.0); Matrix marks no forward, so it is always `false`
+  there.
+- `checkAnswer` refuses, as a plain error (never transient) that changes nothing: a
+  question unknown in the chat, answered, `tap_only`, a `from.id` that is null or not
+  in `approvers`, an option not exactly equal to one of the options.
+- The answer is written to the question as `answered {ref, choice, from,
+  answer_message_id, at, emitted}` inside the `pending` lock, in the same write that
+  closes the question to taps, before the `chat.reply` goes out. A tap that comes later
+  gets "already answered", a text reply becomes a plain `chat.message`.
+- `settle` emits the `chat.reply` of an `answered` entry whose `emitted` is false, under
+  the tap's `dedup_key` (`chat:reply:<chat>:<question>`) and with `ref` set to the op's,
+  then sets `emitted`. A tap's, a reaction's and a typed reply's `chat.reply` carry
+  `ref: null`. The core gives a `chat.reply` with a `chat` run's `ref` that run's origin
+  ([`chat-action.md`](chat-action.md#answering)). `settle` runs on the op, on its repeat
+  by `ref` and on the next tap, reaction or reply to the question, so a stop between the
+  write and the event is finished by whichever comes first. A failed emit is transient.
+- `confirmAnswer` posts the confirmation (`recordedFor`: "Recorded <name> (<handle>)'s
+  answer: <choice>", the Telegram `@username` or `id <n>`, the Matrix user id, with
+  control, line and bidirectional characters escaped by `escapeText`) and removes the
+  buttons after the event and outside the lock, then sets `confirmed`. The repeat by
+  `ref` and the next tap, reaction or reply post what a stop or a failure left out. On
+  Matrix the transaction id derives from the `ref`; on Telegram a stop between the post
+  and `confirmed` posts it twice. The keycap reactions stay on Matrix, as after a tap.
+- A call whose `ref` an `answered` entry carries returns that first result and answers
+  nothing more. `answered` entries stay in `pending` until `pending_limit` evicts them,
+  and they go first (`evictionOrder`), so closed questions never push an open one out.
+- `from` is believed. The `chat` action's port is the only caller that decides it from
+  the chat. The tool is defined with `explicitGrant: true` (the SDK's
+  `EXPLICIT_GRANT_META_KEY` on the listed tool), so an agent's grant of every op leaves
+  it out ([`agent-action.md`](agent-action.md#connector-ops-as-tools-the-bridge)).
 
 Each `connectors/<name>/` is an npm workspace package with its zod `config.ts`, a
 `main.ts` on `runConnector`, for a connector with ops a `tools.ts` that returns its

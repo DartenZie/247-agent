@@ -10,7 +10,13 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import { createLogger } from '../log.js';
 import type { McpServerLaunch } from './acp-types.js';
-import { openToolBridge, type ConnectorTools, type ToolBridge } from './mcp-bridge.js';
+import {
+  EXPLICIT_GRANT_META_KEY,
+  openToolBridge,
+  type ConnectorTools,
+  type ToolBridge,
+  type ToolGrant,
+} from './mcp-bridge.js';
 
 const tool = (name: string): Tool => ({ name, inputSchema: { type: 'object' } });
 
@@ -20,6 +26,9 @@ function fakeTools(): ConnectorTools & { calls: string[] } {
   const served: Record<string, Tool[]> = {
     mail: [tool('send'), tool('list'), tool('delete')],
     ftp: [tool('upload')],
+    // `answer` acts in a user's name: granted only by name (`EXPLICIT_GRANT_META_KEY`).
+    chat: [tool('send'), { ...tool('answer'), _meta: { [EXPLICIT_GRANT_META_KEY]: true } }],
+    chat2: [tool('send'), { ...tool('answer'), _meta: { [EXPLICIT_GRANT_META_KEY]: true } }],
   };
   return {
     calls,
@@ -54,12 +63,13 @@ afterEach(async () => {
 async function open(
   tools: ConnectorTools,
   signal = new AbortController().signal,
+  grants: ToolGrant[] = [
+    { connector: 'mail', ops: ['send', 'list'] },
+    { connector: 'ftp', ops: [] },
+  ],
 ): Promise<ToolBridge> {
   bridge = await openToolBridge({
-    grants: [
-      { connector: 'mail', ops: ['send', 'list'] },
-      { connector: 'ftp', ops: [] },
-    ],
+    grants,
     tools,
     dir: join(dir, '.mcp'),
     signal,
@@ -126,6 +136,26 @@ describe('openToolBridge', () => {
     expect(lines).toContainEqual(
       expect.objectContaining({ msg: 'agent.mcp_call', connector: 'mail', op: 'send', ok: true }),
     );
+  });
+
+  it('leaves an op marked for an explicit grant out of a grant of every op', async () => {
+    const tools = fakeTools();
+    const b = await open(tools, undefined, [
+      { connector: 'chat', ops: [] },
+      { connector: 'chat2', ops: ['send', 'answer'] },
+    ]);
+    const all = await launch(server(b, 'chat'));
+    expect((await all.listTools()).tools.map((t) => t.name)).toEqual(['send']);
+    expect(await all.callTool({ name: 'answer', arguments: {} })).toMatchObject({
+      isError: true,
+      content: [{ text: 'answer is not one of the ops this run may call on chat' }],
+    });
+    const named = await launch(server(b, 'chat2'));
+    expect((await named.listTools()).tools.map((t) => t.name)).toEqual(['send', 'answer']);
+    expect(await named.callTool({ name: 'answer', arguments: {} })).toMatchObject({
+      content: [{ text: '{"op":"answer","args":{}}' }],
+    });
+    expect(tools.calls).toEqual(['chat2.answer']);
   });
 
   it('drops a client with a wrong token or an ungranted server name', async () => {

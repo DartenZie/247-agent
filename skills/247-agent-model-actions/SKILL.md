@@ -196,7 +196,7 @@ and behaviour in `docs/tasks/chat.md`; the runner in `docs/internal/chat-action.
   retry: { attempts: 3, base: 5s }
   action:
     kind: chat
-    connector: chat                     # send required; typing, emit_sent: true recommended
+    connector: chat                     # send required; typing, questions, answer, emit_sent: true recommended
     system_file: prompts/assistant.md   # who it is, what it may do, the language to answer in
     budget: { max_usd: 0.20, daily_usd: 5 }
     messages: { failure: "Something broke; try again in a minute." }
@@ -268,6 +268,14 @@ and behaviour in `docs/tasks/chat.md`; the runner in `docs/internal/chat-action.
   `forget` keep notes (state namespace `chat_notes_<conversation id>`, `oa state`), shown
   in every later turn; `search_history` searches the whole conversation; `load_skill`
   and `read_skill_file` read the `skills` (no skill index without `load_skill`).
+- `answer_question` answers an open question another task `ask`ed (the tail's
+  `open_questions`, from the connector's `questions` op) when a person answers it in
+  words; needs `questions` and `answer` in the manifest's `ops`. The person is the one
+  who wrote, from the chat, never the model; refused for two people in the turn
+  (unaddressed messages count; frequent in a busy group, where a tap is quicker), a
+  forwarded message, a message from `oa emit`, a non-approver, `tap_only`, an inexact
+  option, and when the `chat.reply` would start or resume a `chat: false` task. That
+  `chat.reply` carries chat's origin, and so does what the resumed run publishes.
   `tools: [...]` keeps only the named ones, `tools: []` none; give tasks a `description`.
 
 ## Budgets and the ledger

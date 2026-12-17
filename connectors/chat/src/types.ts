@@ -1,4 +1,5 @@
 /** The slice of the Telegram Bot API types the connector reads (core.telegram.org/bots/api). */
+import type { JsonValue } from '@247-agent/connector-sdk';
 
 export interface TgUser {
   id: number;
@@ -23,6 +24,10 @@ export interface TgMessage {
   text?: string;
   caption?: string;
   reply_to_message?: TgMessage;
+  /** Set on a forwarded message (Bot API 7.0); only its presence is read. */
+  forward_origin?: unknown;
+  /** The same before Bot API 7.0. */
+  forward_date?: number;
 }
 
 export interface TgCallbackQuery {
@@ -51,6 +56,7 @@ export interface From {
   id: number | string | null;
   name: string;
   username: string | null;
+  [key: string]: JsonValue;
 }
 
 /** Payload of a `chat.message` event. */
@@ -70,6 +76,11 @@ export interface ChatMessagePayload {
    * The question stays open.
    */
   reply_to_question: string | null;
+  /**
+   * Whether the message is a forward of someone else's (Telegram's `forward_origin`);
+   * always false on Matrix, which marks no forward.
+   */
+  forwarded: boolean;
   [key: string]: unknown;
 }
 
@@ -88,6 +99,8 @@ export interface ChatReplyPayload {
   chat_id: string;
   /** The answering message's id for a text reply; null for a button tap or a reaction. */
   answer_message_id: number | string | null;
+  /** The `ref` of the `answer` op that gave the answer; null for a tap, a reaction or a reply. */
+  ref: string | null;
   [key: string]: unknown;
 }
 
