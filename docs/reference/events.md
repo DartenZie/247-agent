@@ -257,6 +257,7 @@ The names worth searching for:
 | `task.paused`, `task.resumed` | info | `oa tasks pause` or `oa tasks resume` changed the task (`task`) |
 | `task.skipped_paused` | info | an event matched a paused task and started no run (`task`, `event_id`) |
 | `task.skipped_chat_veto`, `wait.skipped_chat_veto` | warn | an event with an `origin` matched a task with `chat: false` and started no run, or did not end the wait of `run_id` (`task`, `event_id`, `event_type`, `origin`) |
+| `task.skipped_chat_loop` | info | a `chat` task's trigger matched an event that must open no turn: a chat task's outcome, or what follows from a chat turn no person's message opened (`task`, `event_id`, `event_type`, `reason`) |
 | `trigger.filter_error` | warn | a trigger filter threw on an event; no match |
 | `event.unconsumed` | info | no task trigger and no wait matched the event when it was dispatched (`event_id`, `event_type`, `source`); `oa events show <id>` says why for each task. Expected for a `task.<name>.succeeded` nobody listens to, and for a reply that arrives before its run arms the wait (the wait still picks it up) |
 | `event.depth_exceeded` | warn | an event past `limits.max_event_depth` started no run (`event_id`, `depth`, `root_event_id`, `limit`) |

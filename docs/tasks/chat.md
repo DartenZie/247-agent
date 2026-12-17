@@ -129,8 +129,82 @@ echo '{"text": "Is the backup done?", "chat_id": "123456789", "from": {"id": 7, 
   | oa emit chat.message -
 ```
 
-`oa run <task>` does not replay a message: the event it records is a `manual.run`, which
-no conversation reads, so the run fails and says to use `oa emit`.
+`oa run <task>` does not replay a message or an event: the event it records is a
+`manual.run`, which no conversation reads, so the run fails and says to use `oa emit`.
+
+## Starting things from chat
+
+By default the assistant only talks. List what it may start, and it gets tools for it:
+
+```yaml
+tasks:
+  - name: assistant
+    trigger: { kind: event, type_any: [chat.message, task.*.succeeded, task.*.failed, chat.refused] }
+    concurrency: 1
+    retry: { attempts: 3, base: 5s }
+    action:
+      kind: chat
+      connector: chat
+      tasks: [backup, report_*]          # run_task and cancel_run; `*` stands for any characters
+      events: [site.replay_requested]    # emit_event; trigger patterns, `*` is one segment
+      wait: 10s                          # how long run_task waits for the run to end
+```
+
+| Tool | What it does |
+|---|---|
+| `run_task` | starts a listed task as `oa run` does, with the params the task declares; waits up to `wait` and returns the outcome, or says the run is still going |
+| `emit_event` | publishes an event of a listed type as `oa emit` does, and returns the runs it started, the tasks it did not start and why, and the waiting runs it resumed |
+| `cancel_run` | cancels a queued, running or waiting run of a listed task |
+
+The daemon checks every call in code, whatever the model was told or read:
+
+- Only a turn that a person's message opened can act. A turn that reports an event (see
+  [Event turns](#event-turns)) gets none of these tools, and a call made anyway starts
+  nothing.
+- `run_task` starts nothing for a task that is not listed or does not exist (both get
+  the same answer), a `chat` task (itself included), a task with `chat: false`, or a
+  paused task, and the model is told why.
+- `emit_event` never publishes `chat.*` types or the daemon's own (`task.*`, `manual.*`,
+  `cron.*`, `budget.*`, `llm.*`, `retention.*`, `loop.*`), whatever `events` allows.
+- Everything a tool publishes is a child of the person's message and carries the origin
+  `chat:<task>`, so `chat: false` holds for whatever follows from it
+  ([What chat can start](../concepts/security.md#what-chat-can-start)). It is an ordinary
+  `manual.run` or event: `oa events` and `oa runs` show it.
+- A restart or a retry during a turn never starts a task twice or publishes an event
+  twice.
+
+`run_task` keeps the conversation while it waits, so `wait` is short: `10s` by default,
+`2m` at most, `0s` to report at once. A run that waits for an event or for someone's
+answer is reported as waiting at once. The model sees the tasks it may start, with
+their params, and the runs from this chat that are still going.
+
+The lists govern what chat starts directly. What an allowed task or event sets off
+reaches whatever listens to it, except tasks with `chat: false`. An event chat publishes
+also ends the `wait` of any run that waits for it: do not list a type that a run waits
+on as an approval unless chat may give that approval.
+
+## Event turns
+
+Every event type in the trigger other than `chat.message` makes the assistant report the
+event: the turn shows the event to the model as a note from the daemon, and the model
+writes a message to the chat. It cannot start, publish or cancel anything in such a
+turn. The report goes to the chat whose message started the event's chain, such as the
+chat where someone asked for the task, and otherwise to the connector's configured chat.
+
+The daemon keeps reports from feeding each other:
+
+- A run whose outcome a tool already reported in the conversation is not reported again;
+  one reported as still going is reported when it ends.
+- A `chat` task's own outcomes (`task.<name>.succeeded`, `.failed`, `.cancelled`) never
+  start a chat task, so a turn that fails for lack of budget does not report its
+  failure, and two chat tasks do not answer each other.
+- What a turn that reported an event publishes, and anything that follows from it,
+  starts no `chat` task.
+- One event is reported once per chat, even when two chat tasks listen to it.
+
+`oa events show` lists a chat task that an event did not start for these reasons as
+`chat loop guard`. A person's message that arrives during a report is answered by its
+own turn, right after.
 
 ## Replies
 
@@ -181,16 +255,19 @@ the failure message is posted.
 `oa validate` refuses a `chat` task that:
 
 - has `concurrency` other than 1, or `retry.attempts` below 2
-- has a trigger other than an event of type exactly `chat.message`: a wildcard or another
-  type would start a turn on an event that is not a person's message, and a pattern that
-  matches `chat.sent` would start it again on every reply it posts
+- has a trigger other than an event, or one whose type pattern matches `chat.sent` (it
+  would start again on every reply it posts) or `chat.reply` (an answer to a task's
+  question is read as part of the conversation and starts no turn)
+- names an event type in `events` that can only be the daemon's or the chat's, such as
+  `task.*.failed` or `chat.message`, or sets `wait` above `2m`
 - sets both `system` and `system_file`, or puts `${…}` in either or in `messages`; nothing in
   a `chat` action is templated
 
 Validated from `agent.yaml`, it also refuses a provider that is not of type `anthropic`,
 a model without a price, a missing `system_file`, and a connector that is not a
-running-process connector with `send`. It warns when the connector has no `typing` op or
-no `emit_sent: true`.
+running-process connector with `send`, and a name in `tasks` that is not a task, is a
+`chat` task or has `chat: false`. It warns when the connector has no `typing` op or no
+`emit_sent: true`, and when a pattern in `tasks` names no task chat could start.
 
 ## Result and routing
 
@@ -240,7 +317,11 @@ actions ([`oa dry-run`](../reference/cli.md#oa-dry-run-task-options)).
 | `messages.failure` | no | `defaults.chat.messages.failure` | posted when the turn fails for good |
 | `messages.refusal` | no | `defaults.chat.messages.refusal` | posted when the model refuses |
 | `messages.cut` | no | `defaults.chat.messages.cut` | put after a reply cut off at `max_tokens` |
+| `tasks` | no | none | the tasks `run_task` may start and `cancel_run` may cancel: names, or patterns with `*` |
+| `events` | no | none | the event types `emit_event` may publish, as trigger patterns |
+| `wait` | no | `defaults.chat.wait` (`10s`) | how long `run_task` waits for the run to end, `0s` to `2m` |
 
 `defaults.chat` in [`agent.yaml`](../reference/agent-yaml.md#defaults-for-tasks) holds
-the same fields except `connector`, `system` and `system_file`, plus `timeout`. A change
+the same fields except `connector`, `system`, `system_file`, `tasks` and `events`, plus
+`timeout`. A change
 there applies from the next turn on.

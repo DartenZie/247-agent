@@ -340,7 +340,7 @@ deletes old ones.
 |---|---|---|
 | `started` | the event started the run `run_id` | `null` |
 | `pending` | the trigger matches and the event is not dispatched yet | `null` |
-| `skipped` | the trigger matches but no run started | `depth`: the event is deeper than `limits.max_event_depth`; `chat_veto`: the event has an `origin` and the task has `chat: false`; `paused`: the task is paused; `overlap`: a cron tick while a run was active (`overlap: skip`); `chain_runs`: the chain reached `limits.max_runs_per_chain`; `unknown`: none of these holds now |
+| `skipped` | the trigger matches but no run started | `depth`: the event is deeper than `limits.max_event_depth`; `chat_veto`: the event has an `origin` and the task has `chat: false`; `chat_loop`: the task is a `chat` task and the event is a chat task's outcome or follows from what a chat turn no person's message opened published ([`chat`](../tasks/chat.md#event-turns)); `paused`: the task is paused; `overlap`: a cron tick while a run was active (`overlap: skip`); `chain_runs`: the chain reached `limits.max_runs_per_chain`; `unknown`: none of these holds now |
 | `no_match` | the trigger does not match | `own_source`: a run of the task produced the event; `type`: the trigger names another type, or the event is a `cron.tick` or `manual.run` for another task; `filter`: the filter is false; `filter_error`: the filter threw |
 
 `detail` gives context: the source, what the trigger wants (`wants order.received`),

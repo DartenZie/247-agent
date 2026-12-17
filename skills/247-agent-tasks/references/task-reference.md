@@ -159,13 +159,16 @@ skill.
 
 ```yaml
 - name: assistant
-  trigger: { kind: event, type: chat.message }   # exactly chat.message; filter what it answers
+  trigger: { kind: event, type_any: [chat.message, task.*.failed] }   # filter what it answers; never chat.sent or chat.reply
   concurrency: 1                                 # required
   retry: { attempts: 3, base: 5s }               # at least 2, so a turn cut by a restart finishes
   action:
     kind: chat
     connector: chat                              # needs send; typing and emit_sent: true recommended
     system_file: prompts/assistant.md            # static; no ${…} anywhere in the action
+    tasks: [backup, report_*]                    # run_task, cancel_run; none by default
+    events: [site.replay_requested]              # emit_event; never task.*, chat.*, manual.*, cron.* …
+    wait: 10s                                    # run_task waits this long for the outcome, at most 2m
 ```
 
 One turn per `chat.message`: the run holds the conversation (connector + `chat_id`),
@@ -175,8 +178,12 @@ effort, budgets (`budget.max_usd` per turn, `budget.daily_usd` per task), the wi
 and the fixed `messages` (budget, failure, refusal, cut) default from `defaults.chat`. A
 message the trigger `filter` leaves out is context marked `to_assistant: false`; a
 `chat.message` a task emits is the daemon's and opens no turn. Replay with `oa emit
-chat.message`; `oa run` is refused. Its `emit` events carry origin `chat:<task>`. Not a
-sequence step. See `docs/tasks/chat.md`.
+chat.message`; `oa run` is refused. Any other trigger type opens an event turn that
+reports the event and cannot act; a chat task's own outcomes and what an event turn
+causes start no chat task. Only a person's message turn may use `run_task`,
+`emit_event`, `cancel_run`, checked in code against `tasks`/`events`, `chat: false`,
+pauses; an emitted event also ends matching waits. Its `emit` events and tool effects
+carry origin `chat:<task>`. Not a sequence step. See `docs/tasks/chat.md`.
 
 ## Routing: `emit`
 

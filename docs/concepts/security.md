@@ -85,6 +85,15 @@ opt out only for the publishing step, which needs the network and its secret.
 
 ## What chat can start
 
+A `chat` assistant starts nothing itself unless its action lists it: `tasks` for the
+tasks it may run, `events` for the event types it may publish
+([Starting things from chat](../tasks/chat.md#starting-things-from-chat)). The daemon
+checks each request in code: only a turn your message opened can act, never one that
+reports an event; it never starts a `chat` task, a paused task or one with
+`chat: false`, and never publishes the daemon's or the chat's own event types. An event
+it publishes also ends the waits of runs that wait for it, so do not list a type a task
+waits on as an approval unless chat may approve.
+
 A task with `chat: false` is never started by anything a chat conversation set off,
 however many steps later, and a run of it never resumes on such an event. The daemon
 tracks this with the event's `origin` and enforces it in code, whatever the model was
