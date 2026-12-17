@@ -4,6 +4,7 @@ import { backup, BACKUP_USAGE } from './commands/backup.js';
 import { chat, CHAT_USAGE } from './commands/chat.js';
 import { connector, CONNECTOR_USAGE } from './commands/connector.js';
 import { cost, COST_USAGE } from './commands/cost.js';
+import { diff, DIFF_USAGE } from './commands/diff.js';
 import { dryRun, DRY_RUN_USAGE } from './commands/dry-run.js';
 import { emit, EMIT_USAGE } from './commands/emit.js';
 import { events, EVENTS_USAGE } from './commands/events.js';
@@ -21,6 +22,7 @@ export const USAGE = `usage: oa <command> [args]
 
 commands:
   validate <file>...                 validate tasks files / agent.yaml against the schema
+  diff <old> <new>                   compare two configurations: widened permissions first
   run <task> [-p k=v] [--payload f]  queue a run of a task by hand (--wait to block)
   emit <type> [payload.json|-]       inject an event
   dry-run <task> --tasks <f>         run a task offline with stubbed model and connector steps
@@ -45,6 +47,7 @@ The daemon socket is --socket, else $OA_CORE_SOCKET, else /run/247-agent/core.so
 
 const COMMAND_USAGE: Record<string, string> = {
   validate: VALIDATE_USAGE,
+  diff: DIFF_USAGE,
   run: RUN_USAGE,
   emit: EMIT_USAGE,
   'dry-run': DRY_RUN_USAGE,
@@ -85,6 +88,8 @@ export async function main(argv: string[], io: Io = processIo): Promise<number> 
     switch (command) {
       case 'validate':
         return validate(rest, io);
+      case 'diff':
+        return diff(rest, io);
       case 'run':
         return await run(rest, io);
       case 'dry-run':

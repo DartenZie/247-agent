@@ -323,6 +323,12 @@ it: do not list a type that a run waits on as an approval unless chat may give t
 approval. `oa validate` warns when an `events` pattern matches what a task without
 `chat: false` waits for.
 
+Before you apply a configuration change, compare it with the running configuration with
+[`oa diff`](../reference/cli.md#oa-diff-old-new-options). It lists first what chat may do
+after the change that it could not do before: the tasks it may start, also those that a
+new task makes an old pattern match, the events it may publish, and the tasks and waits
+those events reach.
+
 ### Confirming with a tap
 
 For tasks whose start should never rest on how the model read a sentence, list them in
