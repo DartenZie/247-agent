@@ -5,9 +5,10 @@ import type { JsonValue } from './types.js';
 
 /**
  * What each model call of a run was sent (docs/internal/store.md, `model_inputs`): kept with
- * the run and deleted with it by `retention.runs`, so a strange answer can be debugged after
- * the conversation's entries are gone. The calls of one turn repeat the turn's history, so a
- * row stores only what differs from the call before it in the same run.
+ * the run, and deleted by the shorter of `retention.runs` (with the run) and
+ * `retention.conversations` (they hold the conversation's text). The calls of one turn
+ * repeat the turn's history, so a row stores only what differs from the call before it in
+ * the same run; never across runs.
  */
 
 /** One model call's input as the API returns it. Secrets are redacted before it is stored. */
@@ -50,6 +51,11 @@ export interface ModelInputsPort {
    * repeated by a retry) replaces it. Never throws: inspection must not fail a turn.
    */
   record(name: string, input: ModelInput): void;
+  /**
+   * Forgets call `name`: it was refused before it was sent (a budget's precheck), so it is
+   * not shown as a call the model received. Never throws.
+   */
+  discard(name: string): void;
 }
 
 interface Row {
@@ -82,6 +88,8 @@ export class ModelInputStore {
   private readonly updateStmt: Statement;
   private readonly listStmt: Statement;
   private readonly deleteForRunStmt: Statement;
+  private readonly deleteOneStmt: Statement;
+  private readonly finishedBeforeStmt: Statement;
 
   constructor(private readonly db: Database) {
     this.getStmt = db.prepare('SELECT * FROM model_inputs WHERE run_id = ? AND name = ?');
@@ -92,7 +100,10 @@ export class ModelInputStore {
        WHERE run_id = ? AND id < ? AND json_extract(input, '$.kind') = 'converse'
        ORDER BY id DESC LIMIT 1`,
     );
-    this.dependentsStmt = db.prepare('SELECT * FROM model_inputs WHERE base = ? ORDER BY id');
+    // `base` is always a row of the same run: the run_id index keeps this off a table scan.
+    this.dependentsStmt = db.prepare(
+      'SELECT * FROM model_inputs WHERE run_id = ? AND base = ? ORDER BY id',
+    );
     this.insertStmt = db.prepare(
       `INSERT INTO model_inputs (run_id, name, ts, base, keep, input)
        VALUES (@run_id, @name, @ts, @base, @keep, @input)`,
@@ -102,6 +113,12 @@ export class ModelInputStore {
     );
     this.listStmt = db.prepare('SELECT * FROM model_inputs WHERE run_id = ? ORDER BY id');
     this.deleteForRunStmt = db.prepare('DELETE FROM model_inputs WHERE run_id = ?');
+    this.deleteOneStmt = db.prepare('DELETE FROM model_inputs WHERE id = ?');
+    this.finishedBeforeStmt = db.prepare(
+      `SELECT DISTINCT m.run_id AS id FROM model_inputs m JOIN runs r ON r.id = m.run_id
+       WHERE r.status IN ('succeeded', 'failed', 'cancelled') AND r.finished_at < ?
+       LIMIT ?`,
+    );
   }
 
   /** See `ModelInputsPort.record`. */
@@ -109,16 +126,7 @@ export class ModelInputStore {
     this.db.transaction(() => {
       const existing = this.getStmt.get(runId, name) as Row | undefined;
       if (existing !== undefined) {
-        // A later call extends this one: give it the whole input before this one changes.
-        for (const dep of this.dependentsStmt.all(existing.id) as Row[]) {
-          this.updateStmt.run({
-            id: dep.id,
-            ts: dep.ts,
-            base: null,
-            keep: 0,
-            input: JSON.stringify(this.full(dep)),
-          });
-        }
+        this.detach(existing);
       }
       const id = existing?.id ?? Number.MAX_SAFE_INTEGER;
       const baseRow = this.baseStmt.get(runId, id) as Row | undefined;
@@ -131,13 +139,50 @@ export class ModelInputStore {
     })();
   }
 
-  /** The run's inputs, oldest first, each whole. */
-  forRun(runId: string): ModelInputRecord[] {
-    return (this.listStmt.all(runId) as Row[]).map((r) => ({
-      name: r.name,
-      ts: r.ts,
-      input: this.full(r),
-    }));
+  /** See `ModelInputsPort.discard`. */
+  discard(runId: string, name: string): void {
+    this.db.transaction(() => {
+      const existing = this.getStmt.get(runId, name) as Row | undefined;
+      if (existing !== undefined) {
+        this.detach(existing);
+        this.deleteOneStmt.run(existing.id);
+      }
+    })();
+  }
+
+  /** The run's inputs, oldest first, each whole; only call `name` when given. */
+  forRun(runId: string, name?: string): ModelInputRecord[] {
+    const rows =
+      name === undefined
+        ? (this.listStmt.all(runId) as Row[])
+        : [this.getStmt.get(runId, name) as Row | undefined].filter((r) => r !== undefined);
+    return rows.map((r) => ({ name: r.name, ts: r.ts, input: this.full(r) }));
+  }
+
+  /** Gives every later call that extends `row` its whole input, before `row` changes or goes. */
+  private detach(row: Row): void {
+    for (const dep of this.dependentsStmt.all(row.run_id, row.id) as Row[]) {
+      this.updateStmt.run({
+        id: dep.id,
+        ts: dep.ts,
+        base: null,
+        keep: 0,
+        input: JSON.stringify(this.full(dep)),
+      });
+    }
+  }
+
+  /**
+   * Retention by `retention.conversations`: the inputs hold the conversation's text, so they
+   * go when its entries would, even while the run itself is kept. Whole runs at a time, at
+   * most `limit` of them; the number of runs.
+   */
+  deleteForRunsFinishedBefore(beforeIso: string, limit: number): number {
+    const ids = (this.finishedBeforeStmt.all(beforeIso, limit) as { id: string }[]).map(
+      (r) => r.id,
+    );
+    this.deleteForRuns(ids);
+    return ids.length;
   }
 
   /** Retention: the inputs of these runs (step 1, before the runs). */
@@ -234,6 +279,13 @@ export function bindModelInputs(
             ? input
             : (redactJson(input as unknown as JsonValue, hide) as unknown as ModelInput);
         store.record(runId, name, clean, opts.now());
+      } catch (err) {
+        opts.onError(err);
+      }
+    },
+    discard: (name) => {
+      try {
+        store.discard(runId, name);
       } catch (err) {
         opts.onError(err);
       }

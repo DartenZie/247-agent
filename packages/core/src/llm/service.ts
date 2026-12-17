@@ -920,6 +920,7 @@ export class LlmService implements LlmPort, BatchSource {
       throw new BudgetExceededError(
         'task',
         `run spent $${(spentRun + usd).toFixed(4)}, over its budget of $${String(maxUsd)}`,
+        true,
       );
     }
   }

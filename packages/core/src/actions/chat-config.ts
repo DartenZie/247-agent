@@ -83,7 +83,7 @@ export function deriveContextSizes(
   const compactAt =
     written.compact_at ??
     (keepW !== undefined && keepW >= share && keepW < maxTokens
-      ? Math.round((keepW + maxTokens) / 2)
+      ? Math.floor((keepW + maxTokens) / 2)
       : share);
   const keep =
     keepW ?? Math.round(Math.min(maxTokens * KEEP_RECENT_SHARE, compactAt * KEEP_OF_COMPACT));
@@ -114,11 +114,11 @@ export function contextConflicts(c: ContextSizes): { path: string; message: stri
   } else if (
     c.keep_recent !== undefined &&
     c.max_tokens !== undefined &&
-    c.keep_recent >= c.max_tokens
+    c.keep_recent >= c.max_tokens - 1
   ) {
     out.push({
       path: 'keep_recent',
-      message: `keep_recent (${String(c.keep_recent)}) must be below max_tokens (${String(c.max_tokens)}): a compaction would keep more than the window holds`,
+      message: `keep_recent (${String(c.keep_recent)}) must be below max_tokens (${String(c.max_tokens)}) with room for compact_at between them: a compaction would keep more than the window holds`,
     });
   }
   return out;

@@ -259,9 +259,16 @@ export interface ConversationsPort {
   ): ConversationEntry[];
   /**
    * Holder only. The rolling summary and the id of the last entry it covers. Also clears
-   * `input_tokens`, which measured the window before it, and a requested compaction.
+   * `input_tokens`, which measured the window before it, and the requested compaction the
+   * caller read before it began (`requested`, its `compact_requested_at`): a request made
+   * meanwhile stays for the next turn.
    */
-  setSummary(conversationId: number, summary: string | null, upto: number | null): void;
+  setSummary(
+    conversationId: number,
+    summary: string | null,
+    upto: number | null,
+    requested: string | null,
+  ): void;
   /** Holder only. The input size the provider reported for the last model call. */
   setInputTokens(conversationId: number, tokens: number): void;
   /**
@@ -403,6 +410,8 @@ export class ConversationStore {
   private readonly cursorStmt: Statement;
   private readonly activityStmt: Statement;
   private readonly summaryStmt: Statement;
+  private readonly resetStmt: Statement;
+  private readonly orphanSummaryStmt: Statement;
   private readonly requestStmt: Statement;
   private readonly inputStmt: Statement;
   private readonly runStmt: Statement;
@@ -451,12 +460,17 @@ export class ConversationStore {
     this.activityStmt = db.prepare('UPDATE conversations SET last_activity = ? WHERE id = ?');
     this.summaryStmt = db.prepare(
       `UPDATE conversations
-       SET summary = ?, summary_upto = ?, input_tokens = NULL, compact_requested_at = NULL
+       SET summary = @summary, summary_upto = @upto, input_tokens = NULL,
+           compact_requested_at = CASE WHEN compact_requested_at IS @requested
+                                       THEN NULL ELSE compact_requested_at END
+       WHERE id = @id`,
+    );
+    this.resetStmt = db.prepare(
+      `UPDATE conversations
+       SET summary = NULL, summary_upto = ?, input_tokens = NULL, compact_requested_at = NULL
        WHERE id = ?`,
     );
-    this.requestStmt = db.prepare(
-      'UPDATE conversations SET compact_requested_at = COALESCE(compact_requested_at, ?) WHERE id = ?',
-    );
+    this.requestStmt = db.prepare('UPDATE conversations SET compact_requested_at = ? WHERE id = ?');
     this.inputStmt = db.prepare('UPDATE conversations SET input_tokens = ? WHERE id = ?');
     this.runStmt = db.prepare('SELECT task, status FROM runs WHERE id = ?');
     this.answererStmt = db.prepare('SELECT run_id FROM conversation_handovers WHERE entry_id = ?');
@@ -569,6 +583,17 @@ export class ConversationStore {
              SELECT c.id FROM conversations c JOIN runs r ON r.id = c.held_by
              WHERE r.status IN (${ACTIVE}))
          ORDER BY e.id LIMIT @limit)`,
+    );
+    // A summary is made from the entries up to summary_upto: once retention deleted every one
+    // of them, it goes too. The window still starts after summary_upto.
+    this.orphanSummaryStmt = db.prepare(
+      `UPDATE conversations SET summary = NULL
+       WHERE summary IS NOT NULL
+         AND NOT EXISTS (SELECT 1 FROM conversation_entries e
+                         WHERE e.conversation_id = conversations.id AND e.id <= conversations.summary_upto)
+         AND id NOT IN (
+           SELECT c.id FROM conversations c JOIN runs r ON r.id = c.held_by
+           WHERE r.status IN (${ACTIVE}))`,
     );
   }
 
@@ -1046,10 +1071,11 @@ export class ConversationStore {
     runId: string,
     summary: string | null,
     upto: number | null,
+    requested: string | null,
   ): void {
     this.tx(() => {
       this.holding(conversationId, runId);
-      this.summaryStmt.run(summary, upto, conversationId);
+      this.summaryStmt.run({ summary, upto, requested, id: conversationId });
     });
   }
 
@@ -1062,15 +1088,16 @@ export class ConversationStore {
   reset(conversationId: number, upto: number | null): ConversationRecord {
     return this.tx(() => {
       const conv = this.free(conversationId);
-      this.summaryStmt.run(null, upto ?? conv.summary_upto, conversationId);
+      this.resetStmt.run(upto ?? conv.summary_upto, conversationId);
       return this.getById(conversationId) ?? conv;
     });
   }
 
   /**
    * The API's forced compaction: marks the conversation so its next turn compacts before it
-   * calls the model (a compaction is a model call, which needs a run). Keeps an earlier
-   * request's time. Throws when the conversation does not exist.
+   * calls the model (a compaction is a model call, which needs a run). The newest request's
+   * time is kept, so a compaction that began before it does not clear it. Throws when the
+   * conversation does not exist.
    */
   requestCompaction(conversationId: number, now: string): ConversationRecord {
     return this.tx(() => {
@@ -1109,6 +1136,14 @@ export class ConversationStore {
   deleteEntriesBefore(beforeIso: string, limit: number): number {
     return this.purgeStmt.run({ before: beforeIso, limit }).changes;
   }
+
+  /**
+   * Retention, after `deleteEntriesBefore`: clears the summary of every conversation whose
+   * summarised entries are all deleted, unless an active run holds it. The number cleared.
+   */
+  clearOrphanSummaries(): number {
+    return this.orphanSummaryStmt.run().changes;
+  }
 }
 
 export interface BindOptions {
@@ -1146,8 +1181,8 @@ export function bindConversations(
     get: (id) => store.getById(id),
     entries: (id, filter) => store.entries(id, filter),
     search: (id, query, o) => store.search(id, query, o?.limit),
-    setSummary: (id, summary, upto) => {
-      store.setSummaryAs(id, bound.id, summary, upto);
+    setSummary: (id, summary, upto, requested) => {
+      store.setSummaryAs(id, bound.id, summary, upto, requested);
     },
     setInputTokens: (id, tokens) => {
       store.setInputTokensAs(id, bound.id, tokens);

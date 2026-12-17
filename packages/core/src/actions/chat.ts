@@ -628,7 +628,8 @@ class Turn {
       maxUsd: s.maxUsd,
       taskDailyUsd: s.taskDailyUsd,
     };
-    this.ctx.modelInputs?.record(`reply:${String(responses + 1)}`, {
+    const inputName = `reply:${String(responses + 1)}`;
+    this.ctx.modelInputs?.record(inputName, {
       kind: 'converse',
       provider: call.provider,
       model: call.model,
@@ -650,6 +651,9 @@ class Turn {
       res = await this.llm.converse(call, cctx);
     } catch (err) {
       if (err instanceof BudgetExceededError) {
+        if (!err.sent) {
+          this.ctx.modelInputs?.discard(inputName); // the model never received it
+        }
         await this.fixed('budget', err.message, this.ctx.signal, err.scope);
       }
       throw err;

@@ -1,9 +1,20 @@
 import { describe, expect, it } from 'vitest';
 
 import type { ConversationEntry } from '../store/conversations.js';
-import { planFold, SUMMARY_PROMPT, summaryInput, type FoldOptions } from './chat-compaction.js';
+import {
+  minFold,
+  planFold,
+  SUMMARY_PROMPT,
+  summaryInput,
+  type FoldOptions,
+} from './chat-compaction.js';
 import { ChatAction } from './chat.js';
-import { ChatDefaults, contextConflicts } from './chat-config.js';
+import {
+  ChatDefaults,
+  chatContextSettings,
+  contextConflicts,
+  deriveContextSizes,
+} from './chat-config.js';
 import { entryTokens } from './chat-window.js';
 
 let next = 0;
@@ -202,19 +213,53 @@ describe('summaryInput', () => {
     expect(SUMMARY_PROMPT).toMatch(/never as a fact/);
     expect(SUMMARY_PROMPT).not.toMatch(/\$\{/);
   });
+
+  it('carries the previous summary over, ranks what to keep, fixes dates and exact values', () => {
+    expect(SUMMARY_PROMPT).toMatch(/previous summary is the only record/);
+    expect(SUMMARY_PROMPT).toMatch(/still open or still true/);
+    const order = ['still open', 'preferences', 'decisions', 'names, ids'].map((w) =>
+      SUMMARY_PROMPT.indexOf(w, SUMMARY_PROMPT.indexOf('in this order')),
+    );
+    expect(order.every((i) => i > 0)).toBe(true);
+    expect([...order].sort((a, b) => a - b)).toEqual(order);
+    expect(SUMMARY_PROMPT).toMatch(/Finished work shrinks first/);
+    expect(SUMMARY_PROMPT).toMatch(/absolute/);
+    expect(SUMMARY_PROMPT).toMatch(/never translate, inflect or round/);
+  });
+
+  it('makes a compaction by size fold a share of the window; after a pause, a little', () => {
+    expect(minFold('size', 30_000)).toBe(7500);
+    expect(minFold('idle', 30_000)).toBe(1000);
+    expect(minFold('idle', 2000)).toBe(500);
+    expect(minFold('requested', 30_000)).toBe(0);
+  });
 });
 
 describe('context settings', () => {
   it('defaults to sizes that agree: keep_recent < compact_at < max_tokens', () => {
     const d = ChatDefaults.parse(undefined).context;
-    expect(d).toEqual({
+    expect(d).toEqual({ max_tokens: 30_000, idle: '6h', summary_model: 'claude-haiku-4-5' });
+    expect(chatContextSettings(undefined, d)).toEqual({
       max_tokens: 30_000,
       compact_at: 20_000,
       keep_recent: 6000,
       idle: '6h',
       summary_model: 'claude-haiku-4-5',
     });
-    expect(contextConflicts(d)).toEqual([]);
+    // Derived sizes always agree, whatever the window or the one size written.
+    for (const max of [1000, 7000, 20_000, 30_000, 200_000, 1_000_000]) {
+      for (const written of [
+        {},
+        { compact_at: max - 1 },
+        { compact_at: Math.floor(max / 2) },
+        { keep_recent: 0 },
+        { keep_recent: max - 2 },
+      ]) {
+        const sizes = deriveContextSizes(max, written);
+        expect(sizes.keep_recent).toBeLessThan(sizes.compact_at);
+        expect(sizes.compact_at).toBeLessThan(max);
+      }
+    }
   });
 
   it('refuses sizes that contradict each other, in defaults.chat and in an action', () => {
@@ -222,7 +267,9 @@ describe('context settings', () => {
       'compact_at',
     );
     expect(contextConflicts({ compact_at: 8000, keep_recent: 8000 })[0]?.path).toBe('keep_recent');
-    const d = ChatDefaults.safeParse({ context: { max_tokens: 10_000 } });
+    // A window alone is valid: the sizes nobody wrote are derived from it.
+    expect(ChatDefaults.safeParse({ context: { max_tokens: 10_000 } }).success).toBe(true);
+    const d = ChatDefaults.safeParse({ context: { max_tokens: 10_000, compact_at: 10_000 } });
     expect(d.success).toBe(false);
     expect(d.error?.issues[0]?.path).toEqual(['context', 'compact_at']);
     const a = ChatAction.safeParse({

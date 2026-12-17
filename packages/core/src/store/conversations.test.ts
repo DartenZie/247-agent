@@ -314,7 +314,7 @@ describe('the conversations port', () => {
     expect(() => other.catchUp(id)).toThrow(/held by/);
     expect(() => other.append(id, { role: 'daemon', kind: 'note', text: 'x' })).toThrow(/held by/);
     expect(() => {
-      other.setSummary(id, 's', null);
+      other.setSummary(id, 's', null, null);
     }).toThrow(/held by/);
     // Releasing what another run holds does nothing.
     other.release(id);
@@ -695,7 +695,7 @@ describe('the conversations port', () => {
     const { ctx, id } = hold(first);
     const [entry] = ctx.catchUp(id);
     now = '2026-10-01T11:00:00.000Z';
-    ctx.setSummary(id, 'They said one.', entry?.id ?? null);
+    ctx.setSummary(id, 'They said one.', entry?.id ?? null, null);
     ctx.setInputTokens(id, 31_000);
     ctx.append(id, { role: 'assistant', kind: 'text', text: 'ok' });
     expect(ctx.get(id)).toMatchObject({
@@ -837,7 +837,7 @@ describe('compaction state (#316)', () => {
     ).toEqual(['two']);
     ctx.setInputTokens(id, 25_000);
     store.conversations.requestCompaction(id, now);
-    ctx.setSummary(id, 'They counted.', two.id);
+    ctx.setSummary(id, 'They counted.', two.id, now);
     expect(ctx.get(id)).toMatchObject({
       summary: 'They counted.',
       summary_upto: two.id,
@@ -850,7 +850,7 @@ describe('compaction state (#316)', () => {
     const first = message('one');
     const { ctx, id, runId } = hold(first);
     const [one] = ctx.catchUp(id);
-    ctx.setSummary(id, 'old', null);
+    ctx.setSummary(id, 'old', null, null);
     ctx.setInputTokens(id, 25_000);
     expect(() => store.conversations.reset(id, one?.id ?? null)).toThrow(ConversationBusyError);
     expect(ctx.get(id)?.summary).toBe('old');
@@ -867,11 +867,46 @@ describe('compaction state (#316)', () => {
     expect(() => store.conversations.reset(999, null)).toThrow(/does not exist/);
   });
 
-  it('records a requested compaction once, keeping the first time', () => {
-    const { id } = hold(message('one'));
+  it('clears a summary once retention deleted every entry it was made from, unless held', () => {
+    const { ctx, id, runId } = hold(message('one'));
+    const [one] = ctx.catchUp(id);
+    const two = ctx.append(id, { role: 'assistant', kind: 'text', text: 'two' }).entry;
+    ctx.setSummary(id, 'They said one.', one?.id ?? null, null);
+    // Held by an active run: nothing is deleted, nothing cleared.
+    expect(store.conversations.deleteEntriesBefore('2999-01-01T00:00:00.000Z', 100)).toBe(0);
+    expect(store.conversations.clearOrphanSummaries()).toBe(0);
+    store.runs.setStatus(runId, 'succeeded', { finished_at: now });
+    // The summary covers entry one only; with one gone, two (after it) does not keep it.
+    store.db.prepare('DELETE FROM conversation_entries WHERE id = ?').run(one?.id);
+    expect(store.conversations.clearOrphanSummaries()).toBe(1);
+    expect(ctx.get(id)).toMatchObject({ summary: null, summary_upto: one?.id });
+    expect(ctx.entries(id).map((e) => e.id)).toEqual([two.id]);
+  });
+
+  it('keeps a summary while one of its entries is left', () => {
+    const { ctx, id, runId } = hold(message('one'));
+    const [one] = ctx.catchUp(id);
+    const two = ctx.append(id, { role: 'assistant', kind: 'text', text: 'two' }).entry;
+    ctx.setSummary(id, 'S', two.id, null);
+    store.runs.setStatus(runId, 'succeeded', { finished_at: now });
+    store.db.prepare('DELETE FROM conversation_entries WHERE id = ?').run(one?.id);
+    expect(store.conversations.clearOrphanSummaries()).toBe(0);
+    expect(ctx.get(id)?.summary).toBe('S');
+  });
+
+  it('keeps the newest request; a summary clears only the request it read', () => {
+    const { ctx, id } = hold(message('one'));
     expect(store.conversations.requestCompaction(id, now).compact_requested_at).toBe(now);
-    expect(
-      store.conversations.requestCompaction(id, '2026-10-02T00:00:00.000Z').compact_requested_at,
-    ).toBe(now);
+    const later = '2026-10-02T00:00:00.000Z';
+    expect(store.conversations.requestCompaction(id, later).compact_requested_at).toBe(later);
+    // A compaction that read the first request: the one made while it ran stays.
+    ctx.setSummary(id, 'S', null, now);
+    expect(ctx.get(id)).toMatchObject({ summary: 'S', compact_requested_at: later });
+    ctx.setSummary(id, 'S2', null, later);
+    expect(ctx.get(id)?.compact_requested_at).toBeNull();
+    // A compaction by size (it read no request) leaves a new one alone.
+    store.conversations.requestCompaction(id, now);
+    ctx.setSummary(id, 'S3', null, null);
+    expect(ctx.get(id)?.compact_requested_at).toBe(now);
   });
 });

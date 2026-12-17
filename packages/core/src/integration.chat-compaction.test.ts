@@ -16,7 +16,7 @@ import { createChatRunner } from './actions/chat.js';
 import { compaction, SUMMARY_PROMPT } from './actions/chat-compaction.js';
 import type { ChatExtension } from './actions/chat-extension.js';
 import { ChatToolError, defineChatTool } from './actions/chat-tools.js';
-import { SUMMARY_HEADING } from './actions/chat-window.js';
+import { summaryBlock } from './actions/chat-window.js';
 import { ApiClient, ApiError } from './api/client.js';
 import { defaultRunners } from './core.js';
 import { startDaemon, type Daemon } from './daemon.js';
@@ -41,7 +41,9 @@ interface RigOptions {
   extensions?: readonly ChatExtension[];
 }
 
-const CHAT = '{ debounce: 50ms, context: { compact_at: 2000, keep_recent: 1000, idle: never } }';
+/** A window of 4000: a compaction by size folds at least a quarter of it (1000). */
+const CHAT =
+  '{ debounce: 50ms, context: { max_tokens: 4000, compact_at: 2000, keep_recent: 1000, idle: never } }';
 
 class Rig {
   dir = mkdtempSync(join(tmpdir(), 'oa-compact-'));
@@ -85,6 +87,13 @@ tasks:
   - name: deploy
     trigger: { kind: manual }
     action: { kind: shell, cmd: [echo, "\${secrets.deploy_token}"] }
+  - name: question
+    trigger: { kind: manual }
+    action:
+      kind: connector
+      connector: chat
+      op: ask
+      args: { text: "\${event.payload.text}", ref: q1, options: [Yes, No] }
 `,
     );
     writeFileSync(
@@ -228,12 +237,14 @@ afterEach(async () => {
 });
 
 describe('compaction', () => {
-  it('folds the old entries after a reply past compact_at; later inputs carry the summary, the transcript keeps all', async () => {
+  it('folds the old entries once the input passed compact_at; later inputs carry the summary, the transcript keeps all', async () => {
     rig = new Rig({ converse: (req) => reply(`seen ${said(req).join(',')}`) });
     await rig.boot();
     await rig.turn(long('alpha'), 1);
     // alpha and its answer are all the conversation holds: nothing can go while keep_recent stays.
     expect(rig.model.requests).toHaveLength(0);
+    expect(rig.logged('chat.compaction_skipped')[0]).toMatchObject({ reason: 'size' });
+    // The last input passed compact_at: the next turn compacts before its call, on its own budget.
     const second = await rig.turn(long('bravo'), 2);
     expect(rig.model.requests).toHaveLength(1);
     await rig.turn('charlie', 3);
@@ -243,11 +254,16 @@ describe('compaction', () => {
       'succeeded',
       'succeeded',
     ]);
-    expect(await rig.posted()).toEqual(['seen alpha', 'seen alpha,bravo', 'seen bravo,charlie']);
-    const third = rig.model.converses[2]?.req;
-    expect(third === undefined ? '' : systemText(third)).toContain(
-      `${SUMMARY_HEADING}\nSummary 1.`,
-    );
+    expect(await rig.posted()).toEqual(['seen alpha', 'seen bravo', 'seen bravo,charlie']);
+    const later = rig.model.converses[1]?.req;
+    expect(later?.system.at(-1)?.text).toBe(summaryBlock('Summary 1.'));
+    // The first call after it was still past compact_at: worth a warning, not a second call.
+    expect(rig.logged('chat.compaction_insufficient')[0]).toMatchObject({
+      input_tokens: 3000,
+      compact_at: 2000,
+      keep_recent: 1000,
+      max_tokens: 4000,
+    });
 
     // The summary call: the built-in prompt, the folded entries as data, the summary model.
     const call = rig.model.requests[0]?.req;
@@ -267,8 +283,8 @@ describe('compaction', () => {
     // In the ledger under the chat task and the turn that made it.
     const ledger = await rig.api.getRunLedger(second.id);
     expect(ledger.entries.map((e) => [e.task, e.model])).toEqual([
-      ['assistant', 'claude-sonnet-5'],
       ['assistant', 'claude-haiku-4-5'],
+      ['assistant', 'claude-sonnet-5'],
     ]);
 
     // The routes: the conversation with its summary, and every entry, the folded ones too.
@@ -289,7 +305,7 @@ describe('compaction', () => {
     );
   });
 
-  it('never fails the turn when the summary call fails, and tries again after the next reply', async () => {
+  it('never fails the turn when the summary call fails, and tries again on the next turn only', async () => {
     let calls = 0;
     rig = new Rig({
       converse: (req) => reply(`seen ${said(req).join(',')}`),
@@ -307,6 +323,9 @@ describe('compaction', () => {
     expect(failed.status).toBe('succeeded');
     expect(await rig.posted()).toEqual(['seen alpha', 'seen alpha,bravo']);
     expect((await rig.api.listConversations())[0]?.summary).toBeNull();
+    // One summary call per turn: the reply's own size check did not pay for it again.
+    expect(calls).toBe(1);
+    expect(rig.logged('chat.compaction_failed')).toHaveLength(1);
     expect(rig.logged('chat.compaction_failed')[0]).toMatchObject({
       reason: 'size',
       outcome: 'failed',
@@ -320,22 +339,37 @@ describe('compaction', () => {
     expect(metrics).toContain('oa_chat_compactions_total{task="assistant",outcome="ok"} 1');
   });
 
-  it('counts a budget refusal of the summary as a failed compaction, not against the reply', async () => {
-    // The reply costs $0.545 of the turn's $0.55: the summary call's worst case does not fit.
+  it('counts a budget refusal of the summary as a failed compaction; the next turn retries it on its own budget', async () => {
+    // A reply costs $0.545 of the turn's $0.55: after it, the summary's worst case does not fit.
     rig = new Rig({
-      converse: (req) => reply(`seen ${said(req).join(',')}`, 272_500),
+      converse: (req) => reply(long(`seen-${said(req).join(',')}`), 272_500),
       action: 'budget: { max_usd: 0.55 }',
     });
     await rig.boot();
     await rig.turn(long('alpha'), 1);
-    const second = await rig.turn(long('bravo'), 2);
+    // Before the reply nothing is worth folding (bravo is short); after it, alpha can go.
+    const second = await rig.turn('bravo', 2);
     expect(second.status).toBe('succeeded');
-    expect(await rig.posted()).toEqual(['seen alpha', 'seen alpha,bravo']);
+    expect(await rig.posted()).toHaveLength(2);
     expect(rig.model.requests).toHaveLength(0);
-    expect(rig.logged('chat.compaction_failed')[0]).toMatchObject({ outcome: 'budget' });
+    expect(rig.logged('chat.compaction_failed')[0]).toMatchObject({
+      reason: 'size',
+      outcome: 'budget',
+    });
     expect(await rig.api.metrics()).toContain(
       'oa_chat_compactions_total{task="assistant",outcome="budget"} 1',
     );
+    // Refused before it was sent: not shown as a call the model received.
+    expect((await rig.api.getRunInputs(second.id)).inputs.map((i) => i.name)).toEqual(['reply:1']);
+
+    const third = await rig.turn('charlie', 3);
+    expect(third.status).toBe('succeeded');
+    expect(rig.model.requests).toHaveLength(1);
+    expect(rig.logged('chat.compacted')[0]).toMatchObject({ reason: 'size' });
+    expect((await rig.api.getRunInputs(third.id)).inputs.map((i) => i.name)).toEqual([
+      'summary:size',
+      'reply:1',
+    ]);
   });
 
   it('compacts at the start of a turn that follows a pause longer than idle', async () => {
@@ -353,6 +387,40 @@ describe('compaction', () => {
     expect(second === undefined ? [] : said(second)).toEqual(['bravo']);
     expect(second === undefined ? '' : systemText(second)).toContain('Summary 1.');
     expect(rig.logged('chat.compacted')[0]).toMatchObject({ reason: 'idle' });
+  });
+});
+
+describe('open questions', () => {
+  it('stays in the tail after a compaction folded the question', async () => {
+    rig = new Rig({ converse: (req) => reply(`seen ${said(req).join(',')}`) });
+    await rig.boot();
+    await rig.turn(long('alpha'), 1);
+    await rig.api.run('question', { payload: { text: long('Deploy?') } });
+    await until(
+      async () =>
+        (await rig?.api.listRuns({ task: 'question' }))?.every((r) => r.status === 'succeeded') ===
+        true,
+    );
+    await rig.turn(long('bravo'), 2);
+    expect(rig.logged('chat.compacted')).toHaveLength(1);
+    const id = (await rig.api.listConversations())[0]?.id ?? 0;
+    const { entries } = await rig.api.getConversationEntries(id);
+    const question = entries.find((e) => e.role === 'daemon' && e.kind === 'sent');
+    const upto = (await rig.api.getConversation(id)).conversation.summary_upto ?? 0;
+    expect(question?.id).toBeLessThanOrEqual(upto);
+
+    await rig.turn('charlie', 3);
+    const last = rig.model.converses.at(-1)?.req;
+    const tail = last?.messages
+      .flatMap((m) => (m.role === 'user' ? m.content : []))
+      .flatMap((p) => (p.type === 'text' ? [JSON.parse(p.text) as Record<string, unknown>] : []))
+      .find((o) => o.from === 'context');
+    const open = tail?.open_questions as { text: string; options: string[] }[] | undefined;
+    expect(open).toHaveLength(1);
+    expect(open?.[0]?.text.startsWith('Deploy?')).toBe(true);
+    expect(open?.[0]?.options).toEqual(['Yes', 'No']);
+    // Its text is not in the window: only the tail and the summary speak of it.
+    expect(said(last ?? ({ messages: [] } as unknown as ConverseRequest))).not.toContain('Deploy?');
   });
 });
 
@@ -379,6 +447,51 @@ describe('the conversation API', () => {
       compact_requested_at: null,
     });
     await expect(rig.api.compactConversation(999)).rejects.toMatchObject({ status: 404 });
+  });
+
+  it('pays once for a failing requested compaction, and keeps a request made while one runs', async () => {
+    let calls = 0;
+    let release: (() => void) | undefined;
+    const gate = new Promise<void>((r) => {
+      release = r;
+    });
+    let entered: (() => void) | undefined;
+    const inCall = new Promise<void>((r) => {
+      entered = r;
+    });
+    rig = new Rig({
+      chat: '{ debounce: 50ms, context: { max_tokens: 500000, compact_at: 200000, keep_recent: 0, idle: never } }',
+      converse: (req) => reply(`seen ${said(req).join(',')}`, 100),
+      summarize: async () => {
+        calls += 1;
+        if (calls === 1) {
+          throw new Error('the summary model is down');
+        }
+        entered?.();
+        await gate;
+        return summary('Alpha and bravo.');
+      },
+    });
+    await rig.boot();
+    await rig.turn('alpha', 1);
+    const id = (await rig.api.listConversations())[0]?.id ?? 0;
+    await rig.api.compactConversation(id);
+    await rig.turn('bravo', 2);
+    // It failed before the reply, and the reply did not try it again: one call, still asked.
+    expect(calls).toBe(1);
+    expect((await rig.api.getConversation(id)).conversation.compact_requested_at).not.toBeNull();
+
+    // The next turn makes it; a request made while the summary call runs is not cleared by it.
+    await rig.say('charlie');
+    await inCall;
+    await new Promise((r) => setTimeout(r, 5));
+    const again = await rig.api.compactConversation(id);
+    release?.();
+    await until(async () => (await rig?.runs())?.[2]?.status === 'succeeded');
+    await rig.daemon?.core.executor.idle();
+    const conv = (await rig.api.getConversation(id)).conversation;
+    expect(conv.summary).toBe('Alpha and bravo.');
+    expect(conv.compact_requested_at).toBe(again.conversation.compact_requested_at);
   });
 
   it('refuses a reset while a turn holds the conversation; then starts the window afresh', async () => {
@@ -435,7 +548,7 @@ describe('the conversation API', () => {
       system: () => [`The deploy token is ${DEPLOY_TOKEN}.`],
     };
     rig = new Rig({
-      chat: '{ debounce: 50ms, context: { compact_at: 2000, keep_recent: 0, idle: never } }',
+      chat: '{ debounce: 50ms, context: { max_tokens: 4000, compact_at: 2000, keep_recent: 0, idle: never } }',
       converse: (req) => {
         const afterTool = req.messages.some(
           (m) => m.role === 'user' && m.content.some((p) => p.type === 'tool_result'),
