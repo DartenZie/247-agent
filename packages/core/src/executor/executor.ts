@@ -42,8 +42,10 @@ import type { Logger } from '../log.js';
 import { Metrics } from '../metrics.js';
 import { redact, redactions } from '../secrets/redact.js';
 import { SecretError, staticSecrets, type SecretsBackend } from '../secrets/secrets.js';
+import { bindNotes } from '../store/chat-notes.js';
 import { bindConversations } from '../store/conversations.js';
 import type { Store } from '../store/store.js';
+import { bindInspect } from './inspect-port.js';
 import { OutputTail } from './output-tail.js';
 import {
   ACTIVE_STATUSES,
@@ -94,6 +96,8 @@ export interface ExecutorOptions {
   llm?: LlmPort;
   /** ACP sessions for `agent` actions; its `workDir` names `${run.workspace}`. */
   agents?: AgentClients;
+  /** When a task's cron job fires next, for a chat's `list_tasks`; none without it. */
+  nextFire?: (task: string) => Date | null;
   metrics?: Metrics | undefined;
   /**
    * How often a running executor looks in the store for `queued` runs it was never handed
@@ -340,6 +344,7 @@ export class Executor {
   private readonly connectors: ConnectorClients | undefined;
   private readonly llm: LlmPort | undefined;
   private readonly agents: AgentClients | undefined;
+  private readonly nextFire: ((task: string) => Date | null) | undefined;
   private readonly env: Record<string, string>;
   private readonly childEnv: Record<string, string>;
 
@@ -377,6 +382,7 @@ export class Executor {
     this.connectors = opts.connectors;
     this.llm = opts.llm;
     this.agents = opts.agents;
+    this.nextFire = opts.nextFire;
     this.env = opts.env ?? {};
     this.childEnv = opts.childEnv ?? this.secrets.scrub(process.env);
     this.metrics = opts.metrics ?? new Metrics();
@@ -947,6 +953,12 @@ export class Executor {
         connectorNames: () => this.connectors?.names() ?? [],
         now: () => this.clock.now().toISOString(),
       }),
+      ...(isChatTask(task.config)
+        ? {
+            inspect: bindInspect(this.store, this.config, this.nextFire),
+            notes: bindNotes(this.store.state, () => this.clock.now().toISOString()),
+          }
+        : {}),
       output,
       suspend: (spec, data) => this.suspend(run, trigger, spec, data, log),
       resume,

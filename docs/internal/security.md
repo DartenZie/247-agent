@@ -263,6 +263,28 @@ Code that lets chat end a wait or cancel a run outside the dispatcher (a tool th
 answers a question, one that cancels) records the origin on the run with
 `runs.setWaitOrigin` and asks `runVetoesChat` first.
 
+## What the chat assistant reads and keeps
+
+The read tools show a `chat` model only the tasks its action's `inspect` names: a task,
+a run and a task name outside it get the answer of something that does not exist, and
+no structured field of a tool result (a trigger, a wait, an event in a result) names one
+([`chat-action.md`](chat-action.md#read-tools)). `inspect` hides tasks and runs; it is
+not a confidentiality boundary for text. What a visible run printed or returned (errors,
+output, results) is shown as it is, may name a hidden task and may quote untrusted
+text; the preamble marks it as data, and the tools it could misuse are bounded by
+configuration, not by the prompt. A run of a chat task is shown without its result,
+output and trigger unless it belongs to the conversation of the turn, so one person's
+conversation does not reach another's.
+
+A note persists into every later turn, so a note is where an injected instruction would
+live on. Notes are written by the assistant only in a turn a person's message opened,
+are shown as data the assistant wrote down, never as instructions, and are state a
+person can read and delete with `oa state`
+([`chat-action.md`](chat-action.md#notes-and-history-search)). `oa validate` refuses a
+task's `state_updates` into `chat_notes_*`, so no task template writes an event's text
+there. Other writers of state remain: a connector can write any namespace through the
+core socket (`putState`), and anyone with the API socket can, as with all state.
+
 ## Invariants a change must keep
 
 - Nothing that runs as the daemon's uid executes untrusted content outside a sandbox.

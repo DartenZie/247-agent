@@ -292,6 +292,15 @@ export const MIGRATIONS: readonly string[] = [
     SELECT conversation_id, 'legacy:' || id, id FROM conversation_entries
     WHERE role = 'assistant' AND event_id IS NULL AND COALESCE(text, '') <> '';
   `,
+  // The newest runs, of every task or of one (with a status or not), read in index order
+  // with a LIMIT instead of sorting every run: `oa runs ls` and the chat's `list_runs`.
+  // The (task, status) index is widened, since it is a prefix of the new one.
+  `
+  DROP INDEX runs_task_status;
+  CREATE INDEX runs_task_status_created ON runs(task, status, created_at, id);
+  CREATE INDEX runs_task_created ON runs(task, created_at, id);
+  CREATE INDEX runs_created ON runs(created_at, id);
+  `,
 ];
 
 /**

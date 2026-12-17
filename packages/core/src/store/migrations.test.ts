@@ -123,6 +123,11 @@ const SEEDS: readonly string[] = [
   INSERT INTO conversation_message_ids (conversation_id, message_id, entry_id)
     VALUES (1, '1002', 2), (1, '1003', 2);
   `,
+  // 17: indexes on runs by time, per task and status.
+  `
+  INSERT INTO runs (id, task, event_id, correlation_id, status, attempt, created_at)
+    VALUES ('run_5', 'triage', 'evt_3', 'cor_1', 'queued', 0, '2026-01-01T00:00:08.000Z');
+  `,
 ];
 
 /**
@@ -153,9 +158,11 @@ const INDEXES: readonly string[] = [
   'ledger.ledger_task_ts',
   'ledger.ledger_ts',
   'llm_batches.llm_batches_run',
+  'runs.runs_created',
   'runs.runs_event',
   'runs.runs_status_created',
-  'runs.runs_task_status',
+  'runs.runs_task_created',
+  'runs.runs_task_status_created',
   'transcripts.transcripts_run',
   'waits.waits_event',
   'waits.waits_expires',

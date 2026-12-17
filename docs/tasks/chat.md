@@ -143,6 +143,96 @@ Every reply, and anything else the turn records, is checked for the values of th
 secrets that the configuration names (tasks, connector manifests, providers): a value is
 replaced by `[secret:<name>]` before it is stored, posted or shown to the model.
 
+## Tools
+
+The assistant answers from what the daemon knows through tools: code in the daemon that
+the model may call during a turn. A tool call and its result are part of the
+conversation, and they count against `max_tool_calls`. A tool that refuses or fails
+gives the model an error to explain, and the turn goes on.
+
+By default the assistant has every tool. To give it fewer, list the ones it may use in
+`tools`; `tools: []` leaves it none:
+
+```yaml
+action:
+  kind: chat
+  connector: chat
+  tools: [list_tasks, list_runs, get_run]   # it can look, but keeps no notes
+```
+
+`oa validate` refuses a name that is not a tool.
+
+### Tasks and runs
+
+| Tool | What the assistant gets |
+|---|---|
+| `list_tasks` | each task's name, `description`, how it starts (a cron schedule and its next run, the event types, or by hand) and whether it is paused |
+| `list_runs` | the newest runs, of one task or of all, in one status or all that are queued, running or waiting: status, attempt, times, the start of the error, and which run is answering now |
+| `get_run` | one run: status, error, the end of what it printed, what it waits for, what started it, its result and its last attempts |
+
+Give your tasks a [`description`](../reference/task.md#the-envelope), so the assistant
+can tell people what each one does.
+
+`inspect` limits which tasks the assistant may see, by name; `*` stands for any run of
+characters. A task outside it, and every run of it, look to the assistant like something
+that does not exist, and no task list, trigger, wait or event the tools return names it:
+
+```yaml
+action:
+  kind: chat
+  connector: chat
+  inspect: [assistant, "site_*", backup]
+```
+
+`inspect` hides tasks and runs, not text. What a visible run printed or returned, such
+as an error that names another task, and what was posted in this chat reach the
+assistant as they are. Keep a secret out of the output of a task the assistant can see.
+
+A run of a `chat` task shows its status and error, but not its reply, result or what
+started it, unless it belongs to the conversation that asks: one person's chat stays out
+of another's.
+
+Times are the daemon's local time. A run's result and output can hold anything the task
+read, such as the text of an email; the assistant treats them as data.
+
+### Notes
+
+When someone tells the assistant to remember something ("we deploy only on Tuesdays"),
+it writes a short note with the `remember` tool, and deletes one with `forget`. Every
+note is part of what the model sees from the next turn on, however long the
+conversation gets. A note holds at most 500 characters, and the notes of a conversation
+about 4000 together, their keys included.
+
+The assistant writes notes only in a turn that a person's message started. The model
+reads them as facts it wrote down, never as instructions.
+
+The notes are state, in the namespace `chat_notes_<conversation id>`. The conversation id
+is in the result of every turn of the chat task, as `conversation.id` (`oa runs show
+<run id>`). You can read, correct and delete the notes with [`oa state`](../reference/cli.md#oa-state-ls-nsget-ns-keyset-ns-key-jsonrm-ns-key-options)
+or the [state API](../reference/api.md#get-v1statens):
+
+```sh
+oa state ls chat_notes_3
+oa state set chat_notes_3 deploy_day '"Deploys happen on Tuesdays."'
+```
+
+A note longer than 500 characters is cut, and a value that is not text is shown as
+JSON. A key that `remember` would not accept (other than 1 to 40 characters of `a-z`,
+`0-9`, `_` and `-`) is left out. Past 4000 characters in all, the notes after that, by
+key, are left out.
+
+`oa validate` refuses a task whose `state_updates` writes to `chat_notes_*`, so that no
+task puts the text of an event into the notes.
+
+### Searching the history
+
+`search_history` finds old messages of the conversation by their words, also those no
+longer in the recent conversation the model sees. Case and diacritics do not matter, so
+`suplik` finds `šuplík`, and a word matches the start of a longer one. It finds what
+was said in the chat (people's messages, the assistant's answers, messages of your
+tasks), never tool results or the message being answered. The assistant gets who wrote
+each match and when, in local time, and for a message of a task, that task's name.
+
 ## Budgets and fixed messages
 
 Every model call goes through the daemon's budget checks and is recorded in the ledger.
@@ -186,6 +276,8 @@ the failure message is posted.
   matches `chat.sent` would start it again on every reply it posts
 - sets both `system` and `system_file`, or puts `${…}` in either or in `messages`; nothing in
   a `chat` action is templated
+- names a tool in `tools` that does not exist, or one twice, or has an `inspect` pattern
+  that is not a task name with `*`
 
 Validated from `agent.yaml`, it also refuses a provider that is not of type `anthropic`,
 a model without a price, a missing `system_file`, and a connector that is not a
@@ -240,7 +332,10 @@ actions ([`oa dry-run`](../reference/cli.md#oa-dry-run-task-options)).
 | `messages.failure` | no | `defaults.chat.messages.failure` | posted when the turn fails for good |
 | `messages.refusal` | no | `defaults.chat.messages.refusal` | posted when the model refuses |
 | `messages.cut` | no | `defaults.chat.messages.cut` | put after a reply cut off at `max_tokens` |
+| `tools` | no | every tool | the [tools](#tools) the assistant may use, by name; `[]` for none |
+| `inspect` | no | every task | the tasks whose runs the assistant may see: task names, `*` for any run of characters |
 
 `defaults.chat` in [`agent.yaml`](../reference/agent-yaml.md#defaults-for-tasks) holds
-the same fields except `connector`, `system` and `system_file`, plus `timeout`. A change
+the same fields except `connector`, `system`, `system_file`, `tools` and `inspect`, plus
+`timeout`. A change
 there applies from the next turn on.

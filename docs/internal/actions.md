@@ -23,7 +23,7 @@ attempts` is the last attempt, whose failure ends the run), `event` (the trigger
 `log` (already tagged with `run_id`, `task`, `correlation_id`), `state` (a snapshot at
 run start), `secrets` (only the names the task's templates reference, resolved for
 this run), `scope` and `render`/`renderText`, and the optional ports: `connectors`,
-`llm`, `agents`, `transcripts`, `conversations` (the `chat` action's conversations, bound to the run; [`store.md`](store.md)), `output` (the attempt's output tail: a runner whose
+`llm`, `agents`, `transcripts`, `conversations` (the `chat` action's conversations, bound to the run; [`store.md`](store.md)), `inspect` and `notes` (a `chat` run's read tools and remembered notes; [`chat-action.md`](chat-action.md#read-tools)), `output` (the attempt's output tail: a runner whose
 child processes print hands their stdout and stderr to it), `sandbox` (`defaults.sandbox`), `sandboxHost`,
 `suspend`/`resume` for waits. A port is absent when the core runs without the matching
 component; a runner that needs one throws `NonRetryableError`.
