@@ -1,6 +1,7 @@
 /**
- * The Matrix backend: the same `send`, `ask` and `typing` ops and the same `chat.message`,
- * `chat.reply` and `chat.sent` events as the Telegram bot, over the Client-Server API.
+ * The Matrix backend: the same `send`, `ask`, `typing`, `questions` and `answer` ops and the
+ * same `chat.message`, `chat.reply` and `chat.sent` events as the Telegram bot, over the
+ * Client-Server API.
  *
  * Matrix has no inline buttons, so `ask` lists the options with a keycap each (1️⃣ 2️⃣ …)
  * and reacts to its own question with those keycaps: tapping one is the answer. A reply to
@@ -14,8 +15,19 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
 
-import type { JsonValue } from '@247-agent/connector-sdk';
+import { TransientError, type JsonValue } from '@247-agent/connector-sdk';
 
+import {
+  answerResult,
+  checkAnswer,
+  findByRef,
+  keptText,
+  openQuestions,
+  recordedFor,
+  type AnswerArgs,
+  type AnswerResult,
+  type QuestionState,
+} from './answers.js';
 import {
   coreUnreachable,
   loadPendingState,
@@ -23,6 +35,8 @@ import {
   STATE_PENDING,
   type AskArgs,
   type CoreLike,
+  type QuestionList,
+  type QuestionsArgs,
   type SendArgs,
   type SentMessage,
   type SentText,
@@ -90,15 +104,7 @@ export interface MxSync {
   };
 }
 
-interface Pending {
-  correlation_id: string | null;
-  options: string[];
-  chat_id: string;
-  /** Questions stored before `tap_only` existed lack it: read `=== true`. */
-  tap_only: boolean;
-  asked_at: string;
-  [key: string]: JsonValue;
-}
+type Pending = QuestionState;
 
 /** Question event id → the open question. */
 type PendingMap = Record<string, Pending>;
@@ -260,7 +266,7 @@ export class MatrixBot {
         // A crash may have come before the keycaps; their transaction ids make adding them
         // again a no-op for those that are there.
         const open = await this.withPending((pending) => Promise.resolve(pending[first]));
-        if (open !== undefined) {
+        if (open !== undefined && open.answered === undefined) {
           await this.addKeycaps(room, first, options.length, args.ref);
         }
       }
@@ -304,6 +310,7 @@ export class MatrixBot {
         chat_id: room,
         tap_only,
         asked_at: at,
+        text: keptText(args.text),
       };
       await this.savePending(pending);
       if (args.ref !== undefined) {
@@ -342,6 +349,114 @@ export class MatrixBot {
         this.log(`chat: could not add the ${key} reaction: ${errorText(err)}`);
       }
     }
+  }
+
+  /** The room's open questions, oldest first: what a reaction or the `answer` op can still answer. */
+  async questions(args: QuestionsArgs): Promise<QuestionList> {
+    const room = this.targetRoom(args.chat_id);
+    const questions = await this.withPending((pending) =>
+      Promise.resolve(openQuestions(pending, room, (key) => key)),
+    );
+    return { chat_id: room, questions };
+  }
+
+  /**
+   * Answers an open question on behalf of `args.from`, as a reaction with `args.option`
+   * would: the first answer wins, `approvers` applies, a tap-only question is refused, the
+   * bot confirms in the room, and `chat.reply` is emitted. A repeated `ref` returns the first
+   * outcome and answers nothing (`answers.ts`).
+   */
+  async answer(args: AnswerArgs): Promise<AnswerResult> {
+    const room = this.targetRoom(args.chat_id);
+    const done = await this.withPending(async (pending) => {
+      const known = findByRef(pending, args.ref);
+      if (known !== undefined) {
+        const [key, question] = known;
+        const emitted = await this.settle(pending, key, question);
+        return { result: answerResult(key, question), confirm: emitted };
+      }
+      const key = String(args.message_id);
+      const question = pending[key];
+      const choice = checkAnswer(question, room, args, (u) => mayAnswer(this.config, u));
+      if (question === undefined) {
+        throw new Error('unreachable: checkAnswer passed without a question');
+      }
+      const answered = {
+        ref: args.ref ?? null,
+        choice,
+        from: args.from,
+        answer_message_id: args.answer_message_id ?? null,
+        at: new Date().toISOString(),
+        emitted: false,
+      };
+      try {
+        question.answered = answered;
+        await this.savePending(pending);
+      } catch (err) {
+        throw new TransientError(`could not record the answer: ${errorText(err)}`, { cause: err });
+      }
+      await this.settle(pending, key, question);
+      return { result: answerResult(key, { ...question, answered }), confirm: true };
+    });
+    if (done.confirm) {
+      await this.confirm(
+        room,
+        String(done.result.message_id),
+        recordedFor(done.result.choice, done.result.from),
+        refTxn(args.ref, 'c'),
+      );
+    }
+    return done.result;
+  }
+
+  /**
+   * Emits the `chat.reply` of an answer the `answer` op recorded on `question`, unless it
+   * went out already; true when it emitted it now. A failure is transient: the answer is
+   * recorded, so a repeat emits it under the same `dedup_key`.
+   */
+  private async settle(
+    pending: PendingMap,
+    questionId: string,
+    question: Pending,
+  ): Promise<boolean> {
+    const answered = question.answered;
+    if (answered === undefined || answered.emitted) {
+      return false;
+    }
+    const payload: ChatReplyPayload = {
+      correlation_id: question.correlation_id,
+      approved: question.options[0] === answered.choice,
+      choice: answered.choice,
+      text: answered.choice,
+      from: answered.from,
+      message_id: questionId,
+      chat_id: question.chat_id,
+      answer_message_id: answered.answer_message_id,
+    };
+    try {
+      await this.core.emitEvent({
+        type: 'chat.reply',
+        ...(question.correlation_id === null ? {} : { correlation_id: question.correlation_id }),
+        dedup_key: `chat:reply:${question.chat_id}:${questionId}`,
+        payload: payload as JsonValue,
+      });
+    } catch (err) {
+      throw new TransientError(
+        `the answer to question ${questionId} is recorded, but its chat.reply is not out yet: ${errorText(err)}`,
+        { cause: err },
+      );
+    }
+    answered.emitted = true;
+    try {
+      await this.savePending(pending);
+    } catch (err) {
+      // The event is out; a later settle emits it again under its dedup_key, which the core drops.
+      this.log(`chat: could not store that question ${questionId} was answered: ${errorText(err)}`);
+    }
+    this.log(
+      `chat: question ${questionId} answered for user ${String(answered.from.id)}: ${answered.choice}`,
+    );
+    return true;
   }
 
   /** Runs the sync loop until `stop()`; every failure is logged and backed off, never thrown. */
@@ -583,6 +698,11 @@ export class MatrixBot {
           if (question === undefined) {
             continue;
           }
+          if (question.answered !== undefined) {
+            // Answered through the `answer` op; a crash may have kept its chat.reply in.
+            await this.settle(pending, questionId, question);
+            continue;
+          }
           if (!mayAnswer(this.config, event.sender)) {
             this.logRefused(questionId, event.sender);
             break;
@@ -591,7 +711,7 @@ export class MatrixBot {
           if (choice === undefined) {
             replyToQuestion ??= question.correlation_id;
           } else {
-            await this.answer(pending, questionId, question, choice, {
+            await this.record(pending, questionId, question, choice, {
               text,
               from,
               answer_message_id: event.event_id,
@@ -602,7 +722,7 @@ export class MatrixBot {
         return undefined;
       });
       if (answered !== undefined) {
-        await this.confirm(answered.chat_id, answered.questionId, answered.choice);
+        await this.confirm(answered.chat_id, answered.questionId, `Recorded: ${answered.choice}`);
         return;
       }
     }
@@ -628,6 +748,11 @@ export class MatrixBot {
       if (question === undefined) {
         return undefined; // a reaction to anything else, or to a question already answered
       }
+      if (question.answered !== undefined) {
+        // Answered through the `answer` op; a crash may have kept its chat.reply in.
+        await this.settle(pending, questionId, question);
+        return undefined;
+      }
       if (!mayAnswer(this.config, event.sender)) {
         this.logRefused(questionId, event.sender);
         return undefined;
@@ -636,7 +761,7 @@ export class MatrixBot {
       if (choice === undefined) {
         return undefined;
       }
-      await this.answer(pending, questionId, question, choice, {
+      await this.record(pending, questionId, question, choice, {
         text: choice,
         from: await this.fromOf(event.sender),
         answer_message_id: null,
@@ -644,11 +769,11 @@ export class MatrixBot {
       return { chat_id: question.chat_id, choice };
     });
     if (answered !== undefined) {
-      await this.confirm(answered.chat_id, questionId, answered.choice);
+      await this.confirm(answered.chat_id, questionId, `Recorded: ${answered.choice}`);
     }
   }
 
-  private async answer(
+  private async record(
     pending: PendingMap,
     questionId: string,
     question: Pending,
@@ -683,14 +808,24 @@ export class MatrixBot {
     );
   }
 
-  /** The `Recorded: <choice>` notice in reply to an answered question; best effort. */
-  private async confirm(room: string, questionId: string, choice: string): Promise<void> {
+  /** The `Recorded: …` notice in reply to an answered question; best effort. */
+  private async confirm(
+    room: string,
+    questionId: string,
+    body: string,
+    txn?: string,
+  ): Promise<void> {
     try {
-      await this.sendEvent(room, 'm.room.message', {
-        msgtype: 'm.notice',
-        body: `Recorded: ${choice}`,
-        'm.relates_to': { 'm.in_reply_to': { event_id: questionId } },
-      });
+      await this.sendEvent(
+        room,
+        'm.room.message',
+        {
+          msgtype: 'm.notice',
+          body,
+          'm.relates_to': { 'm.in_reply_to': { event_id: questionId } },
+        },
+        txn,
+      );
     } catch (err) {
       this.log(`chat: could not confirm the answer: ${errorText(err)}`);
     }

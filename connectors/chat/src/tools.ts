@@ -2,7 +2,16 @@ import { z } from 'zod';
 
 import { defineTool, toJson, type ToolDef } from '@247-agent/connector-sdk';
 
-import type { AskArgs, SendArgs, SentMessage, SentText, TypingArgs } from './bot.js';
+import type { AnswerArgs, AnswerResult } from './answers.js';
+import type {
+  AskArgs,
+  QuestionList,
+  QuestionsArgs,
+  SendArgs,
+  SentMessage,
+  SentText,
+  TypingArgs,
+} from './bot.js';
 
 const parseMode = z.enum(['HTML', 'Markdown', 'MarkdownV2']).optional();
 const chatId = z.union([z.string(), z.number()]).optional();
@@ -16,7 +25,12 @@ export interface Bot {
   send(args: SendArgs): Promise<SentText>;
   ask(args: AskArgs): Promise<SentMessage & { options: string[] }>;
   typing(args: TypingArgs): Promise<{ chat_id: string }>;
+  questions(args: QuestionsArgs): Promise<QuestionList>;
+  answer(args: AnswerArgs): Promise<AnswerResult>;
 }
+
+/** A Telegram message id or a Matrix event id, as `ask` returned it. */
+const messageId = z.union([z.number().int(), z.string().min(1)]);
 
 /** The ops this connector registers, in the order `tools/list` returns them. */
 export function chatTools(b: Bot): ToolDef[] {
@@ -57,6 +71,31 @@ export function chatTools(b: Bot): ToolDef[] {
         'Shows a typing indicator in the configured chat, or an allowed chat_id, for about five seconds or until the next message. Returns {chat_id}.',
       input: { chat_id: chatId },
       handler: async (args) => toJson(await b.typing(args)),
+    }),
+    defineTool({
+      name: 'questions',
+      description:
+        'Lists the open questions of the configured chat, or an allowed chat_id, oldest first: {chat_id, questions: [{message_id, chat_id, text, options, tap_only, correlation_id, asked_at}]}. text is null for a question asked before its text was kept.',
+      input: { chat_id: chatId },
+      handler: async (args) => toJson(await b.questions(args)),
+    }),
+    defineTool({
+      name: 'answer',
+      description:
+        "Answers an open question on behalf of the user in `from`, exactly as their tap on `option` would: the first answer wins, approvers applies to `from`, a tap_only question is refused, the buttons go, the bot posts which option it recorded, and chat.reply is emitted. option must equal one of the question's options. The caller vouches for `from`: list this op only in a manifest whose callers you trust to name the user. A repeated ref returns the first outcome and answers nothing. Returns {message_id, chat_id, choice, approved, correlation_id, from}.",
+      input: {
+        message_id: messageId,
+        option: z.string().min(1),
+        from: z.object({
+          id: z.union([z.number().int(), z.string().min(1), z.null()]),
+          name: z.string().default(''),
+          username: z.string().nullable().default(null),
+        }),
+        chat_id: chatId,
+        answer_message_id: messageId.optional(),
+        ref,
+      },
+      handler: async (args) => toJson(await b.answer(args)),
     }),
   ];
 }

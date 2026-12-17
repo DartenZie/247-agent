@@ -42,5 +42,9 @@ describe('chat tool inputs', () => {
       ].sort(),
     );
     expect(props('typing')).toEqual(['chat_id']);
+    expect(props('questions')).toEqual(['chat_id']);
+    expect(props('answer')).toEqual(
+      ['answer_message_id', 'chat_id', 'from', 'message_id', 'option', 'ref'].sort(),
+    );
   });
 });

@@ -1,4 +1,5 @@
 /** The slice of the Telegram Bot API types the connector reads (core.telegram.org/bots/api). */
+import type { JsonValue } from '@247-agent/connector-sdk';
 
 export interface TgUser {
   id: number;
@@ -51,6 +52,7 @@ export interface From {
   id: number | string | null;
   name: string;
   username: string | null;
+  [key: string]: JsonValue;
 }
 
 /** Payload of a `chat.message` event. */
