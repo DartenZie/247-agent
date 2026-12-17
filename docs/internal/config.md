@@ -117,16 +117,19 @@ task or connector names across files, a poller's target connector and op.
   description, no two share a name, and none holds a path of `skillProtectedPaths`
   (`checkSkillDirs`, `skills/skills.ts`); a task without `retry` has
   `defaults.retry.attempts` of at least 2; its connector is a process `stdio` connector
-  whose `ops`, when listed, include `send`. The connector part is skipped when a
+  whose `ops`, when listed, include `send`, and `ask` when the action sets `confirm`. The connector part is skipped when a
   manifest failed to load. The task-local rules (`concurrency: 1`, `retry.attempts` ≥ 2,
   an event trigger whose pattern matches neither `chat.sent` nor `chat.reply`, `events`
-  patterns that are valid and not only core or chat types, `wait` at most `2m`) are
+  patterns that are valid and not only core or chat types, `wait` at most `2m`,
+  `confirm` patterns that are task names with `*`, `confirm_timeout` from `10s` to `30m`) are
   schema refinements (`checkChatTask` in `schema.ts`, `ChatAction` in `actions/chat.ts`).
 - `chatSkillWarnings` (a warning): a skill's description is longer than the
   1024 characters the index shows.
 - `checkChatAllowlists`: every exact name in a `chat` action's `tasks` is a task, is no
   `chat` task and has no `chat: false`; it compares the files together, as `oa validate`
-  does. `chatAllowlistWarnings` flags a pattern that names no task chat could start.
+  does. `chatAllowlistWarnings` flags a pattern that names no task chat could start, and
+  a `confirm` entry that matches no task chat may start (listed in `tasks`, no chat task,
+  no `chat: false`).
 - `checkConnectorActions`: every `connector` action and sequence step names a process
   `stdio` connector and, when its manifest has `ops`, an op in them. `oa validate` skips
   it and `checkAgentTools` when a manifest failed to load, which is reported under its
