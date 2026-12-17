@@ -268,13 +268,15 @@ answers a question, one that cancels) records the origin on the run with
 A `chat` action's `skills` are read by the daemon itself, outside any sandbox, and what
 they hold reaches the model. A skill is the author's text, followed as instructions, but
 it grants nothing: no tool, no permission, no budget. Reading is confined to the real
-directory of a listed skill: a link, `..` or an absolute path never leads out, and the
+directory of a listed skill: a link, `..` or an absolute path never leads out. The
 daemon's own files (`skillProtectedPaths`: the `protectedPaths()` set, the database's
-journals, the credentials directory) are refused by identity, so a hard link or another
-spelling of one does not reach them either. A listed directory that holds one of them,
-lies in a protected directory or is a kernel file system gives no skill, and `oa
-validate`, a start and a reload refuse it. The checks and the race they close are in
-[`chat-action.md`](chat-action.md#skills).
+journals, the configuration directory, the tasks files, the manifests, `work_dir`, the
+credentials directory) are refused as written and as their targets, and by identity, so a
+hard link or another spelling of one does not reach them either. A listed directory that
+is or holds one of them, lies in a protected directory or is a kernel file system gives no
+skill, and `oa validate`, a start and a reload refuse it. A file the daemon does not know,
+such as an environment file beside a unit, is protected only by not being listed. The
+checks and the race they close are in [`chat-action.md`](chat-action.md#skills).
 
 ## Invariants a change must keep
 

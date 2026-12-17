@@ -146,21 +146,25 @@ replaced by `[secret:<name>]` before it is stored, posted or shown to the model.
 
 ## Skills
 
-Instructions that the assistant needs only for some topics can live in skills instead of
-the system prompt, where they would cost tokens in every turn. A skill is a directory
-with a `SKILL.md` file: YAML front matter with a `name` and a `description`, then the
+Knowledge that the assistant needs only for some topics can live in skills instead of
+the system prompt, where it would cost tokens in every turn. A skill is a directory with
+a `SKILL.md` file: YAML front matter with a `name` and a `description`, then the
 instructions. Other files in the directory, such as references, are read on request.
+
+The assistant has no shell: it can only read and answer, and act through the tools the
+action gives it. A skill for it is knowledge and the way to answer:
 
 ```markdown
 ---
 name: backups
-description: Check, explain and restore the nightly backups. Use it when someone asks about a backup, a restore or lost files.
+description: How the nightly backups work and how files are restored. Use it when someone asks about a backup, a restore or lost files.
 ---
 
 # Backups
 
-1. Read the last run of the `backup` task before you answer.
-2. For a restore, read references/restore.md and give the steps; never start one yourself.
+- The `backup` task runs at 02:00 and keeps 14 days of snapshots on the NAS.
+- A restore is done by the administrator: tell the person to write to Ann with the path
+  and the date they need. Explain the steps in references/restore.md when they ask how.
 ```
 
 The `name` has lowercase letters, digits and single hyphens. List the directories in the
@@ -176,20 +180,37 @@ action:
     - /opt/247-agent/share/skills/247-agent-operate     # a skill the release ships
 ```
 
+The skills the release ships under `/opt/247-agent/share/skills` are written for an
+agent with a shell. Given to the chat assistant, they serve as knowledge: it can explain
+how to run and debug the daemon, but it runs nothing itself.
+
 With every model call, the model sees each skill's name and description; a description
-longer than 512 characters is cut. When a message needs a skill, the model calls
-`load_skill`, which returns the instructions and the names of the skill's other files,
-and `read_skill_file` for any of those. Each call counts toward `max_tool_calls`.
+longer than 1024 characters is cut there, and `oa validate` warns about it. When a
+message needs a skill, the model calls `load_skill`, which returns the instructions and
+the names of the skill's other files, and `read_skill_file` for any of those. Each call
+counts toward `max_tool_calls`.
 
 - The assistant follows a loaded skill like your system prompt. A skill grants nothing:
   it cannot give the assistant a tool or a permission that the action does not give.
-- Skills are text. The model gets up to 24000 characters of a file, with a note where it
-  was cut. Files whose names start with a dot are neither listed nor read.
+- Skills are text. The model gets up to 24000 characters of a file; the rest of a longer
+  file is cut and cannot be read, and the model says so when it matters. Files whose
+  names start with a dot are neither listed nor read.
 - A loaded skill is part of the conversation. Once it is no longer among the recent
   messages, the model loads it again when it needs it.
 - The daemon reads only inside each skill's directory: a link that leads out of it,
-  `..` and absolute paths read nothing. A directory that contains `agent.yaml`, the
-  database, the socket or the secrets file cannot be a skill.
+  `..` and absolute paths read nothing.
+
+A skill directory may lie inside the configuration directory (`skills/backups` above),
+but it cannot be, or contain, any of these: the configuration directory itself,
+`agent.yaml`, a tasks file or directory, the connector manifests, the database, the
+socket, the secrets file, the credentials directory of `systemd-credentials`, or the
+agents' `work_dir`; nor can it lie inside `work_dir`. When `agent.yaml` is a link, the
+directory that holds the link counts as well as the one it points into.
+
+> [!WARNING]
+> The daemon knows only the files its configuration names. An environment file that
+> the systemd unit reads from elsewhere, for example, is unknown to it: never list a
+> directory that holds such a file.
 
 When you change a skill:
 
@@ -248,9 +269,13 @@ the failure message is posted.
 Validated from `agent.yaml`, it also refuses a provider that is not of type `anthropic`,
 a model without a price, a missing `system_file`, and a connector that is not a
 running-process connector with `send`. Of the `skills`, it refuses a directory that does
-not exist, has no `SKILL.md` with a `name` and a `description`, or contains
-`agent.yaml`, the database, the socket or the secrets file, and two skills with the same
-name. It warns when the connector has no `typing` op or
+not exist, a file, a directory without a `SKILL.md` that has a `name` and a
+`description` (a `SKILL.md` that links out of the directory does not count), a directory
+that is or holds one of the daemon's own files listed under [Skills](#skills), and two
+skills with the same name. It warns about a description longer than 1024 characters.
+Run outside the systemd unit, `oa validate` does not know the credentials directory of
+`systemd-credentials` unless `secrets.dir` names it; the daemon checks it at start and on
+reload. It warns when the connector has no `typing` op or
 no `emit_sent: true`.
 
 ## Result and routing

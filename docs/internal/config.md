@@ -121,6 +121,8 @@ task or connector names across files, a poller's target connector and op.
   manifest failed to load. The task-local rules (`concurrency: 1`, `retry.attempts` ≥ 2,
   an event trigger of type exactly `chat.message`) are schema refinements
   (`checkChatTask` in `schema.ts`).
+- `chatSkillWarnings` (a warning): a skill's description is longer than the
+  1024 characters the index shows.
 - `checkConnectorActions`: every `connector` action and sequence step names a process
   `stdio` connector and, when its manifest has `ops`, an op in them. `oa validate` skips
   it and `checkAgentTools` when a manifest failed to load, which is reported under its

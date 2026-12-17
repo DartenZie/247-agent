@@ -1,6 +1,6 @@
 ---
 name: 247-agent-model-actions
-description: "Design and write the model-backed steps of a 247-agent workflow: the `decide` action (typed questions to TypeSafe's Jev classifier via OpenRouter's Decisions API, probabilities back, no text), the `llm` action (one Claude call with a JSON output schema) and the `agent` action (one session on an ACP agent such as claude-agent-acp, in a fresh git worktree, with tool-kind and command allowlists, a tool-call cap, a budget, a RESULT.json contract with `status: done | blocked` and deterministic `post` gates) and the `chat` action (an assistant that answers chat messages through a budgeted tool loop). Use it whenever a 247-agent task needs to classify, route, triage, extract, summarise, decide, or edit a repository; whenever the user mentions models, prompts, `system_file`, `output_schema`, `questions`, `criteria`, confidence thresholds, Jev, `max_tool_calls`, `budget`, `effort`, cost, tiers (Haiku/Sonnet/Opus), ACP, worktrees, \"blocked\" results or \"let an agent do X\"; and when implementing or reviewing the `llm`/`decide`/`agent`/`chat` runners in `packages/core/src/actions/`. Do not skip it for \"just a quick prompt\": the tiering and budget rules apply to every model call."
+description: "Design and write the model-backed steps of a 247-agent workflow: `decide` (typed questions to TypeSafe's Jev via OpenRouter's Decisions API, probabilities back), `llm` (one Claude call with a JSON output schema), `agent` (one ACP session such as claude-agent-acp in a fresh git worktree, with tool and command allowlists, a budget, a RESULT.json with `status: done | blocked` and `post` gates) and `chat` (an assistant answering chat messages through a budgeted tool loop, with skills). Use it whenever a task needs to classify, route, triage, extract, summarise, decide, edit a repo; whenever the user mentions models, prompts, `system_file`, `output_schema`, `questions`, `criteria`, confidence thresholds, Jev, `max_tool_calls`, `budget`, `effort`, cost, tiers (Haiku, Sonnet, Opus), ACP, worktrees, \"blocked\" results or \"let an agent do X\"; and when implementing or reviewing the `llm`/`decide`/`agent`/`chat` runners. Do not skip it for \"just a quick prompt\": the tiering and budget rules apply to every model call."
 ---
 
 # 247-agent model actions
@@ -220,8 +220,10 @@ and behaviour in `docs/tasks/chat.md`; the runner in `docs/internal/chat-action.
   against the agent.yaml directory or absolute. The model sees names and descriptions,
   loads a skill with `load_skill` and its files with `read_skill_file`. Skills are text
   and grant nothing; reads stay inside the skill's real directory. `oa validate` refuses
-  a missing directory, a `SKILL.md` without name or description, a duplicate name, and a
-  directory holding agent.yaml, the database, the socket or the secrets.
+  a missing directory, a `SKILL.md` without name or description (or linked from
+  elsewhere), a duplicate name, and a directory that is or holds the config directory,
+  agent.yaml, tasks, manifests, the database, the socket, the secrets or `work_dir`; it
+  warns about a description over 1024 characters, where the index cuts it.
 - Every configured secret's value is replaced by `[secret:<name>]` in what a turn
   records, posts or shows the model.
 - Its `emit` events carry origin `chat:<task>`; mark tasks it must never set off with
