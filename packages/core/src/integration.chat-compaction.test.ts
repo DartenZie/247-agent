@@ -15,6 +15,7 @@ import { z } from 'zod';
 import { createChatRunner } from './actions/chat.js';
 import { compaction, SUMMARY_PROMPT } from './actions/chat-compaction.js';
 import type { ChatExtension } from './actions/chat-extension.js';
+import { chatMemory } from './actions/chat-memory.js';
 import { ChatToolError, defineChatTool } from './actions/chat-tools.js';
 import { summaryBlock } from './actions/chat-window.js';
 import { ApiClient, ApiError } from './api/client.js';
@@ -421,6 +422,79 @@ describe('open questions', () => {
     expect(open?.[0]?.options).toEqual(['Yes', 'No']);
     // Its text is not in the window: only the tail and the summary speak of it.
     expect(said(last ?? ({ messages: [] } as unknown as ConverseRequest))).not.toContain('Deploy?');
+  });
+});
+
+describe('with the memory tools', () => {
+  /** The text of every tool result the model was sent in `req`. */
+  const results = (req: ConverseRequest | undefined): string[] =>
+    (req?.messages ?? []).flatMap((m) =>
+      m.role === 'user'
+        ? m.content.flatMap((p) => (p.type === 'tool_result' ? [p.content] : []))
+        : [],
+    );
+
+  it('search_history finds a message a compaction folded out of the window', async () => {
+    let n = 0;
+    rig = new Rig({
+      converse: (req) => {
+        n += 1;
+        if (n === 3) {
+          return fakeConverseResponse({
+            toolCalls: [{ id: 's1', name: 'search_history', input: { query: 'alpha' } }],
+          });
+        }
+        return reply(`seen ${said(req).join(',')}`, n === 4 ? 100 : 3000);
+      },
+      extensions: [chatMemory],
+    });
+    await rig.boot();
+    await rig.turn(long('alpha'), 1);
+    await rig.turn(long('bravo'), 2);
+    expect(rig.logged('chat.compacted')).toHaveLength(1);
+    const id = (await rig.api.listConversations())[0]?.id ?? 0;
+    const { entries } = await rig.api.getConversationEntries(id);
+    const alpha = entries.find((e) => e.text?.startsWith('alpha'));
+    const upto = (await rig.api.getConversation(id)).conversation.summary_upto ?? 0;
+    expect(alpha?.id).toBeLessThanOrEqual(upto);
+
+    await rig.turn('where was alpha?', 3);
+    const [asked, answered] = rig.model.converses.slice(-2).map((c) => c.req);
+    // alpha is no longer in what the model reads, but the search reaches it.
+    expect(said(asked ?? ({ messages: [] } as unknown as ConverseRequest))).not.toContain('alpha');
+    const found = results(answered).join('\n');
+    expect(found).toContain('alpha filler');
+    expect(found).toContain('"from":"person"');
+  });
+
+  it('keeps the notes in the input after a compaction folded the turn that wrote them', async () => {
+    let n = 0;
+    rig = new Rig({
+      converse: (req) => {
+        n += 1;
+        return n === 1
+          ? fakeConverseResponse({
+              toolCalls: [
+                { id: 'r1', name: 'remember', input: { key: 'lang', note: 'Answer in Czech.' } },
+              ],
+            })
+          : reply(`seen ${said(req).join(',')}`);
+      },
+      extensions: [chatMemory],
+    });
+    await rig.boot();
+    await rig.turn(long('remember-czech'), 1);
+    await rig.turn(long('bravo'), 2);
+    expect(rig.logged('chat.compacted')).toHaveLength(1);
+    await rig.turn('charlie', 3);
+    const last = rig.model.converses.at(-1)?.req;
+    // The turn that wrote the note is folded; the note and the summary are both shown.
+    expect(said(last ?? ({ messages: [] } as unknown as ConverseRequest))).not.toContain(
+      'remember-czech',
+    );
+    const system = last === undefined ? '' : systemText(last);
+    expect(system).toContain('{"from":"notes","notes":{"lang":"Answer in Czech."}}');
+    expect(last?.system.at(-1)?.text).toBe(summaryBlock('Summary 1.'));
   });
 });
 

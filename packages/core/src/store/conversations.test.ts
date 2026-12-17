@@ -783,6 +783,57 @@ describe('history search', () => {
   });
 });
 
+describe('history search for a turn', () => {
+  it('filters messages and the turn in SQL before the limit, whatever crowds the match', () => {
+    // An earlier turn: the message to find, 60 tool results that rank above it, a reply.
+    const first = hold(message('Remember: the backup window is Friday night'));
+    first.ctx.catchUp(first.id);
+    for (let i = 0; i < 60; i++) {
+      first.ctx.append(first.id, {
+        role: 'tool',
+        kind: 'tool_result',
+        text: JSON.stringify({ runs: [{ task: 'backup', status: 'backup', note: 'backup' }] }),
+        tool_call_id: `toolu_${String(i)}`,
+      });
+    }
+    first.ctx.append(first.id, {
+      role: 'assistant',
+      kind: 'reply',
+      text: 'Noted, the backup window.',
+      content: { final: true },
+    });
+    first.ctx.release(first.id);
+    // 600 notifications and no answer since: the last 500 entries hold no final reply.
+    const second = hold(message('notification 0 of the deploy'));
+    for (let i = 1; i < 600; i++) {
+      message(`notification ${String(i)} of the deploy`, { from: null });
+    }
+    second.ctx.catchUp(second.id);
+    second.ctx.release(second.id);
+    // This turn: the message that asks.
+    const turn = hold(message('when is the backup window?'));
+    turn.ctx.catchUp(turn.id);
+    const found = (q: string, limit = 3): (string | null)[] =>
+      turn.ctx
+        .search(turn.id, q, { limit, messages_only: true, before_run: turn.runId })
+        .map((e) => e.text);
+    expect(found('backup window', 1)).toHaveLength(1);
+    expect(found('backup window').sort()).toEqual([
+      'Noted, the backup window.',
+      'Remember: the backup window is Friday night',
+    ]);
+    expect(found('notification deploy', 2)).toHaveLength(2);
+    // Without the options, the tool results and the message that asks are there.
+    expect(turn.ctx.search(turn.id, 'backup', { limit: 50 }).every((e) => e.role === 'tool')).toBe(
+      true,
+    );
+    expect(turn.ctx.search(turn.id, 'when backup').map((e) => e.text)).toEqual([
+      'when is the backup window?',
+    ]);
+    expect(found('when backup')).toEqual([]);
+  });
+});
+
 describe('conversation retention', () => {
   it('deletes old entries and their index rows, never those of a conversation an active run holds', () => {
     now = '2026-01-01T10:00:00.000Z';

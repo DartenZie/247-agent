@@ -12,6 +12,7 @@ import { metrics, METRICS_USAGE } from './commands/metrics.js';
 import { reload, RELOAD_USAGE } from './commands/reload.js';
 import { run, RUN_USAGE } from './commands/run.js';
 import { runs, RUNS_USAGE } from './commands/runs.js';
+import { state, STATE_USAGE } from './commands/state.js';
 import { tasks, TASKS_USAGE } from './commands/tasks.js';
 import { validate, VALIDATE_USAGE } from './commands/validate.js';
 import { EXIT, processIo, UsageError, type Io } from './io.js';
@@ -29,6 +30,7 @@ commands:
   events tail|show <id>              the newest events (--type, --follow) / one event
   chat ls|show|log|input|compact|reset   chat conversations: list, summary, entries, the
                                      model input of a run, force a compaction, reset the window
+  state ls|get|set|rm <ns> [<key>]   read and write the key-value state (chat notes too)
   connector list|restart <name>      show connectors / respawn one (re-resolves its secrets)
   cost [--by task|model|provider|day] [--since 7d]   sum the model-call ledger
   reload                             re-read agent.yaml, manifests and tasks files (like SIGHUP)
@@ -50,6 +52,7 @@ const COMMAND_USAGE: Record<string, string> = {
   tasks: TASKS_USAGE,
   events: EVENTS_USAGE,
   chat: CHAT_USAGE,
+  state: STATE_USAGE,
   connector: CONNECTOR_USAGE,
   cost: COST_USAGE,
   reload: RELOAD_USAGE,
@@ -96,6 +99,8 @@ export async function main(argv: string[], io: Io = processIo): Promise<number> 
         return await events(rest, io);
       case 'chat':
         return await chat(rest, io);
+      case 'state':
+        return await state(rest, io);
       case 'connector':
         return await connector(rest, io);
       case 'cost':

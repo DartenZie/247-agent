@@ -20,6 +20,7 @@ import type {
   ProviderFactory,
   StopReason,
   SystemBlock,
+  UserPart,
   ToolCall,
 } from './types.js';
 
@@ -154,12 +155,16 @@ export const NOT_RUN = 'This tool call was not run.';
  *   (`toolLoopStart`); earlier turns go back without their thinking blocks, which the API
  *   allows for the oldest blocks of a conversation. A turn without such content goes back as
  *   its text and tool calls; a turn left with no blocks is skipped.
+ * - A request without tools sends every tool call and result as text and no thinking: the
+ *   API refuses tool blocks without tool definitions (a `chat` action whose `tools` list
+ *   leaves none, in a conversation that called tools before). A result's content goes as a
+ *   JSON string, a call's input as JSON.
  * - The caller's cache marks become `cache_control` breakpoints on the last block that can
  *   carry one of each marked system block or sent turn, at most four: the first mark and
  *   the last three.
  */
 export function converseParams(req: ConverseRequest): Anthropic.MessageCreateParamsNonStreaming {
-  const turns = sentTurns(req.messages);
+  const turns = sentTurns(req.messages, req.tools.length === 0);
   if (turns.at(-1)?.role !== 'user') {
     throw new NonRetryableError(
       req.messages.at(-1)?.role === 'user'
@@ -205,8 +210,12 @@ interface Turn {
   cache: boolean;
 }
 
-/** The turns as sent: user turns merged, every tool call answered, thinking kept only in the loop. */
-function sentTurns(messages: readonly ConverseMessage[]): Turn[] {
+/**
+ * The turns as sent: user turns merged, every tool call answered, thinking kept only in the
+ * loop. `asText`: the request has no tools, and the API refuses tool blocks without tool
+ * definitions, so calls and results go as text and thinking is left out.
+ */
+function sentTurns(messages: readonly ConverseMessage[], asText: boolean): Turn[] {
   const loopStart = toolLoopStart(messages);
   const turns: Turn[] = [];
   /** Tool calls of the last assistant turn sent, waiting for their results. */
@@ -242,6 +251,8 @@ function sentTurns(messages: readonly ConverseMessage[]): Turn[] {
           if (!blank(p.text)) {
             texts.push({ type: 'text', text: p.text });
           }
+        } else if (asText) {
+          texts.push({ type: 'text', text: resultText(p) });
         } else if (calls.includes(p.toolCallId) && !results.has(p.toolCallId)) {
           results.set(p.toolCallId, {
             type: 'tool_result',
@@ -254,7 +265,7 @@ function sentTurns(messages: readonly ConverseMessage[]): Turn[] {
       cache ||= m.cache === true;
       return;
     }
-    const blocks = assistantBlocks(m, i > loopStart);
+    const blocks = asText ? textBlocks(m) : assistantBlocks(m, i > loopStart);
     if (blocks.length === 0) {
       return; // only thinking, before the loop: the user turns around it are sent as one
     }
@@ -311,6 +322,26 @@ function assistantBlocks(m: ConverseAssistantMessage, inLoop: boolean): Block[] 
       id: c.id,
       name: c.name,
       input: c.input,
+    })),
+  ];
+}
+
+/**
+ * A tool result as text, for a request without tools: its content as a JSON string, so
+ * nothing in it can close the bracket and pass for text of the conversation.
+ */
+function resultText(p: Extract<UserPart, { type: 'tool_result' }>): string {
+  return `[tool result${p.isError === true ? ' (error)' : ''}: ${JSON.stringify(p.content)}]`;
+}
+
+/** An assistant turn as text only: its text blocks, then each tool call described. */
+function textBlocks(m: ConverseAssistantMessage): Block[] {
+  const texts = assistantBlocks(m, false).filter((b) => b.type === 'text' && !blank(b.text));
+  return [
+    ...texts,
+    ...m.toolCalls.map((c): Block => ({
+      type: 'text',
+      text: `[tool call ${c.name}: ${JSON.stringify(c.input)}]`,
     })),
   ];
 }

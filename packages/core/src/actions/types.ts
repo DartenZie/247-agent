@@ -4,6 +4,8 @@ import type { ToolGrant } from '../connectors/mcp-bridge.js';
 import { renderText, renderValue, type TemplateScope } from '../expr/template.js';
 import type { LlmPort } from '../llm/types.js';
 import type { Logger } from '../log.js';
+import type { InspectPort } from '../executor/inspect-port.js';
+import type { NotesPort } from '../store/chat-notes.js';
 import type { ConversationsPort } from '../store/conversations.js';
 import type { ModelInputsPort } from '../store/model-inputs.js';
 import type { StateSnapshot } from '../store/state.js';
@@ -148,6 +150,13 @@ export interface ActionContext {
   readonly modelInputs?: ModelInputsPort | undefined;
   /** The daemon's chat metrics, bound to the run's task (`chat` runs only). */
   readonly chatMetrics?: ChatMetricsPort | undefined;
+  /**
+   * For a `chat` run only: the configured tasks and the stored runs, read-only, for the
+   * read tools (`executor/inspect-port.ts`). It hides nothing; the tools apply `inspect`.
+   */
+  readonly inspect?: InspectPort | undefined;
+  /** For a `chat` run only: the conversations' remembered notes in the state KV. */
+  readonly notes?: NotesPort | undefined;
   /** The attempt's output tail; a `shell` step writes its stdout and stderr here. */
   readonly output?: RunOutput | undefined;
   /**

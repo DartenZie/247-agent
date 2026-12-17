@@ -3,9 +3,9 @@ import { z } from 'zod';
 import { planFold } from '../actions/chat-compaction.js';
 import { issuesFromZod } from '../config/load.js';
 import { toJson } from '../json.js';
+import { notesNamespace } from '../store/chat-notes.js';
 import {
   ConversationBusyError,
-  notesNamespace,
   type ConversationEntry,
   type ConversationRecord,
 } from '../store/conversations.js';

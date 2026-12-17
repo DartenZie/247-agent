@@ -19,14 +19,6 @@ export const CONVERSATION_EVENT_TYPES = ['chat.message', 'chat.reply', 'chat.sen
  */
 export type ConversationRole = 'user' | 'assistant' | 'tool' | 'daemon';
 
-/**
- * The state namespace of a conversation's remembered notes (`chat_notes_<id>`): the API
- * shows them with the conversation, and `oa state` reads and edits them.
- */
-export function notesNamespace(conversationId: number): string {
-  return `chat_notes_${String(conversationId)}`;
-}
-
 /** A conversation is the action's connector plus the chat's id. */
 export interface ConversationKey {
   connector: string;
@@ -131,6 +123,21 @@ export interface EntryFilter {
    * a window finds the end of a long conversation. Without `run_id`; `limit` is ignored.
    */
   last?: number | undefined;
+}
+
+export interface SearchOptions {
+  /** Capped at 50; default 10. */
+  limit?: number | undefined;
+  /**
+   * Only what was said in the chat: a person's message, the assistant's reply or notice, a
+   * message the daemon sent. Never a tool call, a tool result or a model response.
+   */
+  messages_only?: boolean | undefined;
+  /**
+   * Only entries from before the turn of run `before_run`: older than the first entry it
+   * read, wrote or was handed over. Without one, every entry.
+   */
+  before_run?: string | undefined;
 }
 
 export type AcquireResult =
@@ -252,11 +259,7 @@ export interface ConversationsPort {
    * Full-text search over the entries' text, best match first: case and diacritics are
    * ignored and each word matches as a prefix. The input is words, never query syntax.
    */
-  search(
-    conversationId: number,
-    query: string,
-    opts?: { limit?: number | undefined },
-  ): ConversationEntry[];
+  search(conversationId: number, query: string, opts?: SearchOptions): ConversationEntry[];
   /**
    * Holder only. The rolling summary and the id of the last entry it covers. Also clears
    * `input_tokens`, which measured the window before it, and the requested compaction the
@@ -335,6 +338,17 @@ const BELONGS = (e: string): string => `${e}.type IN (${TYPES})
 const VISIBLE = `NOT (e.event_id IS NOT NULL AND e.ref IS NOT NULL AND EXISTS (
   SELECT 1 FROM conversation_entries o
   WHERE o.conversation_id = e.conversation_id AND o.ref = e.ref AND o.event_id IS NULL))`;
+
+/** The (role, kind) pairs of what was said in the chat, as SQL row values. */
+const CHAT_MESSAGE_KINDS = [
+  ['user', 'message'],
+  ['assistant', 'reply'],
+  ['assistant', 'notice'],
+  ['daemon', 'message'],
+  ['daemon', 'sent'],
+]
+  .map(([role, kind]) => `('${role ?? ''}', '${kind ?? ''}')`)
+  .join(', ');
 
 /**
  * Whether run `run` appended an entry that answers its turn in conversation `conv`: an
@@ -438,6 +452,7 @@ export class ConversationStore {
   private readonly entriesOfRunStmt: Statement;
   private readonly lastEntriesStmt: Statement;
   private readonly searchStmt: Statement;
+  private readonly turnStartStmt: Statement;
   private readonly purgeStmt: Statement;
   private readonly db: Database;
 
@@ -571,8 +586,19 @@ export class ConversationStore {
       `SELECT e.* FROM conversation_entries_fts f
        JOIN conversation_entries e ON e.id = f.rowid
        WHERE conversation_entries_fts MATCH @query AND e.conversation_id = @conversation_id
-         AND ${VISIBLE}
+         AND ${VISIBLE} AND e.id < @upto
+         AND (@messages = 0 OR (e.role, e.kind) IN (VALUES ${CHAT_MESSAGE_KINDS}))
        ORDER BY f.rank, e.id DESC LIMIT @limit`,
+    );
+    // The first entry of a run's turn: the first it read or wrote, or one handed to it.
+    this.turnStartStmt = db.prepare(
+      `SELECT MIN(id) AS id FROM (
+         SELECT MIN(id) AS id FROM conversation_entries
+         WHERE conversation_id = @conversation_id AND run_id = @run
+         UNION ALL
+         SELECT MIN(h.entry_id) FROM conversation_handovers h
+         JOIN conversation_entries e ON e.id = h.entry_id
+         WHERE e.conversation_id = @conversation_id AND h.run_id = @run)`,
     );
     // Never the entries of a conversation an active run holds: its turn may be reading them.
     this.purgeStmt = db.prepare(
@@ -1054,14 +1080,28 @@ export class ConversationStore {
     return rows.map(rowToEntry);
   }
 
-  /** See `ConversationsPort.search`. Capped at 50; default 10. */
-  search(conversationId: number, query: string, limit = 10): ConversationEntry[] {
+  /** See `ConversationsPort.search`. */
+  search(conversationId: number, query: string, opts: SearchOptions = {}): ConversationEntry[] {
     const q = ftsQuery(query);
     if (q === undefined) {
       return [];
     }
+    const start =
+      opts.before_run === undefined
+        ? null
+        : (
+            this.turnStartStmt.get({ conversation_id: conversationId, run: opts.before_run }) as {
+              id: number | null;
+            }
+          ).id;
     return this.searchStmt
-      .all({ query: q, conversation_id: conversationId, limit: Math.min(Math.max(limit, 1), 50) })
+      .all({
+        query: q,
+        conversation_id: conversationId,
+        upto: start ?? Number.MAX_SAFE_INTEGER,
+        messages: opts.messages_only === true ? 1 : 0,
+        limit: Math.min(Math.max(opts.limit ?? 10, 1), 50),
+      })
       .map(rowToEntry);
   }
 
@@ -1180,7 +1220,7 @@ export function bindConversations(
     undelivered: (id, from, upto, runId) => store.undelivered(id, from, upto, runId),
     get: (id) => store.getById(id),
     entries: (id, filter) => store.entries(id, filter),
-    search: (id, query, o) => store.search(id, query, o?.limit),
+    search: (id, query, o) => store.search(id, query, o),
     setSummary: (id, summary, upto, requested) => {
       store.setSummaryAs(id, bound.id, summary, upto, requested);
     },

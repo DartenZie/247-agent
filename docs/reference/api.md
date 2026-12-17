@@ -250,7 +250,9 @@ estimate for a call cut off mid-answer, or `unpriced`. An `unpriced` call adds $
 
 ### `GET /v1/state/{ns}`
 
-200 `{"entries": [<StateEntry>…]}`, every key of the namespace, ordered by key.
+200 `{"entries": [<StateEntry>…]}`, every key of the namespace, ordered by key. The notes
+a [`chat`](../tasks/chat.md#notes) assistant remembers are the namespace
+`chat_notes_<conversation id>`.
 
 ### `GET`, `PUT`, `DELETE /v1/state/{ns}/{key}`
 
@@ -373,7 +375,7 @@ null`, also after a failed attempt.
 ### TaskEntry
 
 ```json
-{ "name": "fetch_email", "trigger": "cron", "paused_at": null,
+{ "name": "fetch_email", "description": "Fetches new mail.", "trigger": "cron", "paused_at": null,
   "schedule": "*/5 * * * *", "next_fire": "2026-10-04T08:05:00.000Z",
   "types": null, "filter": null,
   "last_run": { "id": "run_01J8Z3…", "status": "succeeded",
@@ -382,7 +384,8 @@ null`, also after a failed attempt.
             "cancelled": 0, "total": 42 } }
 ```
 
-`trigger` is `cron`, `event` or `manual`. `paused_at` is when the task was paused, or
+`description` is the task's [`description`](task.md#the-envelope), or `null`. `trigger`
+is `cron`, `event` or `manual`. `paused_at` is when the task was paused, or
 `null` when it runs normally. A cron task has `schedule` and `next_fire`. An event task
 has `types` (the types or patterns of `type` or `type_any`) and `filter`. The other
 fields are `null`. `last_run` is the newest run, whatever its status, or `null`. `runs`
