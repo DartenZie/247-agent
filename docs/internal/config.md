@@ -112,14 +112,18 @@ task or connector names across files, a poller's target connector and op.
   only ops its manifest lists.
 - `checkChatTasks`: a `chat` task's provider (its own, `defaults.chat.provider`, else
   `defaults.llm.provider`) exists and is of type `anthropic`, the only adapter with
-  `converse`; its model has a price; `system_file` exists under the config directory; a
-  task without `retry` has `defaults.retry.attempts` of at least 2; its connector is a
-  process `stdio` connector whose `ops`, when listed, include `send`. The connector part
-  is skipped when a manifest failed to load. The task-local rules (`concurrency: 1`,
-  `retry.attempts` ≥ 2, an event trigger whose pattern matches neither `chat.sent` nor
-  `chat.reply`, `events` patterns that are valid and not only core or chat types, `wait`
-  at most `2m`) are schema refinements (`checkChatTask` in `schema.ts`, `ChatAction` in
-  `actions/chat.ts`).
+  `converse`; its model has a price; `system_file` exists under the config directory;
+  each `skills` entry is a directory with a `SKILL.md` that has a name and a
+  description, no two share a name, and none holds a path of `skillProtectedPaths`
+  (`checkSkillDirs`, `skills/skills.ts`); a task without `retry` has
+  `defaults.retry.attempts` of at least 2; its connector is a process `stdio` connector
+  whose `ops`, when listed, include `send`. The connector part is skipped when a
+  manifest failed to load. The task-local rules (`concurrency: 1`, `retry.attempts` ≥ 2,
+  an event trigger whose pattern matches neither `chat.sent` nor `chat.reply`, `events`
+  patterns that are valid and not only core or chat types, `wait` at most `2m`) are
+  schema refinements (`checkChatTask` in `schema.ts`, `ChatAction` in `actions/chat.ts`).
+- `chatSkillWarnings` (a warning): a skill's description is longer than the
+  1024 characters the index shows.
 - `checkChatAllowlists`: every exact name in a `chat` action's `tasks` is a task, is no
   `chat` task and has no `chat: false`; it compares the files together, as `oa validate`
   does. `chatAllowlistWarnings` flags a pattern that names no task chat could start.

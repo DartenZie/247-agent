@@ -1,6 +1,7 @@
 import { setTimeout as sleep } from 'node:timers/promises';
 
 import { workspacePath } from '../actions/agent-workspace.js';
+import { bindChatMetrics } from '../actions/chat-metrics.js';
 import {
   isRetryable,
   NonRetryableError,
@@ -43,8 +44,10 @@ import type { Logger } from '../log.js';
 import { Metrics } from '../metrics.js';
 import { redact, redactions } from '../secrets/redact.js';
 import { SecretError, staticSecrets, type SecretsBackend } from '../secrets/secrets.js';
+import type { SkillsPort } from '../skills/skills.js';
 import { bindNotes } from '../store/chat-notes.js';
 import { bindConversations } from '../store/conversations.js';
+import { bindModelInputs } from '../store/model-inputs.js';
 import type { Store } from '../store/store.js';
 import { bindInspect } from './inspect-port.js';
 import { OutputTail } from './output-tail.js';
@@ -97,6 +100,8 @@ export interface ExecutorOptions {
   llm?: LlmPort;
   /** Binds the acting port of a `chat` run (`ctx.chatControl`). */
   chatControl?: (run: RunRecord, task: TaskConfig) => ChatControlPort;
+  /** The skills port of `chat` actions. */
+  skills?: SkillsPort;
   /** ACP sessions for `agent` actions; its `workDir` names `${run.workspace}`. */
   agents?: AgentClients;
   /** When a task's cron job fires next, for a chat's `list_tasks`; none without it. */
@@ -347,6 +352,7 @@ export class Executor {
   private readonly connectors: ConnectorClients | undefined;
   private readonly llm: LlmPort | undefined;
   private readonly chatControl: ExecutorOptions['chatControl'];
+  private readonly skills: SkillsPort | undefined;
   private readonly agents: AgentClients | undefined;
   private readonly nextFire: ((task: string) => Date | null) | undefined;
   private readonly env: Record<string, string>;
@@ -386,6 +392,7 @@ export class Executor {
     this.connectors = opts.connectors;
     this.llm = opts.llm;
     this.chatControl = opts.chatControl;
+    this.skills = opts.skills;
     this.agents = opts.agents;
     this.nextFire = opts.nextFire;
     this.env = opts.env ?? {};
@@ -934,10 +941,12 @@ export class Executor {
       env: this.env,
       run: this.runView(run),
     };
+    const chatTask = isChatTask(task.config);
+    const chatHide = chatTask ? this.chatRedactions() : undefined;
     const base: ActionContext = {
       run,
       attempts,
-      ...(isChatTask(task.config) ? { redactions: this.chatRedactions() } : {}),
+      ...(chatHide !== undefined ? { redactions: chatHide } : {}),
       event,
       task: task.config,
       signal,
@@ -952,14 +961,23 @@ export class Executor {
       sandbox: this.defaultSandbox,
       sandboxHost: this.sandboxHost,
       llm: this.llm,
+      skills: this.skills,
       agents: this.agents,
       transcripts: this.store.transcripts,
       conversations: bindConversations(this.store.conversations, run, {
         connectorNames: () => this.connectors?.names() ?? [],
         now: () => this.clock.now().toISOString(),
       }),
-      ...(isChatTask(task.config)
+      ...(chatTask
         ? {
+            modelInputs: bindModelInputs(this.store.modelInputs, run.id, {
+              hide: () => [...(chatHide ?? []), ...hide].sort((a, b) => b[0].length - a[0].length),
+              now: () => this.clock.now().toISOString(),
+              onError: (err) => {
+                log.warn('chat.input_not_recorded', { error: redact(errorMessage(err), hide) });
+              },
+            }),
+            chatMetrics: bindChatMetrics(this.metrics, run.task),
             inspect: bindInspect(this.store, this.config, this.nextFire),
             notes: bindNotes(this.store.state, () => this.clock.now().toISOString()),
             ...(this.chatControl === undefined

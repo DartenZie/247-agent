@@ -170,12 +170,14 @@ skill.
     tasks: [backup]                              # run_task, cancel_run; none by default; exact names preferred
     events: [site.replay_requested]              # emit_event; never task.*, chat.*, manual.*, cron.* …
     wait: 10s                                    # run_task waits this long for the outcome, at most 2m
+    skills: [skills/backups]                     # dirs with SKILL.md (name, description), loaded on demand
 ```
 
 One turn per `chat.message`: the run holds the conversation (connector + `chat_id`),
 waits `debounce`, reads the chat, and answers through a budgeted tool loop. Messages a
 turn already read end their own runs with `reply: null` and `absorbed_by`. Model,
-effort, budgets (`budget.max_usd` per turn, `budget.daily_usd` per task), the window size
+effort, budgets (`budget.max_usd` per turn, `budget.daily_usd` per task), the window and
+its summary (`context.max_tokens`, `compact_at`, `keep_recent`, `idle`, `summary_model`)
 and the fixed `messages` (budget, failure, refusal, cut) default from `defaults.chat`. A
 message the trigger `filter` leaves out is context marked `to_assistant: false`; a
 `chat.message` a task emits is the daemon's and opens no turn. Replay with `oa emit

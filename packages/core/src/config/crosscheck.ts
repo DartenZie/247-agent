@@ -10,7 +10,12 @@ import {
 import { netProxySocket } from '../actions/sandbox-net.js';
 import type { AgentActionConfig } from '../actions/agent.js';
 import { takenOutcomes, triggerTypes, typePatternsOverlap } from '../actions/chat-allow.js';
-import type { ChatDefaultsConfig } from '../actions/chat-config.js';
+import {
+  chatContextSettings,
+  contextConflicts,
+  writtenContextSizes,
+  type ChatDefaultsConfig,
+} from '../actions/chat-config.js';
 import type { ShellActionConfig } from '../actions/shell.js';
 import { socketPathProblem } from '../api/socket-path.js';
 import { compileNamePattern, compileTypePattern, isTypePattern } from '../expr/glob.js';
@@ -22,6 +27,7 @@ import {
   type ProviderConfigParsed,
 } from '../llm/config.js';
 import type { PricingTable } from '../llm/pricing.js';
+import { checkSkillDirs, skillDirWarnings } from '../skills/skills.js';
 import type { ConnectorConfig } from './connector.js';
 import type { ConfigIssue } from './load.js';
 import type { RetryConfig, TaskConfig } from './schema.js';
@@ -172,6 +178,34 @@ export interface ChatCheckContext extends LlmCheckContext {
   defaultRetry: RetryConfig;
   /** The manifests; undefined when they are not at hand (one failed to load), so not checked. */
   manifests?: readonly ConnectorConfig[] | undefined;
+  /** What no skill directory may hold (`skillProtectedPaths`); none when omitted. */
+  protected?: readonly ProtectedPath[] | undefined;
+}
+
+/**
+ * A `chat` action's window and compaction, its own fields merged over `defaults.chat`: sizes
+ * that contradict each other, and a summary model without a price.
+ */
+function contextIssues(
+  own: Parameters<typeof chatContextSettings>[0],
+  ctx: ChatCheckContext,
+  providerType: string | undefined,
+  at: (field: string) => string,
+): ConfigIssue[] {
+  const c = chatContextSettings(own, ctx.chatDefaults.context);
+  const issues: ConfigIssue[] = contextConflicts(
+    writtenContextSizes(own, ctx.chatDefaults.context),
+  ).map((i) => ({
+    path: at(`context.${i.path}`),
+    message: `${i.message} (with defaults.chat.context for what the action leaves out)`,
+  }));
+  if (providerType !== undefined && !ctx.pricing.has(c.summary_model)) {
+    issues.push({
+      path: at('context.summary_model'),
+      message: `no price for summary model "${c.summary_model}" (type ${providerType}): add a pricing entry in agent.yaml`,
+    });
+  }
+  return issues;
 }
 
 /** The tool-use providers: only the Anthropic adapter has `converse`. */
@@ -180,8 +214,10 @@ const TOOL_USE_TYPES: readonly string[] = ['anthropic'];
 /**
  * A `chat` task (docs/internal/chat-action.md) that the tasks file alone cannot judge: its
  * provider exists and is of a type with tool use, its model has a price, its `system_file`
- * exists under the config directory, its retry policy (its own or `defaults.retry`) has at
- * least 2 attempts, and its connector is a process `stdio` connector that allows `send`.
+ * exists under the config directory, its `skills` are skill directories that hold none of
+ * the protected paths and have distinct names (`checkSkillDirs`), its retry policy (its own
+ * or `defaults.retry`) has at least 2 attempts, and its connector is a process `stdio`
+ * connector that allows `send`.
  * Run at daemon start, on reload and by `oa validate agent.yaml`.
  */
 export function checkChatTasks(tasks: readonly TaskConfig[], ctx: ChatCheckContext): ConfigIssue[] {
@@ -217,11 +253,21 @@ export function checkChatTasks(tasks: readonly TaskConfig[], ctx: ChatCheckConte
         message: `no price for model "${model}" on provider "${providerName}" (type ${provider.type}): add a pricing entry in agent.yaml`,
       });
     }
+    issues.push(...contextIssues(a.context, ctx, provider?.type, at));
     if (a.system_file !== undefined) {
       const issue = fileUnderIssue(ctx.configDir, 'system_file', a.system_file, at('system_file'));
       if (issue !== undefined) {
         issues.push(issue);
       }
+    }
+    if (a.skills !== undefined) {
+      issues.push(
+        ...checkSkillDirs(
+          a.skills,
+          { configDir: ctx.configDir, protected: ctx.protected ?? [] },
+          at('skills'),
+        ),
+      );
     }
     if (task.retry === undefined && ctx.defaultRetry.attempts < 2) {
       issues.push({
@@ -248,6 +294,24 @@ export function checkChatTasks(tasks: readonly TaskConfig[], ctx: ChatCheckConte
     }
   });
   return issues;
+}
+
+/**
+ * Warnings, not errors, about a `chat` task's `skills`: a description longer than the
+ * index shows (`skillDirWarnings`). Run by `oa validate agent.yaml` and logged by the core.
+ */
+export function chatSkillWarnings(
+  tasks: readonly TaskConfig[],
+  ctx: { configDir: string; protected: readonly ProtectedPath[] },
+): ConfigIssue[] {
+  return tasks.flatMap((task, i) =>
+    task.action.kind === 'chat' && task.action.skills !== undefined
+      ? skillDirWarnings(task.action.skills, ctx, `tasks[${String(i)}].action.skills`).map((w) => ({
+          ...w,
+          task: task.name,
+        }))
+      : [],
+  );
 }
 
 /**

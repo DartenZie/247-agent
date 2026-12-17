@@ -8,6 +8,8 @@ export class BudgetExceededError extends NonRetryableError {
   constructor(
     readonly scope: 'task' | 'daily' | 'task_daily',
     message: string,
+    /** The call was made and ledgered before its cost broke the cap; else it was never sent. */
+    readonly sent = false,
   ) {
     super(message);
     this.name = 'BudgetExceededError';

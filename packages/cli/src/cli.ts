@@ -1,6 +1,7 @@
 import { VERSION } from '@247-agent/core';
 
 import { backup, BACKUP_USAGE } from './commands/backup.js';
+import { chat, CHAT_USAGE } from './commands/chat.js';
 import { connector, CONNECTOR_USAGE } from './commands/connector.js';
 import { cost, COST_USAGE } from './commands/cost.js';
 import { dryRun, DRY_RUN_USAGE } from './commands/dry-run.js';
@@ -27,6 +28,8 @@ commands:
   runs cancel <id>                   end a queued, running or waiting run as cancelled
   tasks ls|pause|resume <name>       list tasks / stop or restart new runs of one
   events tail|show <id>              the newest events (--type, --follow) / one event
+  chat ls|show|log|input|compact|reset   chat conversations: list, summary, entries, the
+                                     model input of a run, force a compaction, reset the window
   state ls|get|set|rm <ns> [<key>]   read and write the key-value state (chat notes too)
   connector list|restart <name>      show connectors / respawn one (re-resolves its secrets)
   cost [--by task|model|provider|day] [--since 7d]   sum the model-call ledger
@@ -48,6 +51,7 @@ const COMMAND_USAGE: Record<string, string> = {
   runs: RUNS_USAGE,
   tasks: TASKS_USAGE,
   events: EVENTS_USAGE,
+  chat: CHAT_USAGE,
   state: STATE_USAGE,
   connector: CONNECTOR_USAGE,
   cost: COST_USAGE,
@@ -93,6 +97,8 @@ export async function main(argv: string[], io: Io = processIo): Promise<number> 
         return await tasks(rest, io);
       case 'events':
         return await events(rest, io);
+      case 'chat':
+        return await chat(rest, io);
       case 'state':
         return await state(rest, io);
       case 'connector':

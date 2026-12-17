@@ -6,10 +6,12 @@ import { parse as parseYaml } from 'yaml';
 import { netProxyDir } from '../actions/sandbox-net.js';
 import { errorMessage } from '../errors.js';
 import { PricingError, resolvePricing } from '../llm/pricing.js';
+import { skillProtectedPaths } from '../skills/skills.js';
 import { parseAgent, protectedPaths } from './agent.js';
 import { loadManifestFile, looksLikeManifest } from './connector.js';
 import {
   agentToolWarnings,
+  chatSkillWarnings,
   chatTaskWarnings,
   checkAgentTools,
   chatAllowlistWarnings,
@@ -152,6 +154,7 @@ export function checkConfigFile(path: string): FileCheck[] {
         chatDefaults: r.config.defaults.chat,
         defaultRetry: r.config.defaults.retry,
         manifests: connectors.ok ? sandboxes.manifests : undefined,
+        protected: skillProtectedPaths(sandboxes.protected, r.config, process.env),
       }),
     );
     issues.push(...checkChatAllowlists(f.config.tasks, allTasks));
@@ -167,6 +170,12 @@ export function checkConfigFile(path: string): FileCheck[] {
       ...chatAllowlistWarnings(f.config.tasks, allTasks),
       ...chatEventTurnWarnings(f.config.tasks, allTasks),
     ];
+    warnings.push(
+      ...chatSkillWarnings(f.config.tasks, {
+        configDir: dirname(r.config.file),
+        protected: skillProtectedPaths(sandboxes.protected, r.config, process.env),
+      }),
+    );
     if (connectors.ok) {
       warnings.push(...agentToolWarnings(f.config.tasks, sandboxes.manifests));
       warnings.push(...sentEventWarnings(f.config.tasks, sandboxes.manifests));

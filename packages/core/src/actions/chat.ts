@@ -19,6 +19,7 @@ import type {
   ToolDefinition,
 } from '../llm/types.js';
 import { redact, redactions } from '../secrets/redact.js';
+import { MAX_SKILLS } from '../skills/skills.js';
 import type {
   ConversationEntry,
   ConversationRecord,
@@ -30,6 +31,7 @@ import { validateTypePattern } from '../config/validators.js';
 import { CORE_EVENT_NAMESPACES, coreOnlyPattern } from './chat-allow.js';
 import {
   ChatBudget,
+  chatCallSettings,
   ChatContext,
   ChatMessages,
   ChatWait,
@@ -116,6 +118,11 @@ export const ChatAction = z
     /** How long `run_task` waits for the run it started to end before it reports it running. */
     wait: ChatWait.optional(),
     /**
+     * Skill directories (`SKILL.md` with `name` and `description`), relative to the config
+     * directory or absolute: the model loads one when a message needs it (`chat-skills.ts`).
+     */
+    skills: z.array(z.string().min(1)).max(MAX_SKILLS).optional(),
+    /**
      * The tools the model is offered, by name; absent: every tool the extensions offer. A
      * name no extension registers fails validation (`checkChatTask` in `config/schema.ts`).
      */
@@ -159,12 +166,13 @@ export const ChatAction = z
       ['messages.failure', a.messages?.failure],
       ['messages.refusal', a.messages?.refusal],
       ['messages.cut', a.messages?.cut],
+      ...(a.skills ?? []).map((d, i): [string, string] => [`skills.${String(i)}`, d]),
     ];
     for (const [path, value] of statics) {
       if (value?.includes('${') === true) {
         ctx.addIssue({
           code: 'custom',
-          path: path.split('.'),
+          path: path.split('.').map((p) => (/^\d+$/.test(p) ? Number(p) : p)),
           message: 'a chat action is static: nothing in it is rendered, so it cannot hold ${…}',
         });
       }
@@ -514,15 +522,17 @@ class Turn {
   private resolveSettings(): TurnSettings {
     const d = this.defaults;
     const cfg = this.cfg;
-    const provider = cfg.provider ?? d.provider ?? this.llm.defaults.provider;
+    const { provider, maxUsd, taskDailyUsd } = chatCallSettings(
+      cfg,
+      d,
+      this.llm.defaults.provider,
+      this.ctx.task.budget?.max_usd,
+    );
     if (provider === undefined) {
       throw new NonRetryableError(
         'no provider: set action.provider, defaults.chat.provider or defaults.llm.provider',
       );
     }
-    const caps = [cfg.budget?.max_usd ?? d.budget.max_usd, this.ctx.task.budget?.max_usd].filter(
-      (x) => x !== undefined,
-    );
     const authored =
       cfg.system ??
       (cfg.system_file === undefined ? undefined : this.llm.readSystemFile(cfg.system_file));
@@ -536,8 +546,8 @@ class Turn {
       effort: cfg.effort ?? d.effort,
       maxTokens: cfg.max_tokens ?? d.max_tokens,
       maxToolCalls: cfg.max_tool_calls ?? d.max_tool_calls,
-      maxUsd: caps.length === 0 ? undefined : Math.min(...caps),
-      taskDailyUsd: cfg.budget?.daily_usd ?? d.budget.daily_usd,
+      maxUsd,
+      taskDailyUsd,
       system: systemBlocks(authored, extra, summary),
       messages: {
         budget: cfg.messages?.budget ?? d.messages.budget,
@@ -558,7 +568,9 @@ class Turn {
       last: MAX_WINDOW_ENTRIES,
     });
     const from = windowStart(newest, max);
-    const window = newest.filter((e) => e.id >= from);
+    // Open questions stay open after a compaction folded them: read past the summary.
+    const recent =
+      after === 0 ? newest : this.conversations.entries(this.conv.id, { last: MAX_WINDOW_ENTRIES });
     const extra: Record<string, JsonValue> =
       this.turn.kind === 'event' ? { turn: { kind: 'event', note: EVENT_TURN_NOTE } } : {};
     for (const ext of this.extensions) {
@@ -572,7 +584,7 @@ class Turn {
       from,
       upto,
       undelivered: this.conversations.undelivered(this.conv.id, from, upto, this.runId),
-      tail: tailText(new Date(), serverTimeZone(), window, extra),
+      tail: tailText(new Date(), serverTimeZone(), recent, extra),
       settings,
       tools: [...this.tools.values()].map(toolDefinition),
     };
@@ -715,6 +727,18 @@ class Turn {
       maxUsd: s.maxUsd,
       taskDailyUsd: s.taskDailyUsd,
     };
+    const inputName = `reply:${String(responses + 1)}`;
+    this.ctx.modelInputs?.record(inputName, {
+      kind: 'converse',
+      provider: call.provider,
+      model: call.model,
+      system: call.system as unknown as JsonValue[],
+      messages: call.messages as unknown as JsonValue[],
+      tools: call.tools as unknown as JsonValue[],
+      tool_choice: call.toolChoice,
+      max_tokens: call.maxTokens,
+      effort: call.effort,
+    });
     const cctx: LlmCallContext = {
       run: this.ctx.run,
       task: this.ctx.task.name,
@@ -726,6 +750,9 @@ class Turn {
       res = await this.llm.converse(call, cctx);
     } catch (err) {
       if (err instanceof BudgetExceededError) {
+        if (!err.sent) {
+          this.ctx.modelInputs?.discard(inputName); // the model never received it
+        }
         await this.fixed('budget', err.message, this.ctx.signal, err.scope);
       }
       throw err;
@@ -847,11 +874,15 @@ class Turn {
       }
       const started = has(call.id, 'tool_call');
       if (!started && executed >= s.maxToolCalls) {
-        this.recordResult(call, {
-          content: `not run: this turn's limit of ${String(s.maxToolCalls)} tool calls is reached`,
-          isError: true,
-          kind: 'refused',
-        });
+        this.recordResult(
+          call,
+          {
+            content: `not run: this turn's limit of ${String(s.maxToolCalls)} tool calls is reached`,
+            isError: true,
+            kind: 'refused',
+          },
+          false,
+        );
         continue;
       }
       if (!started) {
@@ -909,7 +940,8 @@ class Turn {
     }
   }
 
-  private recordResult(call: ToolCall, outcome: ToolCallOutcome): void {
+  /** `started`: the call ran (else it was refused past `max_tool_calls`). */
+  private recordResult(call: ToolCall, outcome: ToolCallOutcome, started = true): void {
     this.append({
       role: 'tool',
       kind: 'tool_result',
@@ -923,6 +955,15 @@ class Turn {
       },
     });
     this.ctx.log.info('chat.tool_call', { tool: call.name, outcome: outcome.kind });
+    // A label is a tool this turn offers (`offered()`, the one notion a call may run by),
+    // whatever the outcome: never a name the model made up, nor one the frame did not offer.
+    this.ctx.chatMetrics?.toolCall(
+      this.offered().has(call.name) ? call.name : 'other',
+      outcome.kind,
+    );
+    if (outcome.kind === 'refused') {
+      this.ctx.chatMetrics?.refusal(started ? 'tool' : 'limit');
+    }
   }
 
   private toolContext(call: ToolCall, started: boolean): ChatToolContext {
@@ -969,6 +1010,7 @@ class Turn {
     await this.ensureSent(last);
     await this.afterReply(last);
     this.conversations.release(this.conv.id);
+    this.ctx.chatMetrics?.turn(this.turn.kind);
     const result = this.result(last.text ?? '');
     const usage = (result as { usage: { calls: number; usd: number } }).usage;
     this.ctx.log.info('chat.turn', {
@@ -984,6 +1026,7 @@ class Turn {
   private endTurn(extension: string, reason: string): JsonValue {
     this.stopTyping();
     this.conversations.release(this.conv.id);
+    this.ctx.chatMetrics?.turn(this.turn.kind);
     this.ctx.log.info('chat.turn_ended', { extension, reason });
     return {
       reply: null,
@@ -1039,6 +1082,9 @@ class Turn {
       content: { fixed: kind, final: true, error, ...(scope === undefined ? {} : { scope }) },
     });
     this.ctx.log.warn('chat.fixed_message', { reason: kind, error: redact(error, this.hide) });
+    if (kind !== 'failure') {
+      this.ctx.chatMetrics?.refusal(kind === 'budget' ? 'budget' : 'model');
+    }
     this.stopTyping();
     if (signal === this.ctx.signal) {
       await this.step('fixed_recorded');
@@ -1062,6 +1108,7 @@ class Turn {
       await this.afterReply(entry);
     }
     this.conversations.release(this.conv.id);
+    this.ctx.chatMetrics?.turn(this.turn.kind);
     if (c.fixed === 'refusal') {
       return this.result(entry.text ?? '');
     }

@@ -73,7 +73,7 @@ reads its settings through a `configure()` seam so a reload applies them live
 | State KV | `store/state.ts` | `state(namespace, key, value)` for tasks (`${state.<ns>.<key>}`, `state_updates`) and connectors (`/v1/state`) | Tasks see a snapshot taken at run start |
 | LLM port and ledger | `llm/service.ts`, `store/ledger.ts` | Prices, budgets and ledgers every model call; the daily breaker | No model call outside the port ([`model-actions.md`](model-actions.md)) |
 | Batch poller | `llm/batches.ts` | Settles Message Batches in flight and publishes `llm.batch.ended` | A batch is settled whatever the run did |
-| API | `api/server.ts`, `api/routes.ts` | `node:http` on the Unix socket, JSON in and out, `/metrics` as text | No authentication: the socket's mode (`0660`) and the daemon's uid are the boundary ([`security.md`](security.md)) |
+| API | `api/server.ts`, `api/routes.ts`, `api/conversations.ts` | `node:http` on the Unix socket, JSON in and out, `/metrics` as text | No authentication: the socket's mode (`0660`) and the daemon's uid are the boundary ([`security.md`](security.md)) |
 | Metrics endpoint | `api/metrics-server.ts` | Optional `node:http` on TCP (`metrics.listen`), `GET`/`HEAD /metrics` only; `configure()` moves, opens or closes it on reload | Read-only and off by default; a bare port binds loopback ([`security.md`](security.md)) |
 | Connector supervisor | `connectors/supervisor.ts`, `connectors/launchers/` | Spawns connectors through a launcher per transport, holds one MCP client per `stdio` connector and one ACP connection per agent, restarts with backoff, pings health, serves `oa connector restart` and reload | Connector secrets are rendered at spawn and nowhere else ([`connectors.md`](connectors.md)) |
 | Retention | `retention.ts`, `store/retention.ts` | Deletes finished runs, ledger rows, conversation entries, dispatched events and workspaces past their durations | Active runs and anything they reference are never touched ([`store.md`](store.md)) |
@@ -413,6 +413,7 @@ packages/core/src/
   llm/               service.ts (the ctx.llm port), config.ts, pricing.ts, models.ts, batches.ts, errors.ts, one adapter per provider type
   connectors/        supervisor.ts, launchers/ (stdio, socket, acp, process), acp.ts, acp-types.ts, mcp-bridge.ts, net-proxy.ts, poller.ts, host.ts, socket-transport.ts, stdio-transport.ts, child-env.ts
   secrets/           env, file, systemd-credentials
+  skills/            the ctx.skills port: SKILL.md parsing, skills.ts, and read.ts (files read on real paths, by identity)
   api/               routes.ts (transport-free handlers), server.ts, metrics-server.ts, client.ts, socket-path.ts
   expr/              glob.ts (type patterns), jmespath.ts, template.ts
   dry-run.ts         oa dry-run: one task offline with stubbed steps, no store (actions.md)
@@ -441,6 +442,9 @@ Ports between the parts, all on `ActionContext` (`actions/types.ts`):
 - `ctx.conversations` (`ConversationsPort`, `store/conversations.ts`): the conversations
   of the `chat` action, bound to the run: take a conversation's hold, read its chat events,
   append entries, search them ([`store.md`](store.md)).
+- `ctx.skills` (`SkillsPort`, `skills/skills.ts`): the skills of a `chat` action: their
+  index, a skill's instructions and files, every file checked on the descriptor opened
+  ([`chat-action.md`](chat-action.md#skills)).
 - `ctx.output`: where a runner hands what its child processes printed; the executor
   keeps a capped, secret-redacted tail per attempt in `run_attempts`.
 

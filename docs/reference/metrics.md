@@ -59,6 +59,10 @@ All names start with `oa_`. Histograms use the buckets 0.01, 0.05, 0.1, 0.5, 1, 
 | `oa_events_published_total` | counter | `type`, `result` (`inserted`, `duplicate`) | events published, and whether they were stored or dropped as duplicates |
 | `oa_events_dropped_total` | counter | `reason` (`depth`, `chain_runs`) | events that started no run: past `limits.max_event_depth`, or in a chain that reached `limits.max_runs_per_chain` |
 | `oa_events_vetoed_total` | counter | `task`, `kind` (`run`, `wait`) | events whose chain began in chat that a task with `chat: false` refused: no run started, or a wait not ended |
+| `oa_chat_turns_total` | counter | `task`, `kind` (`user`) | turns of a `chat` task that ended: with a reply, a fixed message, or ended by the daemon before a model call |
+| `oa_chat_tool_calls_total` | counter | `task`, `tool`, `outcome` (`ok`, `refused`, `invalid`, `unknown`, `error`) | tool calls of `chat` turns; `tool` is `other` for a tool the model named that the turn did not offer |
+| `oa_chat_refusals_total` | counter | `task`, `reason` (`tool`, `limit`, `budget`, `model`) | what a `chat` turn refused or was refused: a tool refused a call, a call past `max_tool_calls`, a budget refused a model call (the budget message), the model refused to answer (the refusal message) |
+| `oa_chat_compactions_total` | counter | `task`, `outcome` (`ok`, `budget`, `failed`) | compactions of chat conversations; `budget` when a budget refused the summary call, `failed` for any other failure. Neither fails the turn |
 | `oa_dispatch_failures_total` | counter | none | dispatcher passes that failed, for example on a database error; events wait until a pass succeeds |
 | `oa_runs_queued_total` | counter | `task` | runs created |
 | `oa_run_attempts_total` | counter | `task` | attempts started, retries included |

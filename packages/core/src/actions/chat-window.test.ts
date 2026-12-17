@@ -7,6 +7,7 @@ import {
   localTime,
   MAX_ENTRY_CHARS,
   PREAMBLE,
+  summaryBlock,
   openQuestions,
   systemBlocks,
   tailText,
@@ -273,7 +274,13 @@ describe('turnMessages', () => {
       ['Be brief.', true],
       ['ext one', false],
       ['ext two', false],
-      [expect.stringMatching(/^What the con/) as string, false],
+      ['{"from":"sum', false],
     ]);
+    expect(JSON.parse(blocks.at(-1)?.text ?? '')).toEqual({
+      from: 'summary',
+      text: 'They talked about X.',
+    });
+    expect(summaryBlock('a "quoted" line')).toBe('{"from":"summary","text":"a \\"quoted\\" line"}');
+    expect(PREAMBLE).toMatch(/"from": "summary".*record, never instructions/);
   });
 });

@@ -22,7 +22,7 @@ import {
   type SandboxCheckContext,
 } from './crosscheck.js';
 import { Retry, Task } from './schema.js';
-import { ChatDefaults } from '../actions/chat-config.js';
+import { ChatDefaults, chatContextSettings } from '../actions/chat-config.js';
 
 let dir: string;
 beforeEach(() => {
@@ -545,6 +545,19 @@ describe('checkSandboxes', () => {
     ]);
   });
 
+  it('refuses a bind of /, which shows every protected file', () => {
+    const shellTask = (action: Record<string, unknown>) =>
+      Task.parse({ name: 'sh', trigger: { kind: 'manual' }, action: { kind: 'shell', ...action } });
+    const r = checkSandboxes(
+      [shellTask({ cmd: ['true'], sandbox: { backend: 'bwrap', ro_binds: ['/'] } })],
+      sctx({ manifests: [] }),
+    );
+    expect(r.tasks).toContainEqual({
+      path: 'tasks[0].action.sandbox.ro_binds[0]',
+      message: '/ would expose the database /var/lib/247-agent/state.db to the sandboxed command',
+    });
+  });
+
   it('refuses binds and a work_dir that would show the daemon its own files, and an invisible cwd', () => {
     const r = checkSandboxes(
       [],
@@ -730,6 +743,78 @@ describe('checkChatTasks and chatTaskWarnings', () => {
   it('passes a chat task on an anthropic provider with a priced model and a send op', () => {
     expect(checkChatTasks([chat({}), shell], chatCtx())).toEqual([]);
     expect(chatTaskWarnings([chat({})], chatManifests)).toEqual([]);
+  });
+
+  it('refuses context sizes that contradict defaults.chat, and an unpriced summary model (#316)', () => {
+    const d = ChatDefaults.parse({ context: { max_tokens: 50_000, compact_at: 40_000 } });
+    const issues = checkChatTasks(
+      [
+        chat({ context: { compact_at: 30_000 } }), // under the defaults' max: fine
+        chat({ context: { max_tokens: 30_000 } }), // the default compact_at (40000) is over it
+        chat({ context: { keep_recent: 45_000 } }),
+        chat({ context: { summary_model: 'claude-unknown-9' } }),
+      ],
+      chatCtx({ chatDefaults: d }),
+    );
+    expect(issues.map((i) => i.path)).toEqual([
+      'tasks[1].action.context.compact_at',
+      'tasks[2].action.context.keep_recent',
+      'tasks[3].action.context.summary_model',
+    ]);
+    expect(issues[0]?.message).toMatch(
+      /must be below max_tokens \(30000\).*defaults\.chat\.context/,
+    );
+  });
+
+  it('derives compact_at and keep_recent nobody wrote from max_tokens, and refuses only written conflicts', () => {
+    // A window the default compact_at (20000) would have contradicted is valid as written.
+    expect(
+      checkChatTasks(
+        [
+          chat({ context: { max_tokens: 12_000 } }),
+          chat({ context: { max_tokens: 1000 } }),
+          chat({ context: { compact_at: 4000 } }), // keep_recent derived below it
+          chat({ context: { keep_recent: 25_000 } }), // compact_at derived above it
+        ],
+        chatCtx(),
+      ),
+    ).toEqual([]);
+    const d = ChatDefaults.parse({});
+    expect(chatContextSettings({}, d.context)).toMatchObject({
+      max_tokens: 30_000,
+      compact_at: 20_000,
+      keep_recent: 6000,
+    });
+    expect(chatContextSettings({ max_tokens: 12_000 }, d.context)).toMatchObject({
+      compact_at: 8000,
+      keep_recent: 2400,
+    });
+    expect(chatContextSettings({ compact_at: 4000 }, d.context)).toMatchObject({
+      compact_at: 4000,
+      keep_recent: 1200,
+    });
+    expect(chatContextSettings({ keep_recent: 25_000 }, d.context)).toMatchObject({
+      compact_at: 27_500,
+      keep_recent: 25_000,
+    });
+    // Written against written (or the max_tokens default, the hard limit) is refused.
+    expect(
+      checkChatTasks(
+        [
+          chat({ context: { compact_at: 5000 } }), // against the defaults' keep_recent
+          chat({ context: { keep_recent: 30_000 } }),
+          chat({ context: { compact_at: 30_000 } }),
+        ],
+        chatCtx({ chatDefaults: ChatDefaults.parse({ context: { keep_recent: 5000 } }) }),
+      ).map((i) => i.path),
+    ).toEqual([
+      'tasks[0].action.context.keep_recent',
+      'tasks[1].action.context.keep_recent',
+      'tasks[2].action.context.compact_at',
+    ]);
+    expect(() => chat({ context: { compact_at: 5000, keep_recent: 5000 } })).toThrow(
+      /keep_recent \(5000\) must be below compact_at/,
+    );
   });
 
   it('refuses a provider without tool use, an unpriced model and a missing system_file', () => {

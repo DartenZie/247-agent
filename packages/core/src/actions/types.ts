@@ -2,16 +2,19 @@ import type { ChatControlPort } from '../bus/chat-control.js';
 import type { TaskConfig } from '../config/schema.js';
 import type { AgentInfo, AgentSession, AgentSessionOptions } from '../connectors/acp-types.js';
 import type { ToolGrant } from '../connectors/mcp-bridge.js';
+import type { InspectPort } from '../executor/inspect-port.js';
 import { renderText, renderValue, type TemplateScope } from '../expr/template.js';
 import type { LlmPort } from '../llm/types.js';
 import type { Logger } from '../log.js';
-import type { InspectPort } from '../executor/inspect-port.js';
+import type { SkillsPort } from '../skills/skills.js';
 import type { NotesPort } from '../store/chat-notes.js';
 import type { ConversationsPort } from '../store/conversations.js';
+import type { ModelInputsPort } from '../store/model-inputs.js';
 import type { StateSnapshot } from '../store/state.js';
 import type { TranscriptSink } from '../store/transcripts.js';
 import type { EventRecord, JsonValue, RunRecord } from '../store/types.js';
 import type { AgentDefaultsConfig } from './agent-config.js';
+import type { ChatMetricsPort } from './chat-metrics.js';
 import type { SandboxConfig, SandboxHost } from './sandbox.js';
 
 /** An operation on a connector, as the `connector` action and sequences call it. */
@@ -147,6 +150,18 @@ export interface ActionContext {
    * within what its action allows (`bus/chat-control.ts`).
    */
   readonly chatControl?: ChatControlPort | undefined;
+  /**
+   * Records what each model call of the run sends, kept with the run (`chat` runs; the
+   * store's `model_inputs`, docs/internal/store.md). Redacts and never throws.
+   */
+  readonly modelInputs?: ModelInputsPort | undefined;
+  /** The daemon's chat metrics, bound to the run's task (`chat` runs only). */
+  readonly chatMetrics?: ChatMetricsPort | undefined;
+  /**
+   * The skills of a `chat` action: their index, instructions and files, every path checked
+   * on the file opened (`skills/skills.ts`). Absent when the core runs without providers.
+   */
+  readonly skills?: SkillsPort | undefined;
   /**
    * For a `chat` run only: the configured tasks and the stored runs, read-only, for the
    * read tools (`executor/inspect-port.ts`). It hides nothing; the tools apply `inspect`.

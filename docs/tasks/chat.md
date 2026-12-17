@@ -69,10 +69,16 @@ Each call sends, in this order:
 
 1. A fixed preamble from the daemon that says how to read the conversation, then your
    `system` or `system_file`. The provider caches both for a few minutes, so a turn that
-   follows another soon reads them at a lower price.
-2. The recent conversation, oldest first, as large as `context.max_tokens` allows.
-3. A note from the daemon with the current local time, its time zone and weekday, and
-   the questions in the conversation that are still unanswered.
+   follows another soon reads them at a lower price. Then the tasks and events the
+   model may start ([Starting things from chat](#starting-things-from-chat)), the list of
+   [skills](#skills), when the action has some, the [notes](#notes), and the summary of
+   the older part of the conversation, when it has one
+   ([Long conversations](#long-conversations)).
+2. The recent conversation, oldest first: everything after the summary, as large as
+   `context.max_tokens` allows.
+3. A note from the daemon with the current local time, its time zone and weekday, the
+   questions in the conversation that are still unanswered and, when the action lists
+   `tasks`, the runs started from this chat that have not ended.
 4. Anything that happened during the turn: the model's own replies and messages read
    since the turn started.
 
@@ -96,6 +102,104 @@ its first 200 characters, as long as the conversation still holds it.
 
 A conversation starts with its first message: what the chat held before that is not
 part of it.
+
+## Long conversations
+
+A conversation never ends, but the model reads only its recent part and a summary of the
+rest. The daemon writes the summary itself, with one model call that folds the oldest
+messages and the previous summary into a new one. The messages stay stored: `oa chat log`
+shows them until `retention.conversations` deletes them.
+
+A turn compacts the conversation at most once, with one model call at most:
+
+- Before its first model call, when someone asked for it with `oa chat compact`, when
+  the assistant's last answer is older than `context.idle` (`6h` by default), or when the
+  previous turn's last model call read more than `context.compact_at` tokens. After a
+  pause the provider's cache has expired, so a short input keeps the turn cheap.
+- After its reply, when its own last model call read more than `context.compact_at`
+  tokens (20000 by default), as the provider reported them. The reply is already posted.
+
+A compaction keeps at least the newest `context.keep_recent` tokens (6000 by default) of
+the conversation as they are, and never folds a message the assistant has not answered
+yet. It does not fold the middle of a tool call either. A compaction because of the size
+folds at least a quarter of `context.max_tokens`, or nothing: a smaller summary would cost
+a model call and the provider's cached prefix for little gain.
+
+The summary keeps, in this order when space runs out, the open requests and who waits for
+them, the preferences people stated, the decisions and what was done, and the names, ids,
+paths and numbers still in use. It says who asked or said what, turns "tomorrow" into a
+date, and copies names, ids and numbers exactly. The model that writes it is
+`context.summary_model` (`claude-haiku-4-5` by default), on the conversation's provider.
+The assistant reads the summary as a record of what was said, never as instructions.
+
+### Sizing the window
+
+`compact_at` counts the whole input the provider reports: the system prompt, the tools,
+the summary and the messages. `keep_recent` and `max_tokens` count only the messages
+after the summary, as the daemon estimates them. For a compaction to bring the input back
+below `compact_at`, `compact_at` must hold the fixed part (the system prompt, the tools
+and a summary of up to about 3000 tokens) plus `keep_recent` plus a quarter of
+`max_tokens`. With the defaults, 20000, 6000 and 30000, that leaves about 6500 tokens for
+the fixed part. When the first turn after a compaction reads more than `compact_at`
+again, the daemon logs `chat.compaction_insufficient`: raise `compact_at` and
+`max_tokens`, or lower `keep_recent`.
+
+Set only `max_tokens` and the other two follow it: `compact_at` is two thirds of it and
+`keep_recent` a fifth. `oa validate` refuses only values you wrote that contradict each
+other: a `compact_at` that is not below `max_tokens`, a `keep_recent` that is not below
+`compact_at` or `max_tokens`, with the values from `defaults.chat.context` filling in
+what the action does not set.
+
+`context.max_tokens` is the hard limit: when the part after the summary grows past it,
+because compaction kept failing, the oldest messages are left out of what the model
+reads. They are not deleted.
+
+### Cost
+
+The summary call is recorded in the ledger under the chat task and the turn's run, and
+counts toward the turn's `budget.max_usd`, the task's `budget.daily_usd` and the global
+daily cap. A compaction that fails, a budget refusal included, never fails the turn: the
+turn keeps the reply it posted, the conversation keeps its old summary, and the next turn
+tries again before its first model call, on its own budget. While a turn compacts, a new
+message waits for it, for at most a minute.
+
+### What the assistant remembers
+
+The summary is rolling: each compaction carries over from the previous summary whatever
+is still open or still true. In a conversation used every day it can therefore hold facts
+from long ago, also after `retention.conversations` deleted the messages they came from.
+The daemon clears a summary only when retention has deleted every message it was written
+from, which does not happen while the conversation keeps being compacted. To make the
+assistant forget, reset the conversation (`oa chat reset`) and delete the [notes](#notes)
+it keeps (`oa chat show` lists them; `oa state rm chat_notes_<id> <key>` removes one). A
+reset does not delete the notes.
+
+### Looking at a conversation
+
+Use [`oa chat`](../reference/cli.md#oa-chat-lsshow-idlog-idinput-runcompact-idreset-id-options):
+
+```sh
+oa chat ls                 # the conversations
+oa chat log 3 --last 20    # the newest 20 entries of conversation 3, with the runs that answered
+oa chat input run_01JF…    # what each model call of that turn was sent
+oa chat compact 3          # the next turn compacts first
+oa chat reset 3            # the next turn starts with no summary and no earlier messages
+```
+
+`oa chat compact` still keeps the newest `keep_recent` tokens, so it may fold nothing.
+When the assistant is confused by what came before, `oa chat reset` is the way out. A
+reset keeps every message stored, and the notes. It is refused while a turn holds the
+conversation, including a turn that waits for an answer to a question it asked: it ends
+when that run ends or is cancelled (`oa runs cancel <run>`).
+
+`oa chat input` shows the daemon's request for each model call, before the provider's
+adapter turns it into the provider's format (which merges adjacent user messages and
+drops `effort` on a model that has none). A call a budget refused before it was sent is
+not shown. The inputs are kept for the shorter of `retention.runs` and
+`retention.conversations`. On a full window of 30000 tokens they take about 150 KB per
+turn, plus what each further call of the turn adds (its tool calls and results, about
+10 KB each in a typical turn), and a summary call up to about 250 KB. Entries that
+`retention.conversations` deleted no longer appear in `oa chat log`.
 
 ## Messages for someone else
 
@@ -272,7 +376,10 @@ action:
   tools: [list_tasks, list_runs, get_run]   # it can look, but keeps no notes
 ```
 
-`oa validate` refuses a name that is not a tool.
+`oa validate` refuses a name that is not a tool. The tools are `list_tasks`, `list_runs`
+and `get_run` ([Tasks and runs](#tasks-and-runs)), `remember`, `forget` and
+`search_history` ([Notes](#notes), [Searching the history](#searching-the-history)), and
+`load_skill` and `read_skill_file` ([Skills](#skills)).
 
 ### Tasks and runs
 
@@ -352,9 +459,92 @@ was said in the chat (people's messages, the assistant's answers, messages of yo
 tasks), never tool results or the message being answered. The assistant gets who wrote
 each match and when, in local time, and for a message of a task, that task's name.
 
+## Skills
+
+Knowledge that the assistant needs only for some topics can live in skills instead of
+the system prompt, where it would cost tokens in every turn. A skill is a directory with
+a `SKILL.md` file: YAML front matter with a `name` and a `description`, then the
+instructions. Other files in the directory, such as references, are read on request.
+
+The assistant has no shell: it can only read and answer, and act through the tools the
+action gives it. A skill for it is knowledge and the way to answer:
+
+```markdown
+---
+name: backups
+description: How the nightly backups work and how files are restored. Use it when someone asks about a backup, a restore or lost files.
+---
+
+# Backups
+
+- The `backup` task runs at 02:00 and keeps 14 days of snapshots on the NAS.
+- A restore is done by the administrator: tell the person to write to Ann with the path
+  and the date they need. Explain the steps in references/restore.md when they ask how.
+```
+
+The `name` has lowercase letters, digits and single hyphens. List the directories in the
+action:
+
+```yaml
+action:
+  kind: chat
+  connector: chat
+  system_file: prompts/assistant.md
+  skills:
+    - skills/backups                                    # relative to the directory of agent.yaml
+    - /opt/247-agent/share/skills/247-agent-operate     # a skill the release ships
+```
+
+The skills the release ships under `/opt/247-agent/share/skills` are written for an
+agent with a shell. Given to the chat assistant, they serve as knowledge: it can explain
+how to run and debug the daemon, but it runs nothing itself.
+
+With every model call, the model sees each skill's name and description; a description
+longer than 1024 characters is cut there, and `oa validate` warns about it. When a
+message needs a skill, the model calls `load_skill`, which returns the instructions and
+the names of the skill's other files, and `read_skill_file` for any of those. Each call
+counts toward `max_tool_calls`.
+
+A [`tools`](#tools) list that leaves out `load_skill` leaves the skills out: the model
+sees no list of them. One that has `load_skill` but not `read_skill_file` gives the
+model only each skill's instructions, without its other files.
+
+- The assistant follows a loaded skill like your system prompt. A skill grants nothing:
+  it cannot give the assistant a tool or a permission that the action does not give.
+- Skills are text. The model gets up to 24000 characters of a file; the rest of a longer
+  file is cut and cannot be read, and the model says so when it matters. Files whose
+  names start with a dot are neither listed nor read.
+- A loaded skill is part of the conversation. Once it is no longer among the recent
+  messages, the model loads it again when it needs it.
+- The daemon reads only inside each skill's directory: a link that leads out of it,
+  `..` and absolute paths read nothing.
+
+A skill directory may lie inside the configuration directory (`skills/backups` above),
+but it cannot be, or contain, any of these: the configuration directory itself,
+`agent.yaml`, a tasks file or directory, the connector manifests, the database, the
+socket, the secrets file, the credentials directory of `systemd-credentials`, or the
+agents' `work_dir`; nor can it lie inside `work_dir`. When `agent.yaml` is a link, the
+directory that holds the link counts as well as the one it points into.
+
+> [!WARNING]
+> The daemon knows only the files its configuration names. An environment file that
+> the systemd unit reads from elsewhere, for example, is unknown to it: never list a
+> directory that holds such a file.
+
+When you change a skill:
+
+- An edit to its files applies without a reload: the next turn shows the new
+  description, and the next `load_skill` reads the new instructions.
+- A change to the `skills` list is a change to the task: it applies after a reload,
+  from the next turn on.
+- A skill that can no longer be read (its directory removed, its front matter broken)
+  is left out of the list, with a `chat.skill_skipped` warning in the log, until you fix
+  it. The assistant goes on without it.
+
 ## Budgets and fixed messages
 
-Every model call goes through the daemon's budget checks and is recorded in the ledger.
+Every model call goes through the daemon's budget checks and is recorded in the ledger,
+the summary calls of [compaction](#long-conversations) included.
 A turn is limited by `budget.max_usd` (`$1` by default) and the task by
 `budget.daily_usd` per UTC day; the global `budgets.daily_usd` applies on top. The
 task's own `budget.max_usd`, when smaller, applies to each turn as well.
@@ -397,13 +587,23 @@ the failure message is posted.
   `task.*.failed` or `chat.message`, or sets `wait` above `2m`
 - sets both `system` and `system_file`, or puts `${…}` in either or in `messages`; nothing in
   a `chat` action is templated
+- sets `context.compact_at` at or above `context.max_tokens`, or `context.keep_recent` at
+  or above `context.compact_at` (when both are written)
 - names a tool in `tools` that does not exist, or one twice, or has an `inspect` pattern
   that is not a task name with `*`
 
 Validated from `agent.yaml`, it also refuses a provider that is not of type `anthropic`,
-a model without a price, a missing `system_file`, and a connector that is not a
+a model or a summary model without a price, context sizes that contradict
+`defaults.chat.context`, a missing `system_file`, and a connector that is not a
 running-process connector with `send`, and a name in `tasks` that is not a task, is a
-`chat` task or has `chat: false`. It warns when:
+`chat` task or has `chat: false`. Of the `skills`, it refuses a directory that does
+not exist, a file, a directory without a `SKILL.md` that has a `name` and a
+`description` (a `SKILL.md` that links out of the directory does not count), a directory
+that is or holds one of the daemon's own files listed under [Skills](#skills), and two
+skills with the same name. It warns about a description longer than 1024 characters.
+Run outside the systemd unit, `oa validate` does not know the credentials directory of
+`systemd-credentials` unless `secrets.dir` names it; the daemon checks it at start and on
+reload. It warns when:
 
 - the connector has no `typing` op (with event types in the trigger, a report whose chain
   did not begin in a chat then fails) or no `emit_sent: true`;
@@ -451,11 +651,16 @@ actions ([`oa dry-run`](../reference/cli.md#oa-dry-run-task-options)).
 | `max_tokens` | no | `defaults.chat.max_tokens` (4096) | the output cap of each model call, up to 128000 |
 | `system` | no | | the assistant's instructions, inline; no `${…}` |
 | `system_file` | no | | the same from a file under the configuration directory; not with `system` |
+| `skills` | no | | up to 32 [skill](#skills) directories, relative to the configuration directory or absolute |
 | `max_tool_calls` | no | `defaults.chat.max_tool_calls` (8) | the most tool calls one turn may make, 0 to 64 |
 | `debounce` | no | `defaults.chat.debounce` (`2s`) | how long a turn waits before it reads the chat; `0s` for none |
 | `budget.max_usd` | no | `defaults.chat.budget.max_usd` (`1`) | the most one turn may spend on model calls |
 | `budget.daily_usd` | no | `defaults.chat.budget.daily_usd` | the most the task may spend per UTC day |
-| `context.max_tokens` | no | `defaults.chat.context.max_tokens` (30000) | the estimated size of the recent conversation sent with each call, 1000 to 1000000 |
+| `context.max_tokens` | no | `defaults.chat.context.max_tokens` (30000) | the hard limit on the estimated size of the conversation after the summary sent with each call, 1000 to 1000000 |
+| `context.compact_at` | no | `defaults.chat.context.compact_at`, else two thirds of `max_tokens` (20000) | compact when a call read more input tokens than this, as the provider reports them (the whole input); below `max_tokens` |
+| `context.keep_recent` | no | `defaults.chat.context.keep_recent`, else a fifth of `max_tokens` (6000) | the estimated tokens of the newest messages a compaction keeps as they are; below `compact_at` |
+| `context.idle` | no | `defaults.chat.context.idle` (`6h`) | compact before the first call of a turn when the assistant's last answer is older than this; `never` for no such compaction |
+| `context.summary_model` | no | `defaults.chat.context.summary_model` (`claude-haiku-4-5`) | the model that writes the summary, on the conversation's provider; it needs a price |
 | `messages.budget` | no | `defaults.chat.messages.budget` | posted when a budget refuses a call |
 | `messages.failure` | no | `defaults.chat.messages.failure` | posted when the turn fails for good |
 | `messages.refusal` | no | `defaults.chat.messages.refusal` | posted when the model refuses |
@@ -467,6 +672,6 @@ actions ([`oa dry-run`](../reference/cli.md#oa-dry-run-task-options)).
 | `inspect` | no | every task | the tasks whose runs the assistant may see: task names, `*` for any run of characters |
 
 `defaults.chat` in [`agent.yaml`](../reference/agent-yaml.md#defaults-for-tasks) holds
-the same fields except `connector`, `system`, `system_file`, `tools`, `inspect`, `tasks` and `events`, plus
-`timeout`. A change
-there applies from the next turn on.
+the same fields except `connector`, `system`, `system_file`, `tools`, `inspect`,
+`skills`, `tasks` and `events`, plus `timeout`. A change there applies from the next
+turn on.

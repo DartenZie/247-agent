@@ -36,6 +36,9 @@ oa tasks ls [--json]                           # configured tasks: trigger, acti
 oa tasks pause|resume <name> [--json]          # stop or restart new runs of a task; in-flight runs carry on; survives restarts
 oa events tail [--type t] [-n N] [--follow] [--json]   # newest events in order; --type takes a trigger pattern
 oa events show <id> [--json]                   # the event, the run it started per task, and why each other task did not run
+oa chat ls|show <id>|log <id> [--after n] [-n N|--last N] [--json]   # chat conversations: summary, notes, entries (with the answering run)
+oa chat input <run> [--call name] [--json]     # what each model call of a chat run was sent (secrets redacted)
+oa chat compact|reset <id> [--json]            # summarise at the next turn (keeps keep_recent); start afresh when the assistant is confused (refused while a turn, a waiting one too, holds it)
 oa cost [--by task|model|provider|day] [--since 7d] [--json]
 oa state ls <ns> | get <ns> <key> | set <ns> <key> <json> | rm <ns> <key> [--json]   # the state KV; a value starting with "-": options first, then -- <value>
 oa connector list [--json]                     # state, pid, restarts per connector

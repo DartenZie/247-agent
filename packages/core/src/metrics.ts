@@ -270,6 +270,26 @@ export class Metrics {
     'Events with a chat origin that chat: false kept from starting a run (run) or ending a wait (wait) of a task',
     ['task', 'kind'],
   );
+  readonly chatTurns = this.registry.counter(
+    'oa_chat_turns_total',
+    'Turns of chat conversations that ended (a reply, a fixed message, or an extension ended it), by task and kind',
+    ['task', 'kind'],
+  );
+  readonly chatToolCalls = this.registry.counter(
+    'oa_chat_tool_calls_total',
+    'Tool calls of chat turns, by task, tool ("other" for a tool the model named that was not offered) and outcome',
+    ['task', 'tool', 'outcome'],
+  );
+  readonly chatRefusals = this.registry.counter(
+    'oa_chat_refusals_total',
+    'What a chat turn refused or was refused: a tool call a tool refused (tool) or past max_tool_calls (limit), a model call a budget refused (budget), a reply the model refused (model)',
+    ['task', 'reason'],
+  );
+  readonly chatCompactions = this.registry.counter(
+    'oa_chat_compactions_total',
+    'Compactions of chat conversations, by task and outcome (ok, budget, failed)',
+    ['task', 'outcome'],
+  );
   readonly dispatchFailures = this.registry.counter(
     'oa_dispatch_failures_total',
     'Dispatcher drains that threw; events wait past the cursor until one succeeds',

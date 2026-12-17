@@ -315,6 +315,67 @@ the `TaskMatch` reasons of the [API](api.md#taskmatch). `--json` prints
 An invalid pattern is a 400, exit 2. An unknown event id is exit 1. Otherwise the exit
 code is 0.
 
+### `oa chat ls|show <id>|log <id>|input <run>|compact <id>|reset <id> [options]`
+
+The conversations of [`chat`](../tasks/chat.md) tasks. A conversation's id is the number
+`ls` prints first.
+
+| Flag | Applies to | Meaning | Default |
+|---|---|---|---|
+| `-n, --limit <n>` | `ls`, `log` | how many conversations, or the oldest entries | 100, 1000 |
+| `--last <n>` | `log` | the newest `n` entries instead; not with `--limit` | |
+| `--after <id>` | `log` | only entries after this entry id | all |
+| `--call <name>` | `input` | only this model call (`reply:1`, `summary:size`, …) | all |
+| `--json` | all | JSON output (`log`: one entry per line) | off |
+| `--socket <path>` | all | the daemon socket | see above |
+
+`ls` prints the conversations, most recently active first, one per line:
+
+```
+   3  chat  chat=123456789  2026-12-16T10:00:02.000Z  held_by=run_01JF…  compaction asked
+```
+
+`held_by` names the run that answers in that chat at the moment, or the last one that
+did; `compaction asked` appears after `oa chat compact`. `no conversations` when there
+are none.
+
+`show` prints one conversation: when it started and was last active, the run that holds
+it, the input size the provider reported for its last model call, a requested
+compaction, the summary and the last entry it covers, and the remembered notes with the
+state namespace they live in. It prints no open questions: the context note at the end of
+a turn's input lists them (`oa chat input`).
+
+`log` prints the entries of the conversation, oldest first, the ones the summary covers
+included: a header line `<time>  #<id>  <who>` and the text indented below it. `who` is
+the person's name, `assistant`, `assistant calls <tool>`, `tool <name> (<outcome>)` or
+`daemon <sender>`; the assistant's entries end with `run=<run>`, the run that wrote them.
+Entries that `retention.conversations` deleted are not shown.
+
+`input <run>` prints what each model call of a turn was sent, in order: for the reply
+calls (`reply:1`, `reply:2`, …) the provider, model, settings, each system block's text
+under a `[block <n>]` line (`, cached` for the end of the cached prefix), tool names and
+messages; for a summary call (`summary:size`, `summary:idle`, `summary:requested`) its
+prompt and input. It is the daemon's request before the provider's adapter turns it into
+the provider's format. A call a budget refused before it was sent is not shown. The
+values of configured secrets are replaced by `[secret:<name>]`. These inputs are deleted
+by the shorter of `retention.runs` and `retention.conversations`.
+
+`compact <id>` asks for a compaction. The conversation's next turn makes it before its
+first model call; the command itself calls no model. The compaction keeps the newest
+`context.keep_recent` tokens, so it may fold nothing.
+
+`reset <id>` starts the window afresh: the next turn has no summary and reads only the
+messages that come after the reset, except a message the assistant has not answered yet.
+Use it when the assistant is confused by what came before. Every entry stays stored, and
+so do the notes. The daemon refuses it while a turn holds the conversation (`daemon:
+conversation <id> is held by run <run>, whose turn is not over`), including a turn that
+waits for an answer: try again when its run has ended, or cancel it with `oa runs
+cancel`.
+
+Exit 0; exit 1 for an unknown conversation or run, a refused reset, or `input --call`
+naming no call of the run; exit 2 for a conversation id that is not a number, or
+`--last` with `--limit`.
+
 ### `oa state ls <ns>|get <ns> <key>|set <ns> <key> <json>|rm <ns> <key> [options]`
 
 Reads and writes the key-value state that tasks read as `${state.<ns>.<key>}`, as
@@ -333,8 +394,8 @@ Reads and writes the key-value state that tasks read as `${state.<ns>.<key>}`, a
 JSON when it is JSON and stored as a string otherwise, and prints the key's line; a
 value that starts with `-` goes last, after the options and `--` (`oa state set ns key
 --json -- -1`), or it is read as an option. `rm` deletes the key and prints `deleted <ns>/<key>`; exit 1 when it was not
-set. The conversation id of a chat is `conversation.id` in the result of a turn of the
-chat task (`oa runs show <id>`).
+set. The conversation id of a chat is the number `oa chat ls` prints first, and
+`conversation.id` in the result of a turn of the chat task (`oa runs show <id>`).
 
 ```sh
 oa state set chat_notes_3 language '"Answer in Czech."'

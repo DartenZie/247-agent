@@ -13,10 +13,13 @@ export const MEMORY_TOOLS = ['remember', 'forget', 'search_history'] as const;
 
 /** `chat-acting.ts`. */
 export const ACTING_TOOLS = ['run_task', 'emit_event', 'cancel_run'] as const;
+/** `chat-skills.ts`. */
+export const SKILL_TOOLS = ['load_skill', 'read_skill_file'] as const;
 
 /** Every tool name, sorted. */
 export const CHAT_TOOL_NAMES: readonly string[] = [
   ...INSPECT_TOOLS,
   ...MEMORY_TOOLS,
   ...ACTING_TOOLS,
+  ...SKILL_TOOLS,
 ].sort();

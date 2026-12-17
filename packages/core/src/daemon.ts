@@ -24,6 +24,7 @@ import type { ProviderFactories } from './llm/types.js';
 import { createLogger, type Logger, type LogLevel } from './log.js';
 import { Metrics } from './metrics.js';
 import { createSecretsBackend } from './secrets/secrets.js';
+import { skillProtectedPaths } from './skills/skills.js';
 
 export interface DaemonOptions {
   /** Path of `agent.yaml`. */
@@ -224,6 +225,7 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
     dbPath: config.db,
     configFile: config.file,
     sandboxHost: host,
+    skillsProtected: skillProtectedPaths(protectedPaths(config), config, env),
     clock,
     log,
     metrics,
