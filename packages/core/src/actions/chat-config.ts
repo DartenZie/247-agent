@@ -34,6 +34,18 @@ export const ChatBudget = z.strictObject({
   daily_usd: usd.optional(),
 });
 
+/** The longest `run_task` may hold the conversation waiting for the run it started. */
+export const MAX_CHAT_WAIT = '2m';
+
+/**
+ * How long `run_task` waits for the run it started to end, from `0s` (report it as running at
+ * once) to `MAX_CHAT_WAIT`: the conversation stays held meanwhile.
+ */
+export const ChatWait = timerDuration({ hint: DURATION_HINT, zero: true }).refine(
+  (d) => !DURATION.test(d) || parseDuration(d) <= parseDuration(MAX_CHAT_WAIT),
+  `must be at most ${MAX_CHAT_WAIT}: the conversation is held while run_task waits`,
+);
+
 /** `idle`: a duration, or `never` for no compaction after a pause. */
 const idleDuration = z.union([
   z
@@ -168,6 +180,8 @@ export const ChatDefaults = z
     max_tool_calls: z.number().int().min(0).max(64).default(8),
     /** How long a turn waits before it reads the chat, so quick messages make one turn. */
     debounce: timerDuration({ hint: DURATION_HINT, zero: true }).default('2s'),
+    /** How long `run_task` waits for the run it started to end (`ChatWait`). */
+    wait: ChatWait.default('10s'),
     /** The task `timeout` of a `chat` task that sets none: the active time of one attempt. */
     timeout: timerDuration({ hint: DURATION_HINT, zero: false }).default('5m'),
     budget: z.strictObject({ max_usd: usd.default(1), daily_usd: usd.optional() }).prefault({}),

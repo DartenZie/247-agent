@@ -19,11 +19,15 @@ in [`store.md`](store.md#conversations); `converse` and the Anthropic replay rul
 | `actions/chat-config.ts` | `defaults.chat` (`ChatDefaults`) and the action's `budget`, `context` and `messages` shapes |
 | `actions/chat-window.ts` | what the model reads: the preamble, entries as JSON objects with a daemon-set `from`, quotes, the window bound, the volatile tail, cache marks |
 | `actions/chat-tools.ts` | the tool types: `defineChatTool`, `ChatToolContext`, `runToolCall`, outcome kinds, result caps, `callConnector` |
+| `actions/chat-inspect.ts` | the read tools `list_tasks`, `list_runs`, `get_run`; `inspectable()`, `localIso()` |
+| `executor/inspect-port.ts` | `ctx.inspect` (`InspectPort`): tasks with their schedule, next fire and event types; the newest runs (`RunStore.recent`); one run's attempts, wait, trigger and whether it is a chat task's |
+| `actions/chat-acting.ts` | the `acting` extension: `run_task`, `emit_event`, `cancel_run`, the system text of what chat may start, `runs_in_flight` in the tail, the end of an event turn already reported |
+| `actions/chat-allow.ts` | pure: `chatStartVerdict` (may chat start a task, and why not), `chatEmitVerdict`, the core namespaces, task patterns |
+| `bus/chat-control.ts` | the acting port, `ctx.chatControl`, bound to one run: every effect and every check before it |
+| `bus/chat-loop.ts` | `chatLoopReason`: the events that open no turn, asked by the dispatcher and by `resolveTurn` |
 | `actions/chat-skills.ts` | the `skills` extension: the index block, `load_skill`, `read_skill_file` ([Skills](#skills)) |
 | `skills/skills.ts`, `skills/read.ts` | the `ctx.skills` port: `SKILL.md` parsing, `checkSkillDirs`, `skillProtectedPaths`, files read on real paths and by identity |
-| `actions/chat-inspect.ts` | the read tools `list_tasks`, `list_runs`, `get_run`; `inspectable()`, `localIso()` |
 | `actions/chat-memory.ts` | `remember`, `forget`, `search_history`, and the notes' system block |
-| `executor/inspect-port.ts` | `ctx.inspect` (`InspectPort`): tasks with their schedule, next fire and event types; the newest runs (`RunStore.recent`); one run's attempts, wait, trigger and whether it is a chat task's |
 | `store/chat-notes.ts` | `ctx.notes` (`NotesPort`), `notesNamespace()` and `NOTES_PREFIX` |
 | `actions/chat-compaction.ts` | the `compaction` extension: when a compaction is due, `planFold()` (where to cut), the summary prompt and input, the call |
 | `actions/chat-metrics.ts` | `ctx.chatMetrics`: the run's counters on the shared registry, bound to its task |
@@ -35,8 +39,7 @@ origin of its emits, its default timeout, the redaction set and the config check
 
 ## A turn
 
-`resolveTurn(ctx, action)` decides what the run's trigger starts, in one place so event
-turns (#319) extend it:
+`resolveTurn(ctx, action)` (async) decides what the run's trigger starts, in one place:
 
 - `user` with the conversation key (the action's `connector` plus the payload's `chat_id`):
   a `chat.message` with a `chat_id` from a person's source (`isPersonSource()`: the
@@ -50,8 +53,19 @@ turns (#319) extend it:
   which no conversation reads, so the turn would answer a message it never saw. A replay
   goes through `oa emit chat.message`, whose source (`manual`) is a person's.
 
-Validation (`checkChatTask`) lets only `chat.message`, spelled exactly, start a chat task
-until event turns exist, so `invalid` is a misuse, not a configuration that validated.
+- `none` for `chat.sent` and `chat.reply` (read as context; validation refuses a trigger
+  that matches them) and for an event `chatLoopReason` refuses (the dispatcher already
+  skips those; this holds for runs queued under an older definition).
+- `invalid` for `manual.run`, also one carrying an event (`oa run --event`): the logged
+  trigger (`chatControl.trigger()`) is compared with the event the runner sees.
+- `none` for an event whose chain root (`chatControl.chainRoot`) is a chat event that
+  `keyFor` does not give to this connector: another connector's chat, or one it does not
+  serve. Its news may be private to that chat.
+- `event` for any other event, with the conversation `keyFor(event, connector)` gives
+  (the root of its chain is a chat event of that connector) or, when the root is no chat
+  event, the connector's default chat: `typing` without `chat_id` answers with the chat
+  it targets, on both backends and the fake. That shows the typing indicator a moment
+  early; the turn shows it anyway.
 
 1. **Acquire.** `read`: the run ends succeeded with `{reply: null, absorbed_by}` and no
    model call. `busy`: the run parks with `ctx.suspend` on `task.<holder_task>.*`
@@ -116,6 +130,7 @@ Every chat entry reaches the model as one JSON object whose `from` the daemon se
 | a `chat.reply` | `person` with `answered_question` and `choice` |
 | a `chat.sent` another sender posted | `daemon`, `kind` `message` or `question` |
 | a `chat.message` a task emitted | `daemon`, `kind: message`, `task` (or `source`) |
+| an event an event turn reports | `context` with `kind: event`, `note` and `event` |
 | the daemon's own note | `context` with `note` |
 
 `reply_to` is `{from, name?, task?, text}`: who wrote the quoted message (`person`,
@@ -182,10 +197,11 @@ interface ChatExtension {
 interface EndTurn { readonly end: string }
 
 interface ChatTurn {
-  readonly kind: 'user';
+  readonly kind: 'user' | 'event';
   readonly conversation: { readonly id: number; readonly connector: string; readonly chat_id: string };
   readonly trigger: EventRecord;
   people(): readonly ChatPerson[];
+  readonly marks?: { has(key: string): boolean; add(key: string): void };
 }
 
 interface ChatPerson {
@@ -202,7 +218,7 @@ interface ChatPerson {
 | `tools` | when the turn object is built: every attempt and every resume | what the runner can execute, kept to the action's `tools` list when it has one. The definitions the model is shown are those of the first call, frozen in the frame; a call runs only when its tool is both in the frame and in this set (`offered()`), so a tool gone since, or one added after the frame was made, gets an `unknown` result |
 | `system` | once, when the frame is made | each string one system block, after the author's prompt and before the summary, in registration order; not cached as part of the static prefix |
 | `tail` | once, when the frame is made; may be async | fields merged into the tail; a field replaces a built-in one of the same name (`from` excepted), later extensions win |
-| `beforeTurn` | under the hold, after the first `catchUp`, before the frame; again only after a crash before the frame was saved | `{end}` ends the turn: no model call, no reply, the hold released, the run succeeds with `{reply: null, ended_by, reason}`. A throw fails the attempt like any error |
+| `beforeTurn` | under the hold, after the first `catchUp`, before the frame, in registration order; again only after a crash before the frame was saved | `{end}` ends the turn: no model call, no reply, the hold released, the run succeeds with `{reply: null, ended_by, reason}`, and the later extensions' `beforeTurn` is not called. A throw fails the attempt like any error |
 | `afterReply` | after the final reply or the refusal message is sent, before the release | may run again after a crash between it and the release, so it must be safe to repeat; a throw is logged (`chat.after_reply_failed`) and never fails the turn. Not called for a budget or failure message, or a turn `beforeTurn` ended |
 
 `turn.people()` lists the people whose messages the turn answers: every person's message
@@ -211,9 +227,131 @@ another run, one per user id, with their newest message. It reads the store each
 it sees messages read mid-turn. `turn.trigger` is only the run's own trigger, the first of
 those messages.
 
+A `ChatTurn` object lives for one attempt up to a park: the turn resumed after a tool's wait,
+and a retried attempt, get a new one. An extension that must do something at most once per
+turn keeps the flag in `turn.marks`, which the runner stores in `runs.progress`.
+
+`CHAT_EXTENSIONS` runs `inspect`, `acting`, `skills`, `memory`, `compaction`: system text
+that rarely changes first, what changes from turn to turn last. `compaction` is last so
+that a turn another `beforeTurn` ends (`acting`, on an event already reported) pays for no
+summary (`chat-registry.test.ts`).
+
+## Event turns
+
+An event turn runs the same loop with four differences:
+
+- `catchUp` runs with `stopBeforeMessage`: a person's `chat.message` that arrives
+  meanwhile is left for its own run, which waits for the hold and answers it.
+- `people()` is empty.
+- After the `beforeTurn` hooks and before the frame, the trigger is appended once as a
+  daemon entry of kind `event` keyed by the event (`event_id`), text `The daemon reports
+  the event <type> from <source>.`, `content.event` `{id, type, source, at, origin,
+  payload}`, the payload redacted and cut at `EVENT_PAYLOAD_CHARS` (4000) of JSON. The
+  model reads it as `{from: 'context', kind: 'event', note, event}`. Since the store keys
+  it by the event, a second chat task's turn on the same event in the same chat finds it
+  and is absorbed (`read`): one report per event per chat.
+- The tail gains `turn: {kind: 'event', note}`: report briefly, nothing can be started.
+
+Extensions treat any `kind` but `user` as a turn that acts on nothing; `acting` offers
+no tool then. The tool definitions therefore differ between user and event turns, which
+costs one prompt-cache miss at each switch. Offering the same definitions and refusing
+at execution would keep the cache, but a model shown a tool calls it, and every such
+call is a wasted round trip and a refusal to explain; the report turns are short and
+usually minutes from the last user turn, past the cache's lifetime anyway.
+
+## Acting
+
+The `acting` extension (`actions/chat-acting.ts`) over the port `ctx.chatControl`
+(`bus/chat-control.ts`), which the executor binds for every `chat` run
+(`ExecutorOptions.chatControl`):
+
+```ts
+interface ChatControlPort {
+  mayStart(task: string): ChatStartVerdict;          // chatStartVerdict over the action's lists
+  startable(): { name: string; params?: JsonValue }[]; // listed, startable by configuration, by name
+  actRefusal(): string | undefined;                  // undefined in a user turn only
+  startTask(task: string, payload: JsonValue | undefined, dedupKey: string): { event_id: string; run: RunRecord };
+  publish(type: string, payload: JsonValue | undefined, dedupKey: string): ChatEmitOutcome;
+  cancelRun(runId: string): Promise<RunRecord>;
+  trigger(): EventRecord | undefined;                // the logged trigger
+  run(runId: string): RunRecord | undefined;
+  inFlight(keep?: (run: RunRecord) => boolean, limit?: number): RunRecord[]; // active runs whose trigger has the chat's origin, kept before counted
+  chainRoot(event: EventRecord): EventRecord;        // the first event of its chain
+  reportedOutcomes(task: string): RunOutcome[];      // takenOutcomes(pinned trigger, task)
+  eventTurnRefusal(event: EventRecord): string | undefined; // chatLoopReason
+}
+```
+
+Every effect throws `ChatActError(reason, message)`, which the tools turn into a
+`ChatToolError` (`refused`) and log as `chat.act_refused` with the reason.
+
+- **The decision.** `chatStartVerdict({task, allow, lookup, paused})` is the one answer
+  to "may chat start this task": `not_allowed` (unlisted or unknown, the same message),
+  `chat_task` (any `chat` task, itself included), `vetoed`, `paused`, in that order.
+  `allow` holds the run's pinned `tasks` and the current one: both must list it, so a
+  reload that narrows applies to a turn in flight, and one that removes the task or
+  makes it another kind leaves the current list empty. Whatever says whether chat may
+  start a task asks `mayStart`.
+- **Who acts.** `actRefusal()` reads the logged trigger: a `chat.message` with a
+  `chat_id`, from a person's source for the action's connector, that the pinned trigger
+  matches. Every effect checks it first, so an event turn cannot act whatever tools it
+  was shown.
+- **`run_task {task, payload?}`.** A known dedup key goes straight to
+  `runTaskManually`, which returns the first call's run; otherwise `mayStart` first, then
+  `runTaskManually(…, {parent_id: trigger, origin: chat:<task>, dedup_key})`. A task
+  whose trigger declares no `params` (`declaresParams`) gets no payload: a non-empty one
+  is refused as `invalid_params`, since the model would fill whatever `${event.payload…}`
+  its commands read. The errors of `runTaskManually` map to `not_allowed`
+  (`UnknownTaskError`, a reload removed it), `paused`, `vetoed`, `chain_limit`,
+  `invalid_params` (with each issue). Then the short wait: the run's outcome when it
+  ended; `{status: waiting, note}` when it waits for an event or a person; else `park` on
+  `task.<task>.*` filtered to its `run_id`, in slices of
+  `RUN_WAIT_SLICE_MS` (2s) until `wait` (`defaults.chat.wait`, `10s`, at most `2m`)
+  passes, with `{run_id, until}` as the park's data. Each slice is a wait of the
+  executor, so a restart loses nothing; between slices the run's status is read again,
+  so a run that starts waiting for a person holds the chat one slice at most. Past
+  `until`: `{status, note: still going}`. The notes promise a later report only for the
+  outcomes `reportedOutcomes` gives: the `task.<task>.<outcome>` types the chat task's
+  pinned trigger matches (its filter is not judged).
+- **`emit_event {type, payload?}`.** `chatEmitVerdict` on the type as given (no
+  rendering exists): a valid concrete type, outside `CORE_EVENT_NAMESPACES`, matched by
+  every `events` list. Published with `source: task:<chat>`, the chat's origin, the turn's
+  trigger as parent and the dedup key; then the dispatcher is drained and the result
+  says `{event_id, type, started, skipped: [{task, reason}], resumed}` (`resumed`: the
+  waits it ended, from `explain` before the drain).
+- **`cancel_run {run_id}`.** A run of a task `mayStart` accepts or refuses only as
+  `paused`; `runVetoesChat` refuses (the run's pinned `chat: false` too); an unknown run
+  and one of an unlisted task get the same answer. An ended run comes back as it is; an
+  active one gets `setWaitOrigin(chat:<task>)` and `Executor.cancel`. The tool returns
+  `{run_id, task, status}` only, never the run's result or error, and
+  `cancel_requested: true` for a run still stopping.
+- **System text.** One block, when either list is set: the rule, the startable tasks as
+  `{"name", "params", "reports_end"}` lines, sorted, and the `events` patterns sorted. Built from the
+  configuration only (no pause, no time), so it is stable between turns.
+- **Tail.** `runs_in_flight`: up to 20 active runs whose trigger carries the chat's
+  origin (`runs.listActiveByOrigin`, which reads the active runs through
+  `runs_status_created` and their triggers by key, never the history, in pages of 200),
+  other chat tasks' left out, whose chain root is this conversation, filtered before the
+  20 are counted: `{run_id, task, status, since}`.
+- **No second report.** `beforeTurn` of an event turn ends it (`ended_by: acting`) when
+  one of the last 500 entries is an `ok` result of any tool that gives the trigger's run
+  (`run_id`, or `id` as `get_run` gives it) with its status, or `cancel_requested` for a
+  `cancelled`, or an `emit_event` result whose `skipped` names the `chat.refused`'s task
+  with `chat_veto`. It counts only when the same run later recorded a final reply the
+  chat confirmed (not in `undelivered`): a turn that crashed before its answer went out
+  told nobody. A result that said `running` or `waiting` does not count. It reads the
+  entries, not the window, so a result a compaction folded into the summary still counts. When the run ends while the turn that started it is parked on it, the
+  lifecycle event both resumes that turn and starts an event turn; the event turn finds
+  the conversation held and waits, so by the time it reads the entries the tool result
+  is there. When the wait ran out just before, the result says `running` and the event
+  turn reports.
+
+Extensions' `system` strings and `tail` fields pass `redact()` with the turn's pairs
+before the frame keeps them.
+
 ## Compaction
 
-`compaction` (`actions/chat-compaction.ts`, first in `CHAT_EXTENSIONS`) moves the
+`compaction` (`actions/chat-compaction.ts`, last in `CHAT_EXTENSIONS`) moves the
 window's start: it folds the oldest entries after `summary_upto`, and the summary, into a
 new summary with one `ctx.llm.call`, then `setSummary(summary, upto)`. Entries are never
 changed.
@@ -224,12 +362,16 @@ changed.
 | the newest assistant entry of another run is older than `context.idle` | `beforeTurn` | `idle` |
 | `input_tokens` (input + cache read + cache write of the last call) > `context.compact_at` | `beforeTurn` (the last turn's call), else `afterReply` (this turn's) | `size` |
 
-The order is the table's. A turn makes at most one summary call, whatever the reason (a
-`WeakSet` of the attempt's `ChatTurn`): a request that fails before the reply is not paid
+The order is the table's. A turn makes at most one summary call, whatever the reason, also across
+its parks and attempts (the mark `compaction:attempted` in `turn.marks`): a request that fails before the reply is not paid
 for again after it, and stays for the next turn. A compaction that finds nothing worth
 folding makes no call and does not count. The size check in `beforeTurn` runs on the new
 turn's fresh `max_usd`, so a size compaction the last reply's spending refused is tried
 again before anything else is spent.
+
+An event turn compacts like a user turn, with its own budget, and its reply is an assistant
+entry that restarts the `idle` clock; an event turn `acting` ended writes none and makes no
+summary call, and a pending request stays for the next turn.
 
 `planFold(entries, opts)` decides the cut over the entries after the summary (at most
 5000, oldest first):
@@ -327,7 +469,7 @@ step repeated after a crash may count twice.
 
 A tool is `defineChatTool({name, description, input, maxResultChars?, execute})`: a zod
 object schema (sent as JSON Schema via `z.toJSONSchema`, `io: 'input'`), and
-`execute(input, ctx)` returning a string or JSON. Extensions offer them. Each tool's
+`execute(input, ctx)` returning a string or JSON. Extensions offer them; in the default runner's registry, `inspect` offers `list_tasks`, `list_runs`, `get_run`, `memory` offers `remember`, `forget`, `search_history`, and `acting` offers `run_task`, `emit_event`, `cancel_run`. Each tool's
 description says what it returns and when to use it; its input is a strict object whose
 fields carry a `describe()`. A tool reaches the daemon only through a port on
 `ActionContext`, never the store or the bus.
@@ -386,6 +528,8 @@ nothing; the extension applies the action's `inspect` patterns (`inspectable()`,
 name patterns from `expr/glob.ts`, default `*`) before anything reaches the model.
 `inspect` hides tasks and runs. It is not a confidentiality boundary for text: what a
 visible run printed or returned, and what was posted in this chat, is shown as it is.
+When the action lists `tasks`, each `list_tasks` entry also carries `chat_may_start`, and
+`why_not` when false, from `ctx.chatControl.mayStart`: the same verdict `run_task` gets.
 
 - A task outside `inspect` is not listed. `list_runs` of it and `get_run` of one of its
   runs answer exactly as for a name or id that exists nowhere (`unknown task "<name>"`,

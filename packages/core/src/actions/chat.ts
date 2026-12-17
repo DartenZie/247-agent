@@ -27,11 +27,14 @@ import type {
   NewConversationEntry,
 } from '../store/conversations.js';
 import type { EventRecord, JsonValue } from '../store/types.js';
+import { validateTypePattern } from '../config/validators.js';
+import { CORE_EVENT_NAMESPACES, coreOnlyPattern } from './chat-allow.js';
 import {
   ChatBudget,
   chatCallSettings,
   ChatContext,
   ChatMessages,
+  ChatWait,
   type ChatDefaultsConfig,
 } from './chat-config.js';
 import {
@@ -39,10 +42,12 @@ import {
   type ChatExtension,
   type ChatPerson,
   type ChatTurn,
+  type ChatTurnKind,
   type EndTurn,
 } from './chat-extension.js';
 import {
   callConnector,
+  capText,
   runToolCall,
   toolDefinition,
   type ChatTool,
@@ -95,6 +100,24 @@ export const ChatAction = z
     context: ChatContext.optional(),
     messages: ChatMessages.optional(),
     /**
+     * The tasks `run_task` may start: names, or patterns where `*` stands for any
+     * characters. None by default. Never a chat task, never one with `chat: false`.
+     */
+    tasks: z
+      .array(
+        z.string().superRefine((p, ctx) => {
+          const problem = validateNamePattern(p);
+          if (problem !== null) {
+            ctx.addIssue({ code: 'custom', message: problem });
+          }
+        }),
+      )
+      .optional(),
+    /** The event types `emit_event` may publish, as trigger patterns. None by default. */
+    events: z.array(z.string().min(1)).optional(),
+    /** How long `run_task` waits for the run it started to end before it reports it running. */
+    wait: ChatWait.optional(),
+    /**
      * Skill directories (`SKILL.md` with `name` and `description`), relative to the config
      * directory or absolute: the model loads one when a message needs it (`chat-skills.ts`).
      */
@@ -117,6 +140,18 @@ export const ChatAction = z
       .optional(),
   })
   .superRefine((a, ctx) => {
+    a.events?.forEach((p, i) => {
+      const invalid = validateTypePattern(p);
+      if (invalid !== null) {
+        ctx.addIssue({ code: 'custom', path: ['events', i], message: invalid });
+      } else if (coreOnlyPattern(p)) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['events', i],
+          message: `chat never publishes ${p.split('.')[0] ?? ''}.* events: they belong to the daemon (${CORE_EVENT_NAMESPACES.join(', ')})`,
+        });
+      }
+    });
     if (a.system !== undefined && a.system_file !== undefined) {
       ctx.addIssue({
         code: 'custom',
@@ -178,6 +213,13 @@ export interface ChatRunnerOptions {
   onStep?: ((step: ChatStep, ctx: ActionContext) => Promise<void> | void) | undefined;
 }
 
+/** Characters of an event turn's payload the conversation keeps; the rest is cut. */
+export const EVENT_PAYLOAD_CHARS = 4000;
+
+/** The tail's word on an event turn: what it is for, and that it acts on nothing. */
+const EVENT_TURN_NOTE =
+  "No person wrote: this turn reports the event in the daemon's last note above. Tell the chat briefly what happened and what it means for them. Nothing can be started, published or cancelled in this turn; if something should be, say so and let a person ask for it.";
+
 /** How long a run parked behind another turn waits before it looks again (a safety net). */
 export const BUSY_WAIT_MS = 10 * 60_000;
 /** How often the typing indicator is renewed; the chat shows it for about five seconds. */
@@ -207,6 +249,8 @@ interface Progress {
   frame?: Frame;
   /** The `ref`s whose `send` returned. */
   sent?: string[];
+  /** `ChatTurn.marks`. */
+  marks?: string[];
 }
 
 /** The fixed messages, by why they were sent. */
@@ -234,7 +278,7 @@ async function runTurn(
   const llm = need(ctx.llm, 'llm service');
   const connectors = need(ctx.connectors, 'connector supervisor');
   const conversations = need(ctx.conversations, 'conversation store');
-  const start = resolveTurn(ctx, cfg);
+  const start = await resolveTurn(ctx, cfg);
   if (start.kind === 'invalid') {
     throw new NonRetryableError(start.reason);
   }
@@ -272,7 +316,16 @@ async function runTurn(
       { chat: 'busy', holder: got.holder },
     );
   }
-  const turn = new Turn(cfg, ctx, opts, llm, connectors, conversations, got.conversation);
+  const turn = new Turn(
+    cfg,
+    ctx,
+    opts,
+    llm,
+    connectors,
+    conversations,
+    got.conversation,
+    start.kind,
+  );
   return turn.run(got.turn_started);
 }
 
@@ -377,6 +430,7 @@ class Turn {
     private readonly connectors: ConnectorClients,
     private readonly conversations: ConversationsPort,
     private readonly conv: ConversationRecord,
+    kind: ChatTurnKind,
   ) {
     this.runId = ctx.run.id;
     // Every configured secret's value, and the action's own: longest first.
@@ -387,10 +441,20 @@ class Turn {
     this.progress = saved === undefined ? {} : structuredClone(saved);
     this.extensions = opts.extensions ?? [];
     this.turn = {
-      kind: 'user',
+      kind,
       conversation: { id: conv.id, connector: conv.connector, chat_id: conv.chat_id },
       trigger: ctx.event,
-      people: () => this.people(),
+      // An event turn answers nobody: a person's message read meanwhile is another run's.
+      people: () => (kind === 'user' ? this.people() : []),
+      marks: {
+        has: (key) => (this.progress.marks ?? []).includes(key),
+        add: (key) => {
+          if (!(this.progress.marks ?? []).includes(key)) {
+            this.progress.marks = [...(this.progress.marks ?? []), key];
+            this.save();
+          }
+        },
+      },
     };
     // The action's `tools` list, when set, is the one switch over every extension's tools.
     const listed = cfg.tools === undefined ? undefined : new Set(cfg.tools);
@@ -483,7 +547,9 @@ class Turn {
     const authored =
       cfg.system ??
       (cfg.system_file === undefined ? undefined : this.llm.readSystemFile(cfg.system_file));
-    const extra = this.extensions.flatMap((e) => e.system?.(this.turn, cfg, this.ctx) ?? []);
+    const extra = this.extensions
+      .flatMap((e) => e.system?.(this.turn, cfg, this.ctx) ?? [])
+      .map((text) => redact(text, this.hide));
     const summary = this.conversations.get(this.conv.id)?.summary;
     return {
       provider,
@@ -516,9 +582,13 @@ class Turn {
     // Open questions stay open after a compaction folded them: read past the summary.
     const recent =
       after === 0 ? newest : this.conversations.entries(this.conv.id, { last: MAX_WINDOW_ENTRIES });
-    const extra: Record<string, JsonValue> = {};
+    const extra: Record<string, JsonValue> =
+      this.turn.kind === 'event' ? { turn: { kind: 'event', note: EVENT_TURN_NOTE } } : {};
     for (const ext of this.extensions) {
-      Object.assign(extra, await ext.tail?.(this.turn, this.cfg, this.ctx));
+      const fields = await ext.tail?.(this.turn, this.cfg, this.ctx);
+      if (fields !== undefined) {
+        Object.assign(extra, redactJson(fields, this.hide));
+      }
     }
     const upto = newest.at(-1)?.id ?? from;
     const frame: Frame = {
@@ -614,7 +684,11 @@ class Turn {
    * run's result when an extension ended the turn.
    */
   private async respond(): Promise<JsonValue | undefined> {
-    this.conversations.catchUp(this.conv.id, { addressed: this.addressed });
+    // An event turn stops before a person's message: that message's own run answers it.
+    this.conversations.catchUp(this.conv.id, {
+      addressed: this.addressed,
+      stopBeforeMessage: this.turn.kind === 'event',
+    });
     await this.step('caught_up');
     let frame = this.progress.frame;
     if (frame === undefined) {
@@ -623,6 +697,9 @@ class Turn {
         if (end !== undefined) {
           return this.endTurn(ext.name, end.end);
         }
+      }
+      if (this.turn.kind === 'event') {
+        this.recordEvent();
       }
       frame = await this.makeFrame();
       await this.step('framed');
@@ -725,6 +802,28 @@ class Turn {
     );
     await this.step('recorded');
     return undefined;
+  }
+
+  /**
+   * An event turn's trigger as the daemon's note, once per event: the entry is keyed by the
+   * event, so a repeat, or a second chat task's turn on the same event in the same chat, finds
+   * it (and the latter is absorbed). The payload is data, redacted and capped.
+   */
+  private recordEvent(): void {
+    const e = this.ctx.event;
+    const clean = redactJson(e.payload ?? null, this.hide);
+    const text = JSON.stringify(clean);
+    const payload: JsonValue =
+      text.length <= EVENT_PAYLOAD_CHARS ? clean : capText(text, EVENT_PAYLOAD_CHARS);
+    this.append({
+      role: 'daemon',
+      kind: 'event',
+      event_id: e.id,
+      text: `The daemon reports the event ${e.type} from ${e.source}.`,
+      content: {
+        event: { id: e.id, type: e.type, source: e.source, at: e.ts, origin: e.origin, payload },
+      },
+    });
   }
 
   /** Sends a response's text once: the `ref` makes a repeat after a crash post nothing. */

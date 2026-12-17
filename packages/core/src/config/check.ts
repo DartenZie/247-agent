@@ -14,6 +14,9 @@ import {
   chatSkillWarnings,
   chatTaskWarnings,
   checkAgentTools,
+  chatAllowlistWarnings,
+  chatEventTurnWarnings,
+  checkChatAllowlists,
   checkChatTasks,
   checkConnectorActions,
   checkLlmTasks,
@@ -154,6 +157,7 @@ export function checkConfigFile(path: string): FileCheck[] {
         protected: skillProtectedPaths(sandboxes.protected, r.config, process.env),
       }),
     );
+    issues.push(...checkChatAllowlists(f.config.tasks, allTasks));
     issues.push(...checkSandboxes(f.config.tasks, sandboxes).tasks);
     // A manifest that failed to load is reported under its own file; without the full list
     // every connector reference would read as unknown.
@@ -161,7 +165,11 @@ export function checkConfigFile(path: string): FileCheck[] {
       issues.push(...checkAgentTools(f.config.tasks, sandboxes.manifests));
       issues.push(...checkConnectorActions(f.config.tasks, sandboxes.manifests));
     }
-    const warnings = lintIssues(f.config.tasks, allTasks);
+    const warnings = [
+      ...lintIssues(f.config.tasks, allTasks),
+      ...chatAllowlistWarnings(f.config.tasks, allTasks),
+      ...chatEventTurnWarnings(f.config.tasks, allTasks),
+    ];
     warnings.push(
       ...chatSkillWarnings(f.config.tasks, {
         configDir: dirname(r.config.file),

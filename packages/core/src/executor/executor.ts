@@ -17,6 +17,7 @@ import {
 import type { SandboxConfig, SandboxHost } from '../actions/sandbox.js';
 import { eventView } from '../actions/wait.js';
 import type { EventBus } from '../bus/bus.js';
+import type { ChatControlPort } from '../bus/chat-control.js';
 import { isChatTask, runOrigins } from '../bus/origin.js';
 import {
   compileTask,
@@ -97,6 +98,8 @@ export interface ExecutorOptions {
   configuredSecrets?: () => readonly string[];
   /** Model calls for `llm` actions. */
   llm?: LlmPort;
+  /** Binds the acting port of a `chat` run (`ctx.chatControl`). */
+  chatControl?: (run: RunRecord, task: TaskConfig) => ChatControlPort;
   /** The skills port of `chat` actions. */
   skills?: SkillsPort;
   /** ACP sessions for `agent` actions; its `workDir` names `${run.workspace}`. */
@@ -348,6 +351,7 @@ export class Executor {
   private readonly secrets: SecretsBackend;
   private readonly connectors: ConnectorClients | undefined;
   private readonly llm: LlmPort | undefined;
+  private readonly chatControl: ExecutorOptions['chatControl'];
   private readonly skills: SkillsPort | undefined;
   private readonly agents: AgentClients | undefined;
   private readonly nextFire: ((task: string) => Date | null) | undefined;
@@ -387,6 +391,7 @@ export class Executor {
     this.secrets = opts.secrets ?? NO_SECRETS;
     this.connectors = opts.connectors;
     this.llm = opts.llm;
+    this.chatControl = opts.chatControl;
     this.skills = opts.skills;
     this.agents = opts.agents;
     this.nextFire = opts.nextFire;
@@ -975,6 +980,9 @@ export class Executor {
             chatMetrics: bindChatMetrics(this.metrics, run.task),
             inspect: bindInspect(this.store, this.config, this.nextFire),
             notes: bindNotes(this.store.state, () => this.clock.now().toISOString()),
+            ...(this.chatControl === undefined
+              ? {}
+              : { chatControl: this.chatControl(run, task.config) }),
           }
         : {}),
       output,

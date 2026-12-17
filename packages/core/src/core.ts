@@ -16,6 +16,7 @@ import { runShell } from './actions/shell.js';
 import type { ActionRunners, AgentClients, ConnectorClients } from './actions/types.js';
 import { runWait } from './actions/wait.js';
 import { createBus, type EventBus } from './bus/bus.js';
+import { bindChatControl } from './bus/chat-control.js';
 import { runTaskManually, type ManualChain, type ManualInput } from './bus/manual.js';
 import { listTasks, pauseTask, resumeTask, type TaskEntry, type TaskInfo } from './bus/pause.js';
 import { compileConfig, type CompiledConfig } from './bus/matcher.js';
@@ -24,9 +25,12 @@ import { systemClock, type Clock } from './clock.js';
 import type { ConnectorConfig } from './config/connector.js';
 import {
   agentToolWarnings,
+  chatAllowlistWarnings,
+  chatEventTurnWarnings,
   chatSkillWarnings,
   chatTaskWarnings,
   checkAgentTools,
+  checkChatAllowlists,
   checkChatTasks,
   checkConnectorActions,
   checkLlmTasks,
@@ -424,7 +428,7 @@ export function createCore(opts: CoreOptions): Core {
       ? undefined
       : new BatchPoller({ source: llm, log, intervalMs: batchPollMs(llmOptions) });
 
-  const executor = new Executor({
+  const executor: Executor = new Executor({
     store,
     bus,
     clock,
@@ -436,6 +440,17 @@ export function createCore(opts: CoreOptions): Core {
     configuredSecrets: () => configuredSecretNames(compiled, manifests, llmOptions),
     nextFire: (task) => scheduler.nextRun(task),
     ...(llm === undefined ? {} : { llm }),
+    chatControl: (run, task) =>
+      bindChatControl(
+        {
+          store,
+          bus,
+          config: () => compiled,
+          cancel: (id): Promise<RunRecord | undefined> => executor.cancel(id),
+        },
+        run,
+        task,
+      ),
     ...(skills === undefined ? {} : { skills }),
     ...(connectors === undefined ? {} : { connectors }),
     ...(agents === undefined ? {} : { agents }),
@@ -593,6 +608,8 @@ export function createCore(opts: CoreOptions): Core {
       }
       const warnings = [
         ...lintIssues(f.config.tasks, result.config.tasks),
+        ...chatAllowlistWarnings(f.config.tasks, result.config.tasks),
+        ...chatEventTurnWarnings(f.config.tasks, result.config.tasks),
         ...agentToolWarnings(f.config.tasks, manifests),
         ...sentEventWarnings(f.config.tasks, manifests),
         ...chatTaskWarnings(f.config.tasks, manifests),
@@ -921,6 +938,7 @@ function crossCheck(
       }),
     );
   }
+  issues.push(...checkChatAllowlists(tasks, tasks));
   const sb = sandboxes === undefined ? undefined : checkSandboxes(tasks, sandboxes);
   issues.push(...(sb?.tasks ?? []));
   if (sandboxes !== undefined) {

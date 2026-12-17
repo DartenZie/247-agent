@@ -62,6 +62,7 @@ export class RunStore {
   private readonly waitOriginStmt: Statement;
   private readonly setWaitOriginStmt: Statement;
   private readonly setConfigStmt: Statement;
+  private readonly activeByOriginStmt: Statement;
 
   constructor(db: Database) {
     this.db = db;
@@ -118,6 +119,21 @@ export class RunStore {
       'UPDATE runs SET wait_origin = COALESCE(wait_origin, ?) WHERE id = ?',
     );
     this.setConfigStmt = db.prepare('UPDATE runs SET config = ? WHERE id = ?');
+    // Through runs_status_created: only active runs are read, each trigger by its key.
+    this.activeByOriginStmt = db.prepare(
+      `SELECT r.* FROM runs r JOIN events e ON e.id = r.event_id
+       WHERE r.status IN (${active}) AND e.origin = ?
+       ORDER BY r.created_at, r.id LIMIT ? OFFSET ?`,
+    );
+  }
+
+  /**
+   * Queued, running and waiting runs whose trigger carries `origin`, oldest first: what a
+   * chat started and is still going. Reads the active runs only, never the history. Pages
+   * with `offset`.
+   */
+  listActiveByOrigin(origin: string, limit = 50, offset = 0): RunRecord[] {
+    return this.activeByOriginStmt.all(origin, limit, offset).map(rowToRun);
   }
 
   /** Inserts a `queued` run. Returns false when `(task, event_id)` already has one. */

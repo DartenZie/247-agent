@@ -91,7 +91,8 @@ events after the `dispatch` cursor:
    veto keeps it armed (`refuse`); if `depth > limits.max_event_depth`
    (default 32) drop it (`drop('depth')`) and start no run; else
    match tasks; skip a task with `chat: false` when the event has an origin
-   (`refuse`); for a `cron.tick` with `overlap: skip`, skip while the task has a run
+   (`refuse`); skip a `chat` task on an event that must open no turn (`chatLoopReason`,
+   `task.skipped_chat_loop`, see [Chat origin and the veto](#chat-origin-and-the-veto)); for a `cron.tick` with `overlap: skip`, skip while the task has a run
    in `queued`, `running` or `waiting` (`cron.skipped_overlap`); skip a task listed in
    `task_pauses` (`task.skipped_paused`), read once per batch; insert a `queued` run
    with `INSERT OR IGNORE` on `UNIQUE(task, event_id)`, unless the event's chain has
@@ -132,7 +133,7 @@ An event that ends no wait and matches no task trigger is logged at info
 `GET /v1/events/{id}/tasks` and the `tasks` of `POST /v1/events`. It is pure: per task
 it returns the run the event started, else `CompiledTask.explain` (the same verdict
 `matches` uses: own source, type, filter, filter error), else the skip reason in the
-order above (depth, chat veto, pause, overlap, chain cap). The skip reasons are not stored; they are
+order above (depth, chat veto, chat loop, pause, overlap, chain cap). The skip reasons are not stored; they are
 worked out from the pause, the limits and the chain as they are now, so a pause lifted
 since dispatch reads `overlap`, `chain_runs` or `unknown`. Before dispatch it also lists
 the pending waits the event matches.
@@ -198,6 +199,24 @@ started; the veto treats any non-null origin as chat.
   becomes the error: `TaskVetoedError` (`chat.refused` was published), `TaskPausedError`,
   or `ChainLimitError` for a parent's chain past `limits.max_event_depth` or
   `limits.max_runs_per_chain`. `POST /v1/runs` never passes a chain.
+- The acting port (`bus/chat-control.ts`, `ctx.chatControl`) is the only caller of
+  `runTaskManually(…, chain)` and the only way a run publishes outside its `emit` rules
+  or cancels another run. Bound to one run of one `chat` task, it refuses unless the
+  run's logged trigger is a person's `chat.message` its trigger takes, and checks the
+  action's `tasks` and `events` (pinned and current definition both), the veto and the
+  pause before the effect ([`chat-action.md`](chat-action.md#acting)). `cancel_run` asks
+  `runVetoesChat` and records `setWaitOrigin(run, chat:<task>)` before `Executor.cancel`,
+  so the `task.<name>.cancelled` it causes carries the origin.
+- The chat loop guard. `chatLoopReason(store, config, task, event)` (`bus/chat-loop.ts`)
+  keeps a `chat` task from starting on an event that has, among itself and its
+  ancestors, a `chat.sent` (a post, an event turn's report included, would come back
+  through any task on it), a chat task's outcome (`task.<chat>.succeeded|failed|cancelled`),
+  or an event a chat run published in a run no person's message started (its parent is
+  not a person's `chat.message`). The dispatcher skips the task with reason
+  `chat_loop` (`task.skipped_chat_loop`, info), after the veto, so the run never exists
+  and its lifecycle and `emit` rules cannot feed another; the runner asks again before
+  an event turn. A `chat.message` is never refused by it. The walk is bounded by the
+  event's depth, one lookup per ancestor.
 - The veto. A task with `chat: false` starts no run from an event with an origin, a
   `manual.run` naming it included, and such an event does not end a wait of one of its
   runs, neither in the batch nor in `matchWaitAgainstBacklog`. Whether a run belongs to

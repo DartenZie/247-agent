@@ -4,6 +4,7 @@ import type { InspectPort, InspectTask, RunDetail } from '../executor/inspect-po
 import { compileNamePattern } from '../expr/glob.js';
 import { ACTIVE_STATUSES, RUN_STATUSES, type JsonValue, type RunRecord } from '../store/types.js';
 import type { ChatActionConfig } from './chat.js';
+import type { ChatStartVerdict } from './chat-allow.js';
 import type { ChatExtension } from './chat-extension.js';
 import { INSPECT_TOOLS } from './chat-tool-names.js';
 import {
@@ -246,7 +247,9 @@ function taskView(
   task: InspectTask,
   visible: (task: string) => boolean,
   descChars: number,
+  mayStart?: (task: string) => ChatStartVerdict,
 ): Record<string, JsonValue> {
+  const verdict = mayStart?.(task.name);
   const types = task.types?.filter((type) => {
     const named = namedTask(type);
     return named === undefined || visible(named);
@@ -261,6 +264,11 @@ function taskView(
     ...(task.trigger === 'cron' ? { next_fire: localIso(task.next_fire) } : {}),
     ...(types === undefined ? {} : { events: types }),
     paused: task.paused,
+    ...(verdict === undefined
+      ? {}
+      : verdict.ok
+        ? { chat_may_start: true }
+        : { chat_may_start: false, why_not: verdict.message }),
   };
 }
 
@@ -275,21 +283,27 @@ function readTools(action: ChatActionConfig): ChatTool[] {
     defineChatTool({
       name: 'list_tasks',
       description:
-        "Lists the daemon's tasks (its automations): name, what it does, how it starts (trigger: cron with its schedule and next run, event with the event types it reacts to, or manual) and whether it is paused. Use it when someone asks which tasks exist, what one does or when it runs, and to find a task's exact name. Times are local.",
+        "Lists the daemon's tasks (its automations): name, what it does, how it starts (trigger: cron with its schedule and next run, event with the event types it reacts to, or manual), whether it is paused, and, when you may start tasks, whether run_task may start it and why not. Use it when someone asks which tasks exist, what one does or when it runs, and to find a task's exact name. Times are local.",
       input: z.strictObject({}),
       maxResultChars: LIST_TASKS_MAX,
       execute: (_input, t) => {
         const tasks = port(t.action)
           .tasks()
           .filter((task) => visible(task.name));
+        // With `tasks` set, whether run_task may start each, as the acting port decides.
+        const control = t.action.chatControl;
+        const mayStart =
+          (action.tasks ?? []).length > 0 && control !== undefined
+            ? (name: string) => control.mayStart(name)
+            : undefined;
         const views = function* (): Generator<JsonValue> {
           for (const chars of [500, 200, 80, 40, 0]) {
-            yield { tasks: tasks.map((task) => taskView(task, visible, chars)) };
+            yield { tasks: tasks.map((task) => taskView(task, visible, chars, mayStart)) };
           }
           // Too many to show whole: the first ones whole, every other one by name.
           for (let whole = tasks.length - 1; whole >= 0; whole--) {
             yield {
-              tasks: tasks.slice(0, whole).map((task) => taskView(task, visible, 0)),
+              tasks: tasks.slice(0, whole).map((task) => taskView(task, visible, 0, mayStart)),
               more_tasks: tasks.slice(whole).map((task) => task.name),
             };
           }

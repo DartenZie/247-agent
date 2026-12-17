@@ -202,7 +202,7 @@ describe('chat tasks', () => {
     ]);
   });
 
-  it('refuses a trigger that matches chat.sent or anything but chat.message', () => {
+  it('refuses a trigger that matches chat.sent or chat.reply, and takes other events for event turns', () => {
     expect(messages(parse({ trigger: { kind: 'event', type: 'chat.*' } }))).toEqual([
       expect.stringMatching(/"chat\.\*" matches chat\.sent/),
     ]);
@@ -210,16 +210,50 @@ describe('chat tasks', () => {
       messages(parse({ trigger: { kind: 'event', type_any: ['chat.message', 'chat.sent'] } })),
     ).toEqual([expect.stringMatching(/"chat\.sent" matches chat\.sent/)]);
     expect(messages(parse({ trigger: { kind: 'event', type: 'chat.reply' } }))).toEqual([
-      expect.stringMatching(/"chat\.reply" can match events other than chat\.message/),
+      expect.stringMatching(/"chat\.reply" matches chat\.reply: an answer to a task's question/),
     ]);
-    // Until event turns (#319), a chat task takes nothing but a person's message.
+    expect(messages(parse({ trigger: { kind: 'event', type: '*.reply' } }))).toEqual([
+      expect.stringMatching(/matches chat\.reply/),
+    ]);
+    // Any other event opens an event turn.
     expect(
-      messages(parse({ trigger: { kind: 'event', type_any: ['chat.message', 'deploy.failed'] } })),
-    ).toEqual([expect.stringMatching(/"deploy\.failed" can match events other than/)]);
-    expect(messages(parse({ trigger: { kind: 'event', type: '*.message' } }))).toEqual([
-      expect.stringMatching(/name it exactly/),
-    ]);
+      messages(
+        parse({
+          trigger: {
+            kind: 'event',
+            type_any: ['chat.message', 'deploy.failed', 'task.*.failed', 'chat.refused'],
+          },
+        }),
+      ),
+    ).toEqual([]);
+    expect(messages(parse({ trigger: { kind: 'event', type: '*.message' } }))).toEqual([]);
     expect(messages(parse({ trigger: { kind: 'event', type_any: ['chat.message'] } }))).toEqual([]);
+  });
+
+  it('takes tasks and events lists, refusing core types and bad patterns', () => {
+    expect(
+      messages(
+        parse(
+          {},
+          { tasks: ['deploy', 'report_*', '*'], events: ['ops.go', 'replay.*', '*.*'], wait: '0s' },
+        ),
+      ),
+    ).toEqual([]);
+    expect(messages(parse({}, { tasks: ['Deploy'] }))).toEqual([
+      expect.stringMatching(/task name patterns are a-z/),
+    ]);
+    expect(
+      messages(parse({}, { events: ['chat.message', 'task.*.succeeded', 'manual.run', 'cron.*'] })),
+    ).toEqual([
+      expect.stringMatching(/chat never publishes chat\.\* events/),
+      expect.stringMatching(/chat never publishes task\.\* events/),
+      expect.stringMatching(/chat never publishes manual\.\* events/),
+      expect.stringMatching(/chat never publishes cron\.\* events/),
+    ]);
+    expect(messages(parse({}, { events: ['ops go'] }))).toEqual([
+      expect.stringMatching(/invalid segment/),
+    ]);
+    expect(messages(parse({}, { wait: '3m' }))).toEqual([expect.stringMatching(/at most 2m/)]);
   });
 
   it('refuses templates, system with system_file, and unknown fields', () => {

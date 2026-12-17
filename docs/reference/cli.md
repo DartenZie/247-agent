@@ -306,7 +306,7 @@ tasks:
 ```
 
 A task has `started` and its run, `pending`, `skipped` with the reason (`depth`,
-`chat veto`, `paused`, `overlap`, `chain_runs`, or `no run, reason unknown`), or `no match` with the
+`chat veto`, `chat loop guard`, `paused`, `overlap`, `chain_runs`, or `no run, reason unknown`), or `no match` with the
 reason (`own source`, `type`, `filter is false`, `filter error`). A run of a task that
 is no longer configured is listed with `(task no longer configured)`. The reasons are
 the `TaskMatch` reasons of the [API](api.md#taskmatch). `--json` prints

@@ -1,3 +1,4 @@
+import type { ChatControlPort } from '../bus/chat-control.js';
 import type { TaskConfig } from '../config/schema.js';
 import type { AgentInfo, AgentSession, AgentSessionOptions } from '../connectors/acp-types.js';
 import type { ToolGrant } from '../connectors/mcp-bridge.js';
@@ -144,6 +145,11 @@ export interface ActionContext {
    * append entries, search them (docs/internal/store.md).
    */
   readonly conversations?: ConversationsPort | undefined;
+  /**
+   * For a `chat` run only: how its turn starts tasks, publishes events and cancels runs,
+   * within what its action allows (`bus/chat-control.ts`).
+   */
+  readonly chatControl?: ChatControlPort | undefined;
   /**
    * Records what each model call of the run sends, kept with the run (`chat` runs; the
    * store's `model_inputs`, docs/internal/store.md). Redacts and never throws.

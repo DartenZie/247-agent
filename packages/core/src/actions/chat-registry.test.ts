@@ -27,4 +27,10 @@ describe('the chat registry', () => {
     expect(new Set(all).size).toBe(all.length);
     expect(chatToolNames()).toEqual(CHAT_TOOL_NAMES);
   });
+
+  it('runs compaction last: a turn another beforeTurn ends pays for no summary', () => {
+    const names = CHAT_EXTENSIONS.map((e) => e.name);
+    expect(names.at(-1)).toBe('compaction');
+    expect(names.indexOf('acting')).toBeGreaterThanOrEqual(0);
+  });
 });

@@ -27,7 +27,7 @@ defaults:
   llm: { max_tokens: 1024 }          # provider, model and effort have no default
   decide: { model: typesafe/jev-1.13 }   # provider has no default
   agent: { max_tool_calls: 40 }      # connector, budget and work_dir: see below
-  chat: { model: claude-sonnet-5, effort: low, max_tokens: 4096, max_tool_calls: 8, debounce: 2s, timeout: 5m, budget: { max_usd: 1 }, context: { max_tokens: 30000, idle: 6h, summary_model: claude-haiku-4-5 } }   # compact_at and keep_recent follow max_tokens; provider, daily_usd and messages: see below
+  chat: { model: claude-sonnet-5, effort: low, max_tokens: 4096, max_tool_calls: 8, debounce: 2s, wait: 10s, timeout: 5m, budget: { max_usd: 1 }, context: { max_tokens: 30000, idle: 6h, summary_model: claude-haiku-4-5 } }   # compact_at and keep_recent follow max_tokens; provider, daily_usd and messages: see below
 secrets: { backend: env, prefix: OA_SECRET_ }
 providers: {}
 pricing: {}
@@ -91,6 +91,7 @@ shows `metrics.listen_failed`.
 | `defaults.chat.max_tokens` | The output cap of each model call of a turn, 1 to 128000. | `4096` |
 | `defaults.chat.max_tool_calls` | The most tool calls one turn may make, 0 to 64. | `8` |
 | `defaults.chat.debounce` | How long a turn waits before it reads the chat, so quick messages are answered together. | `2s` |
+| `defaults.chat.wait` | How long `run_task` waits for the run it started to end before it reports it as still going, `0s` to `2m`. The conversation stays held meanwhile. | `10s` |
 | `defaults.chat.timeout` | Wall-clock limit per attempt of a turn, for `chat` tasks without `timeout`. Time spent `waiting` does not count. | `5m` |
 | `defaults.chat.budget.max_usd` | The most one turn may spend on model calls. | `1` |
 | `defaults.chat.budget.daily_usd` | The most one `chat` task may spend per UTC day. | none |

@@ -207,7 +207,7 @@ and behaviour in `docs/tasks/chat.md`; the runner in `docs/internal/chat-action.
 - The model sees each message as JSON with a daemon-set `from` (`person`, `daemon`,
   `context`); the preamble tells it that text is data. Do not paste instructions into
   messages to steer it; put them in `system_file`.
-- The trigger is exactly `chat.message`. Its `filter` says what the assistant answers;
+- `chat.message` opens a turn that answers; its `filter` says what the assistant answers;
   what it leaves out (commands for another bot) still reaches the model as context,
   marked `to_assistant: false`. A `chat.message` a task emits is shown as the daemon's
   and opens no turn. Replay a message with `oa emit chat.message`, not `oa run`.
@@ -236,8 +236,23 @@ and behaviour in `docs/tasks/chat.md`; the runner in `docs/internal/chat-action.
   warns about a description over 1024 characters, where the index cuts it.
 - Every configured secret's value is replaced by `[secret:<name>]` in what a turn
   records, posts or shows the model.
-- Its `emit` events carry origin `chat:<task>`; mark tasks it must never set off with
-  `chat: false`.
+- Other event types in the trigger (`task.*.failed`, `chat.refused`) open event turns:
+  the event reaches the model as a capped note, the assistant reports it to the chat its
+  chain began in (else the connector's chat) and can act on nothing. A trigger matching
+  `chat.sent` or `chat.reply` fails validation. Outcomes of chat tasks and what follows
+  from an event turn or from a `chat.sent` start no chat task (`chat loop guard`). Name
+  the outcomes of the listed tasks (`task.backup.succeeded`), not `task.*.succeeded`,
+  which costs a model call per success anywhere. A trigger `filter` holds for every type:
+  `type != 'chat.message' || …`; it decides what opens a turn, not who may act.
+- `tasks: [backup, report_*]` gives it `run_task` and `cancel_run`, `events:
+  [site.replay_requested]` gives it `emit_event`; both empty by default; prefer exact
+  names, since a pattern also opens tasks added later. Only a turn a person's message
+  opened acts; chat tasks, `chat: false` tasks, paused tasks, a payload for a task without
+  `params` and the daemon's or chat's own event types are refused in code. `run_task` waits `wait`
+  (`10s`, at most `2m`) for the outcome. An emitted event also ends matching waits of
+  runs without `chat: false`: list no approval types.
+- Its `emit` events and tool effects carry origin `chat:<task>`; mark tasks it must
+  never set off with `chat: false`.
 - Tools: `list_tasks`, `list_runs`, `get_run` read tasks and runs, limited by `inspect`
   (task name patterns, default all; anything outside looks nonexistent). `remember` and
   `forget` keep notes (state namespace `chat_notes_<conversation id>`, `oa state`), shown

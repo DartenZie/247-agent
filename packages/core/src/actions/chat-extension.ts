@@ -1,9 +1,10 @@
 import type { ConversationEntry, ConversationKey } from '../store/conversations.js';
-import { isPersonSource } from '../store/conversations.js';
+import { CONVERSATION_EVENT_TYPES, isPersonSource } from '../store/conversations.js';
 import type { EventRecord, JsonValue } from '../store/types.js';
 import type { ChatActionConfig } from './chat.js';
-import type { ChatTool } from './chat-tools.js';
-import type { ActionContext } from './types.js';
+import { MANUAL_RUN } from '../bus/matcher.js';
+import { callConnector, type ChatTool } from './chat-tools.js';
+import { NonRetryableError, type ActionContext } from './types.js';
 
 /**
  * How features plug into a `chat` turn without editing the runner
@@ -23,10 +24,20 @@ export interface ChatPerson {
   readonly entry: ConversationEntry;
 }
 
+/**
+ * What opened a turn: `user`, a person's `chat.message` to the assistant, the only kind
+ * that may act; `event`, any other event the task's trigger takes, which the turn reports.
+ */
+export type ChatTurnKind = 'user' | 'event';
+
 /** What a turn is about; handed to every hook and to every tool call. */
 export interface ChatTurn {
-  /** `user`: a person's `chat.message` opened the turn. */
-  readonly kind: 'user';
+  /**
+   * `user`: a person's `chat.message` opened the turn. `event`: another event did; the turn
+   * reads no person's message that arrives meanwhile, answers nobody and acts on nothing.
+   * Treat anything but `user` as a turn that offers no acting tool.
+   */
+  readonly kind: ChatTurnKind;
   readonly conversation: {
     readonly id: number;
     readonly connector: string;
@@ -37,9 +48,18 @@ export interface ChatTurn {
   /**
    * The people whose messages this turn answers: every person's message addressed to the
    * assistant after its last answer, as read so far. Read it again after a model call to see
-   * messages that arrived mid-turn.
+   * messages that arrived mid-turn. Empty in an event turn.
    */
   people(): readonly ChatPerson[];
+  /**
+   * Marks kept with the run (`runs.progress`) across its attempts and the parks of a tool:
+   * what an extension did once in this turn and must not do again after a resume, where a
+   * new `ChatTurn` object is made. Absent where a test builds a turn by hand.
+   */
+  readonly marks?: {
+    has(key: string): boolean;
+    add(key: string): void;
+  };
 }
 
 /** What `beforeTurn` may decide: end the turn here, without a model call and without a reply. */
@@ -104,11 +124,12 @@ export interface ChatExtension {
 }
 
 /**
- * What a run's trigger starts: a user turn on a conversation, nothing (the run succeeds
- * with `reply: null, skipped`), or a configuration error (the run fails without retry).
+ * What a run's trigger starts: a user turn or an event turn on a conversation, nothing (the
+ * run succeeds with `reply: null, skipped`), or a configuration error (the run fails without
+ * retry).
  */
 export type TurnStart =
-  | { readonly kind: 'user'; readonly key: ConversationKey }
+  | { readonly kind: ChatTurnKind; readonly key: ConversationKey }
   | { readonly kind: 'none'; readonly reason: string }
   | { readonly kind: 'invalid'; readonly reason: string };
 
@@ -116,19 +137,103 @@ function idText(value: JsonValue | undefined): string | undefined {
   return typeof value === 'string' || typeof value === 'number' ? String(value) : undefined;
 }
 
+/** The chat events a conversation reads as context: they never open a turn of their own. */
+const READ_ONLY_CHAT_EVENTS: readonly string[] = ['chat.sent', 'chat.reply'];
+
 /**
  * Decides what the run's trigger starts: the one place that maps a trigger to a conversation
- * and a turn kind. A person's `chat.message` with a `chat_id`, as published, opens a user
- * turn on the action's connector; a `chat.message` a task posted opens none (it is the daemon's, read as
- * context by the next turn). Anything else is a configuration error. #319 adds event turns
- * here.
+ * and a turn kind.
+ *
+ * - A person's `chat.message` with a `chat_id`, as published, opens a user turn on the
+ *   action's connector; a `chat.message` a task posted opens none (it is the daemon's, read
+ *   as context by the next turn).
+ * - `chat.sent` and `chat.reply` open none: the conversation reads them as context.
+ * - Any other event opens an event turn, unless it is a chat task's outcome, follows from a
+ *   `chat.sent` or from what an event turn published (`ChatControlPort.eventTurnRefusal`),
+ *   which opens none. Its conversation is the one whose chat event is the root of the
+ *   event's chain. A chain whose root is a chat event of another chat opens none; one whose
+ *   root is no chat event goes to the connector's default chat: the chat its `typing` op
+ *   targets without a `chat_id`.
+ * - `manual.run` (`oa run`) is a configuration error, whatever it carries.
  */
-export function resolveTurn(ctx: ActionContext, action: ChatActionConfig): TurnStart {
+export async function resolveTurn(
+  ctx: ActionContext,
+  action: ChatActionConfig,
+): Promise<TurnStart> {
+  const event = ctx.event;
+  if (event.type === 'chat.message') {
+    return userTurn(ctx, action);
+  }
+  const control = ctx.chatControl;
+  if (control === undefined) {
+    return { kind: 'invalid', reason: 'event turns need the chat control port' };
+  }
+  // `oa run --event` hands the runner the event it carries; the log holds the `manual.run`.
+  if (event.type === MANUAL_RUN || control.trigger()?.type !== event.type) {
+    return {
+      kind: 'invalid',
+      reason:
+        event.type === MANUAL_RUN
+          ? 'oa run does not start a chat turn: publish the event with oa emit instead, a chat.message to replay a message'
+          : `oa run does not start a chat turn: publish the ${event.type} with oa emit instead`,
+    };
+  }
+  if (READ_ONLY_CHAT_EVENTS.includes(event.type)) {
+    return {
+      kind: 'none',
+      reason: `${event.type} is part of the conversation as context: it opens no turn`,
+    };
+  }
+  const refused = control.eventTurnRefusal(event);
+  if (refused !== undefined) {
+    return { kind: 'none', reason: refused };
+  }
+  const rooted = ctx.conversations?.keyFor(event.id, action.connector);
+  if (rooted !== undefined) {
+    return { kind: 'event', key: rooted };
+  }
+  // A chain that began in a chat this connector does not hold (another connector's, or a
+  // chat it may not post to) stays there: its news could be private to that chat.
+  const root = control.chainRoot(event);
+  if ((CONVERSATION_EVENT_TYPES as readonly string[]).includes(root.type)) {
+    return {
+      kind: 'none',
+      reason: `the chain of ${event.type} began in a chat of ${root.source}, not one of connector "${action.connector}": it is not reported in another chat`,
+    };
+  }
+  const connectors = ctx.connectors;
+  if (connectors === undefined) {
+    throw new NonRetryableError('no connector supervisor is configured');
+  }
+  // The connector answers `typing` with the chat it targets: its default one, unasked.
+  const out = await callConnector(
+    connectors,
+    action.connector,
+    'typing',
+    {},
+    { signal: ctx.signal, timeoutMs: DEFAULT_CHAT_MS },
+  );
+  const chatId =
+    out !== null && typeof out === 'object' && !Array.isArray(out)
+      ? idText(out.chat_id)
+      : undefined;
+  if (chatId === undefined) {
+    throw new NonRetryableError(
+      `connector "${action.connector}" did not name its default chat (typing returned no chat_id)`,
+    );
+  }
+  return { kind: 'event', key: { connector: action.connector, chat_id: chatId } };
+}
+
+/** How long asking the connector for its default chat may take. */
+const DEFAULT_CHAT_MS = 10_000;
+
+function userTurn(ctx: ActionContext, action: ChatActionConfig): TurnStart {
   const event = ctx.event;
   const p = event.payload;
   const chatId =
     p !== null && typeof p === 'object' && !Array.isArray(p) ? idText(p.chat_id) : undefined;
-  if (event.type !== 'chat.message' || chatId === undefined) {
+  if (chatId === undefined) {
     return {
       kind: 'invalid',
       reason:

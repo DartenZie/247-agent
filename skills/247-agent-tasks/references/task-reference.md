@@ -160,13 +160,16 @@ skill.
 
 ```yaml
 - name: assistant
-  trigger: { kind: event, type: chat.message }   # exactly chat.message; filter what it answers
+  trigger: { kind: event, type_any: [chat.message, task.backup.succeeded, task.backup.failed] }   # never chat.sent or chat.reply
   concurrency: 1                                 # required
   retry: { attempts: 3, base: 5s }               # at least 2, so a turn cut by a restart finishes
   action:
     kind: chat
     connector: chat                              # needs send; typing and emit_sent: true recommended
     system_file: prompts/assistant.md            # static; no ${…} anywhere in the action
+    tasks: [backup]                              # run_task, cancel_run; none by default; exact names preferred
+    events: [site.replay_requested]              # emit_event; never task.*, chat.*, manual.*, cron.* …
+    wait: 10s                                    # run_task waits this long for the outcome, at most 2m
     skills: [skills/backups]                     # dirs with SKILL.md (name, description), loaded on demand
 ```
 
@@ -178,8 +181,14 @@ its summary (`context.max_tokens`, `compact_at`, `keep_recent`, `idle`, `summary
 and the fixed `messages` (budget, failure, refusal, cut) default from `defaults.chat`. A
 message the trigger `filter` leaves out is context marked `to_assistant: false`; a
 `chat.message` a task emits is the daemon's and opens no turn. Replay with `oa emit
-chat.message`; `oa run` is refused. Its `emit` events carry origin `chat:<task>`. Not a
-sequence step. `tools` lists the tools it may use (default all, `[]` none; an unknown
+chat.message`; `oa run` is refused. Any other trigger type opens an event turn that
+reports the event and cannot act; a chat task's own outcomes and what an event turn
+causes, or what follows from a `chat.sent`, start no chat task. Only a person's message
+turn may use `run_task`, `emit_event`, `cancel_run`, checked in code against
+`tasks`/`events`, `chat: false`, pauses, and `params` (no payload for a task without
+them); an emitted event also ends matching waits. A `filter` must hold for every trigger
+type (`type != 'chat.message' || …`). Its `emit` events and tool effects
+carry origin `chat:<task>`. Not a sequence step. `tools` lists the tools it may use (default all, `[]` none; an unknown
 name fails validation); `inspect` lists the task name patterns its read tools see
 (default all). See `docs/tasks/chat.md`.
 

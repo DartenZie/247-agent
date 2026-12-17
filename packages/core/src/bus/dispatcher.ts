@@ -16,6 +16,7 @@ import {
   type CompiledConfig,
   type CompiledTask,
 } from './matcher.js';
+import { chatLoopReason } from './chat-loop.js';
 import { chatVetoes, runVetoesChat } from './origin.js';
 import { publishEvent, type PublishResult } from './publish.js';
 
@@ -334,6 +335,10 @@ export class Dispatcher {
         detail: `the event's chain began in chat (origin ${String(event.origin)}) and the task sets chat: false`,
       };
     }
+    const loop = chatLoopReason(this.store, this.config, task.config, event);
+    if (loop !== undefined) {
+      return { reason: 'chat_loop', detail: loop };
+    }
     const pausedAt = this.store.pauses.pausedAt(task.name);
     if (pausedAt !== undefined) {
       return { reason: 'paused', detail: `paused since ${pausedAt}` };
@@ -634,6 +639,16 @@ export class Dispatcher {
           consumed = true;
           if (chatVetoes(task.config, event)) {
             this.refuse(event, task.name, null, true);
+            continue;
+          }
+          const loop = chatLoopReason(this.store, this.config, task.config, event);
+          if (loop !== undefined) {
+            this.log.info('task.skipped_chat_loop', {
+              task: task.name,
+              event_id: event.id,
+              event_type: event.type,
+              reason: loop,
+            });
             continue;
           }
           if (paused.has(task.name)) {

@@ -9,6 +9,7 @@ import {
 } from '../actions/sandbox.js';
 import { netProxySocket } from '../actions/sandbox-net.js';
 import type { AgentActionConfig } from '../actions/agent.js';
+import { takenOutcomes, triggerTypes, typePatternsOverlap } from '../actions/chat-allow.js';
 import {
   chatContextSettings,
   contextConflicts,
@@ -17,7 +18,8 @@ import {
 } from '../actions/chat-config.js';
 import type { ShellActionConfig } from '../actions/shell.js';
 import { socketPathProblem } from '../api/socket-path.js';
-import { compileTypePattern, isTypePattern } from '../expr/glob.js';
+import { compileNamePattern, compileTypePattern, isTypePattern } from '../expr/glob.js';
+import { compileFilter } from '../expr/jmespath.js';
 import {
   DecideDefaults,
   type DecideDefaultsConfig,
@@ -338,7 +340,9 @@ export function chatTaskWarnings(
       out.push({
         path,
         task: task.name,
-        message: `connector "${m.name}" (${m.file}) does not allow typing: the chat shows no typing indicator while a turn runs`,
+        message: triggerTypes(task).some((t) => t !== 'chat.message')
+          ? `connector "${m.name}" (${m.file}) does not allow typing: the chat shows no typing indicator, and an event whose chain did not begin in a chat fails its turn, since the connector's default chat is unknown`
+          : `connector "${m.name}" (${m.file}) does not allow typing: the chat shows no typing indicator while a turn runs`,
       });
     }
     if (m.config.emit_sent !== true) {
@@ -696,4 +700,197 @@ function checkShellSandboxes(
       }
     }
   });
+}
+
+/**
+ * A `chat` action's `tasks` (docs/tasks/chat.md, "Starting things from chat") judged against
+ * every configured task (`all`, across files): an entry without `*` must name a task, and
+ * not a `chat` task (itself included) or one with `chat: false`, which chat can never start.
+ * Run at daemon start, on reload and by `oa validate agent.yaml`.
+ */
+export function checkChatAllowlists(
+  tasks: readonly TaskConfig[],
+  all: readonly TaskConfig[],
+): ConfigIssue[] {
+  const byName = new Map(all.map((t) => [t.name, t]));
+  const issues: ConfigIssue[] = [];
+  tasks.forEach((task, i) => {
+    const a = task.action;
+    if (a.kind !== 'chat') {
+      return;
+    }
+    (a.tasks ?? []).forEach((entry, j) => {
+      if (entry.includes('*')) {
+        return;
+      }
+      const path = `tasks[${String(i)}].action.tasks[${String(j)}]`;
+      const named = byName.get(entry);
+      if (named === undefined) {
+        issues.push({ path, message: `unknown task "${entry}"` });
+      } else if (named.action.kind === 'chat') {
+        issues.push({
+          path,
+          message: `"${entry}" is a chat task: chat never starts a chat task, itself included`,
+        });
+      } else if (named.chat === false) {
+        issues.push({
+          path,
+          message: `task "${entry}" sets chat: false: chat can never start it; remove one or the other`,
+        });
+      }
+    });
+  });
+  return issues;
+}
+
+/**
+ * Warnings about a `chat` action's `tasks`: a pattern that names no task chat could start
+ * (every match is a chat task or has `chat: false`, or nothing matches).
+ */
+export function chatAllowlistWarnings(
+  tasks: readonly TaskConfig[],
+  all: readonly TaskConfig[],
+): ConfigIssue[] {
+  const out: ConfigIssue[] = [];
+  tasks.forEach((task, i) => {
+    const a = task.action;
+    if (a.kind !== 'chat') {
+      return;
+    }
+    (a.tasks ?? []).forEach((entry, j) => {
+      if (!entry.includes('*')) {
+        return;
+      }
+      const startable = all.filter(
+        (t) => compileNamePattern(entry)(t.name) && t.action.kind !== 'chat' && t.chat !== false,
+      );
+      if (startable.length === 0) {
+        out.push({
+          path: `tasks[${String(i)}].action.tasks[${String(j)}]`,
+          task: task.name,
+          message: `"${entry}" names no task chat could start`,
+        });
+      }
+    });
+  });
+  return out;
+}
+
+/**
+ * Samples of the daemon's own events a chat trigger may name, with the payload the daemon
+ * gives them, to try the trigger's filter on: their shape is known, so a filter that throws
+ * on one throws on every real one.
+ */
+function sampleEvents(pattern: string): { type: string; source: string; payload: object }[] {
+  const concrete = pattern.replaceAll('*', 'x');
+  const name = concrete.split('.')[1] ?? 'x';
+  const m = /^task\.[^.]+\.(succeeded|failed|cancelled)$/.exec(concrete);
+  if (m !== null) {
+    const base = { run_id: 'run_x', task: name };
+    const payload =
+      m[1] === 'succeeded'
+        ? { ...base, result: null }
+        : m[1] === 'failed'
+          ? { ...base, error: 'x', attempt: 1 }
+          : { ...base, previous_status: 'running', attempt: 1 };
+    return [{ type: concrete, source: `task:${name}`, payload }];
+  }
+  if (concrete === 'chat.refused') {
+    return [
+      {
+        type: concrete,
+        source: 'core',
+        payload: {
+          task: 'x',
+          event_id: 'evt_x',
+          event_type: 'x.y',
+          origin: 'chat:x',
+          run_id: null,
+        },
+      },
+    ];
+  }
+  return [];
+}
+
+/**
+ * Warnings about what a `chat` task's event turns and tools can do
+ * (docs/tasks/chat.md, "Starting things from chat" and "Event turns"):
+ * - its trigger filter throws on one of the daemon's events the trigger names, so those
+ *   events never open a turn (a filter written for `chat.message` alone);
+ * - it lists `tasks` and its trigger takes none of their outcomes, so a run still going when
+ *   `run_task` stops waiting is never reported;
+ * - an `events` pattern matches what a `wait` of a task without `chat: false` waits for:
+ *   chat could give that approval itself.
+ */
+export function chatEventTurnWarnings(
+  tasks: readonly TaskConfig[],
+  all: readonly TaskConfig[],
+): ConfigIssue[] {
+  const out: ConfigIssue[] = [];
+  tasks.forEach((task, i) => {
+    const a = task.action;
+    if (a.kind !== 'chat') {
+      return;
+    }
+    const at = `tasks[${String(i)}]`;
+    const trigger = task.trigger;
+    if (trigger.kind === 'event' && trigger.filter !== undefined) {
+      let filter: ReturnType<typeof compileFilter> | undefined;
+      try {
+        filter = compileFilter(trigger.filter);
+      } catch {
+        filter = undefined;
+      }
+      for (const sample of triggerTypes(task).flatMap(sampleEvents)) {
+        try {
+          filter?.evaluate({ id: 'evt_x', ...sample, parent_id: null, depth: 1, origin: null });
+        } catch (err) {
+          out.push({
+            path: `${at}.trigger.filter`,
+            task: task.name,
+            message: `the filter fails on a ${sample.type} event (${(err as Error).message}), so those events never open a turn: guard what is meant for messages, as in type != 'chat.message' || …`,
+          });
+          break;
+        }
+      }
+    }
+    const listed = (a.tasks ?? []).length > 0;
+    if (listed) {
+      const startable = all.filter(
+        (t) =>
+          (a.tasks ?? []).some((p) => compileNamePattern(p)(t.name)) &&
+          t.action.kind !== 'chat' &&
+          t.chat !== false,
+      );
+      if (
+        startable.length > 0 &&
+        startable.every((t) => takenOutcomes(task, t.name).length === 0)
+      ) {
+        out.push({
+          path: `${at}.trigger`,
+          task: task.name,
+          message:
+            'the trigger takes none of the outcomes of the tasks chat may start (task.<name>.succeeded, .failed, .cancelled): a run still going when run_task stops waiting is never reported',
+        });
+      }
+    }
+    (a.events ?? []).forEach((pattern, j) => {
+      for (const other of all) {
+        if (other.chat === false) {
+          continue;
+        }
+        for (const { action } of taskActions(other, 'action')) {
+          if (action.kind === 'wait' && typePatternsOverlap(pattern, action.for.type)) {
+            out.push({
+              path: `${at}.action.events[${String(j)}]`,
+              task: task.name,
+              message: `"${pattern}" matches ${action.for.type}, which task "${other.name}" waits for: chat could end that wait itself, such as an approval; give "${other.name}" chat: false, or list narrower types`,
+            });
+          }
+        }
+      }
+    });
+  });
+  return out;
 }
