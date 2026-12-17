@@ -1,0 +1,20 @@
+# The chat assistant of the automation builder (docs/recipes/automation-builder.md). It
+# starts no task and may publish exactly one event type, automation.requested: an exact
+# name, not a pattern, so the model can publish nothing the approval listens to.
+#
+# In /etc/247-agent, point `skills` at the copy of the skill inside the repository:
+# .claude/skills/247-agent-tasks. The path below is where the skill lies from this example,
+# in a checkout and in /opt/247-agent/share/examples alike.
+
+tasks:
+  - name: assistant
+    description: Answers in the chat and passes requests for new automations to the automation builder.
+    trigger: { kind: event, type: chat.message }
+    concurrency: 1
+    retry: { attempts: 3, base: 5s }
+    action:
+      kind: chat
+      connector: chat
+      system_file: prompts/automation-assistant.md
+      skills: [../../skills/247-agent-tasks]
+      events: [automation.requested]

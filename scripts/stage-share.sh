@@ -4,7 +4,8 @@
 #
 #   scripts/stage-share.sh <stage>
 #
-#   share/doc/         the user docs (docs/ without internal/), doc/examples a link to ../examples
+#   share/doc/         the user docs (docs/ without internal/), doc/examples a link to ../examples;
+#                      doc/skills is docs/skills, a link to ../skills in both trees
 #   share/examples/    docs/examples
 #   share/connectors/  connectors/<name>/examples
 #   share/skills/      skills/

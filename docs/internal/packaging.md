@@ -51,7 +51,7 @@ LICENSE VERSION (version=, target=, node=)
 
 When the target is the build machine it smoke-tests the stage: `oa --version` and
 `247-agent-core --version` print the version, and `oa validate` accepts
-`share/examples/agent.yaml`. The script sets umask 022 and makes the stage
+`share/examples/agent.yaml` and `share/examples/automation-builder/agent.yaml`. The script sets umask 022 and makes the stage
 `u+rwX,go+rX,go-w` before it packs, so a build host's umask or a checkout made under
 077 cannot record a tree closed to the service user. `scripts/pack-release.sh <out>
 <name>` packs it and records root (uid 0, gid 0) as the owner of every entry, so the
@@ -63,7 +63,10 @@ accept it; `install.sh` reads only the hash.
 `scripts/stage-share.sh <stage>` fills `share/`. The layout keeps every relative link in
 the shipped docs working as in a checkout: `share/doc/examples` is a link to
 `../examples`, and the connector example task files sit where `../../connectors/<name>/examples/`
-lands from `share/doc/`. The README (the repository's front page, whose links point into
+lands from `share/doc/`. `docs/skills` is a link to `../skills`, so an example one level
+below `docs/examples` names a skill as `../../skills/<name>` in both trees;
+`release-docs.test.ts` validates `share/examples/automation-builder/agent.yaml`, and the
+smoke test above does too. The README (the repository's front page, whose links point into
 the repository) and the connector READMEs (development notes; `docs/connectors/<name>.md`
 is the reference) stay out. `release-docs.test.ts` stages `share/` and runs
 `check-docs.mjs --links-only` over `share/doc` and `share/skills`.

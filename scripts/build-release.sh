@@ -114,6 +114,7 @@ if [ "$target" = "$(node -p 'process.platform + "-" + process.arch')" ]; then
   [ "$("$stage/bin/oa" --version)" = "$version" ]
   [ "$("$stage/bin/247-agent-core" --version)" = "$version" ]
   "$stage/bin/oa" validate "$stage/share/examples/agent.yaml" > /dev/null
+  "$stage/bin/oa" validate "$stage/share/examples/automation-builder/agent.yaml" > /dev/null
 fi
 
 # 7. Pack, with root as the owner of every entry.

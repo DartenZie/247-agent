@@ -38,6 +38,10 @@ config:
 
 The model, its effort, the budgets and the messages come from `defaults.chat` in
 `agent.yaml` unless the action sets them; the [field table](#fields) lists them all.
+The action needs a model provider: `providers:` in `agent.yaml` and a `provider` from
+`defaults.chat`, `defaults.llm` or the action. [Your first chat
+assistant](../getting-started/chat-assistant.md) sets all of it up on a packaged server,
+from the bot's token to the first answer.
 
 ## How a turn works
 
@@ -414,6 +418,11 @@ after the change that it could not do before: the tasks it may start, also those
 new task makes an old pattern match, the events it may publish, and the tasks and waits
 those events reach.
 
+To let people ask the assistant for new automations, see
+[Build automations from chat](../recipes/automation-builder.md): an agent writes the
+change in a copy of the configuration, and only a tap on **Apply**, under a question that
+shows the whole change, merges and reloads it.
+
 ## Answering questions
 
 When another task asks a question in the chat with the connector's
@@ -510,6 +519,10 @@ remembers, so a message is posted once even when the turn is repeated after a cr
 restart. A reply that reached `max_tokens` before it ended is posted with
 `messages.cut` after it, so the chat sees it is incomplete.
 
+A response that comes with tool calls is posted at once, before the calls run, so text
+such as "Let me check the last backup" appears while the tools work. The answer after
+the calls is a message of its own.
+
 Every reply, and anything else the turn records, is checked for the values of the
 secrets that the configuration names (tasks, connector manifests, providers): a value is
 replaced by `[secret:<name>]` before it is stored, posted or shown to the model.
@@ -520,6 +533,11 @@ The assistant answers from what the daemon knows through tools: code in the daem
 the model may call during a turn. A tool call and its result are part of the
 conversation, and they count against `max_tool_calls`. A tool that refuses or fails
 gives the model an error to explain, and the turn goes on.
+
+When a turn reaches `max_tool_calls`, the daemon tells the model that the limit is
+reached and asks it once more, offering no tools, so the turn still ends with a reply. A
+call made anyway is not run, and the model is told so;
+[`oa_chat_refusals_total`](../reference/metrics.md) counts it with `reason="limit"`.
 
 By default the assistant has every tool. To give it fewer, list the ones it may use in
 `tools`; `tools: []` leaves it none:

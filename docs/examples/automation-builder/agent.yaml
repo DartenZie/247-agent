@@ -1,0 +1,28 @@
+# The automation builder (docs/recipes/automation-builder.md): a chat assistant passes a
+# request for a new automation to an agent, which writes the change in a worktree of the
+# configuration repository; you approve what `oa diff` says about it with a tap, and only
+# then is it merged and reloaded.
+#
+# This directory is laid out like /etc/247-agent, so its files go to the same places there.
+# This agent.yaml only lets `oa validate` check the example as it ships:
+#
+#   oa validate docs/examples/automation-builder/agent.yaml      # in a checkout
+#   oa validate /opt/247-agent/share/examples/automation-builder/agent.yaml
+#
+# The builder is off until you copy its files into your configuration: nothing in the
+# packaged configuration lists them. The recipe says what to copy and what the daemon's
+# user may then write.
+
+db: /var/lib/247-agent/state.db
+socket: /run/247-agent/core.sock
+tasks: tasks.d
+connectors: [../connectors.d/chat.yaml, connectors.d/builder.yaml]
+secrets: { backend: systemd-credentials }
+providers:
+  anthropic: { type: anthropic, api_key: "${secrets.anthropic_api_key}" }
+defaults:
+  llm: { provider: anthropic, model: claude-haiku-4-5 }
+  chat: { provider: anthropic }
+  agent: { connector: builder }
+  retry: { attempts: 2, backoff: fixed, base: 10s }
+budgets: { daily_usd: 10 }

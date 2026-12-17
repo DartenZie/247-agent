@@ -5,6 +5,8 @@
  *
  *   [[run: npm run build]]   one `execute` tool call for that command, after asking permission
  *   [[edit: path]]           one `edit` tool call on <cwd>/path (asks permission; writes the file if allowed)
+ *   [[write: path "text"]]   like `edit`, but writes the JSON string "text" (escapes such as \n
+ *                            decoded); repeatable, one tool call each, in order
  *   [[tools: N]]             N `read` tool calls with no permission request
  *   [[mcp: server op {...}]] after asking permission (kind `other`), launch the session's MCP
  *                            server `server` (from session/new), list its tools, call `op` with
@@ -278,34 +280,43 @@ const app = agent({ name: 'fake-acp' })
       });
     }
 
-    const edit = marker(prompt, 'edit');
-    if (edit !== undefined) {
+    /** One `edit` tool call that writes `text` to <cwd>/`file` once permission is granted. */
+    const editFile = async (file: string, text: string): Promise<void> => {
       const toolCallId = `call_${String(++counter)}`;
-      const path = resolve(s.cwd, edit);
+      const path = resolve(s.cwd, file);
       await update({
         sessionUpdate: 'tool_call',
         toolCallId,
-        title: `Edit ${edit}`,
+        title: `Edit ${file}`,
         kind: 'edit',
         status: 'pending',
         locations: [{ path }],
       });
       const ok = await askPermission(client, sessionId, {
         toolCallId,
-        title: `Edit ${edit}`,
+        title: `Edit ${file}`,
         kind: 'edit',
         locations: [{ path }],
       });
       if (ok) {
         mkdirSync(dirname(path), { recursive: true });
-        writeFileSync(path, 'edited by fake-acp\n');
+        writeFileSync(path, text);
       }
-      process.stderr.write(`fake-acp edit "${edit}" ${ok ? 'allowed' : 'rejected'}\n`);
+      process.stderr.write(`fake-acp edit "${file}" ${ok ? 'allowed' : 'rejected'}\n`);
       await update({
         sessionUpdate: 'tool_call_update',
         toolCallId,
         status: ok ? 'completed' : 'failed',
       });
+    };
+
+    const edit = marker(prompt, 'edit');
+    if (edit !== undefined) {
+      await editFile(edit, 'edited by fake-acp\n');
+    }
+    for (const m of prompt.matchAll(/\[\[write:\s*(\S+)\s+("(?:[^"\\]|\\.)*")\s*\]\]/g)) {
+      const [, file = '', text = '""'] = m;
+      await editFile(file, JSON.parse(text) as string);
     }
 
     const mcp = /\[\[mcp:\s*(\S+)\s+(\S+)\s*(\{[\s\S]*?\})?\s*\]\]/.exec(prompt);
