@@ -4,10 +4,14 @@
  * decides itself, whatever the tool passes, everything an answer can be refused for: only a
  * turn a person's message opened answers; the answering person is the one person who wrote
  * in the chat since the assistant's last answer, taken from the conversation the daemon
- * recorded, never from the model; a question a run of a task with `chat: false` waits on
- * needs a tap. The connector's `answer` op then applies `approvers` to that person, refuses
- * a tap-only, closed or unknown question and an option that is not exactly one of its
- * options, and answers it as a tap would. The tool is a convenience over it.
+ * recorded, never from the model; an answer whose `chat.reply` would start or resume
+ * anything with `chat: false` needs a tap. The connector's `answer` op then applies
+ * `approvers` to that person, refuses a tap-only, closed or unknown question and an option
+ * that is not exactly one of its options, and answers it as a tap would.
+ *
+ * The `chat.reply` the op causes carries the call's `ref`, and the core gives it the chat's
+ * origin where it takes the event in (`answerOrigin`): from then on the dispatcher's veto
+ * holds for whatever it starts or resumes, also what changed since the check here.
  */
 import type { ChatActionConfig } from '../actions/chat.js';
 import { callConnector } from '../actions/chat-tools.js';
@@ -16,10 +20,11 @@ import type { TaskConfig } from '../config/schema.js';
 import { errorMessage } from '../errors.js';
 import type { ConversationEntry } from '../store/conversations.js';
 import type { Store } from '../store/store.js';
-import type { JsonValue, RunRecord } from '../store/types.js';
+import type { EventRecord, JsonValue, RunRecord } from '../store/types.js';
+import type { EventBus } from './bus.js';
 import type { ChatControlPort } from './chat-control.js';
 import type { CompiledConfig } from './matcher.js';
-import { chatOrigin, runVetoesChat } from './origin.js';
+import { chatOrigin } from './origin.js';
 
 /** Why the port refused to answer; the message says it so the model can explain it. */
 export type ChatAnswerRefusal =
@@ -29,12 +34,14 @@ export type ChatAnswerRefusal =
   | 'unclear_person'
   /** The person's message did not come from the chat (`oa emit`, the API). */
   | 'not_from_chat'
+  /** A message in the turn is a forward of someone else's. */
+  | 'forwarded'
   /** The connector lists no such open question in this chat. */
   | 'unknown_question'
   | 'tap_only'
   /** The option is not exactly one of the question's options. */
   | 'invalid_option'
-  /** A run of a task with `chat: false` has the question's correlation id. */
+  /** The `chat.reply` would start or resume a task with `chat: false`. */
   | 'vetoed'
   /** The connector refused (approvers, answered meanwhile, …). */
   | 'refused'
@@ -79,9 +86,9 @@ export interface ChatAnswerOutcome {
   /** The person the connector recorded the answer for. */
   answered_for: { id: string | number | null; name: string };
   /**
-   * The active runs with the question's correlation id when it was answered: 0 when the
-   * task that asked no longer waits (its wait timed out, it ended); null when the question
-   * has no correlation id, or on a repeat that only read the first outcome.
+   * The waiting runs the answer's `chat.reply` resumes, as the dispatcher saw them before
+   * the answer: 0 when nothing waits for it any more (the task that asked timed out or
+   * ended); null on a repeat that only read the first outcome.
    */
   waiting_runs: number | null;
 }
@@ -107,6 +114,8 @@ export interface ChatAnswerPort {
 
 export interface ChatAnswerDeps {
   store: Store;
+  /** The dispatcher's own matching tells what the answer's `chat.reply` would reach. */
+  bus: EventBus;
   /** The active configuration, read on every call. */
   config(): CompiledConfig;
   /** Connector ops; absent when the core runs without a supervisor. */
@@ -168,13 +177,20 @@ export function answeringPerson(
   if (ids.size > 1) {
     return new ChatAnswerError(
       'unclear_person',
-      `${String(ids.size)} people wrote since your last answer, so it is not clear whose answer it would be: nobody's is recorded. Ask the person who decides to tap the question's button, or to reply to the question with the option.`,
+      `${String(ids.size)} people wrote since your last answer, so it is not clear whose answer it would be: nobody's is recorded. Ask the person who decides to repeat their answer right away, before anyone else writes, or to tap the question's button.`,
     );
   }
+  // Defence in depth: whoever publishes a chat.message sets its source.
   if (messages.some((e) => e.event_id === null || sourceOf(e.event_id) !== connector)) {
     return new ChatAnswerError(
       'not_from_chat',
       'a message in this turn was published with oa emit or the API, not written in the chat: no answer is recorded for it. Ask the person to tap the button in the chat.',
+    );
+  }
+  if (messages.some((e) => obj(e.content)?.forwarded === true)) {
+    return new ChatAnswerError(
+      'forwarded',
+      "a message in this turn is forwarded: its words are someone else's, so no answer is recorded for them. Ask the person to answer in their own message, or to tap the question's button.",
     );
   }
   const newest = messages.at(-1);
@@ -303,37 +319,76 @@ export function bindChatAnswer(
   };
 
   /**
-   * Marks every active run with the question's correlation id with the chat's origin before
-   * the answer goes out, so what such a run publishes after the answer resumed it counts as
-   * chat's; refuses when one of them belongs to a vetoed task. Returns the active runs and
-   * those it marked, so a refusal can take the marks back.
+   * What the answer's `chat.reply` would start and resume, as the dispatcher would decide
+   * it for the event as the connector will emit it, with the chat's origin: refuses when a
+   * task with `chat: false` (current definition) would refuse it or a waiting run's task
+   * (pinned or current) would, so the question is not used up for nothing. Returns how many
+   * waits it would end.
    */
-  const markWaiting = (correlationId: string | null): { active: number; marked: string[] } => {
-    if (correlationId === null) {
-      return { active: 0, marked: [] };
+  const preview = (
+    question: OpenQuestion,
+    chat: string,
+    option: string,
+    from: Record<string, JsonValue>,
+    answerMessageId: string | number | null,
+    ref: string,
+  ): number => {
+    if (action === undefined) {
+      return 0;
     }
-    const runs = store.runs.listActiveByCorrelation(correlationId).filter((r) => r.id !== run.id);
-    const config = deps.config();
-    const vetoed = runs.find((r) => runVetoesChat(store, config, r));
-    if (vetoed !== undefined) {
+    const event: EventRecord = {
+      id: 'evt_answer_preview',
+      seq: Number.MAX_SAFE_INTEGER,
+      type: 'chat.reply',
+      source: action.connector,
+      ts: new Date().toISOString(),
+      correlation_id: question.correlation_id ?? 'cor_answer_preview',
+      parent_id: null,
+      dedup_key: null,
+      depth: 0,
+      origin,
+      payload: {
+        correlation_id: question.correlation_id,
+        approved: question.options[0] === option,
+        choice: option,
+        text: option,
+        from,
+        message_id: question.message_id,
+        chat_id: chat,
+        answer_message_id: answerMessageId,
+        ref,
+      },
+    };
+    const { dispatcher } = deps.bus;
+    const vetoedTask = dispatcher
+      .explain(event)
+      .tasks.find((t) => t.outcome === 'skipped' && t.reason === 'chat_veto');
+    const waits = dispatcher.matchingWaits(event);
+    const vetoedWait = waits.find((w) => w.vetoed);
+    const task = vetoedTask?.task ?? vetoedWait?.task;
+    if (task !== undefined) {
       throw new ChatAnswerError(
         'vetoed',
-        `the question belongs to a run of task "${vetoed.task}", which has chat: false: chat never answers it. Ask the person to tap the question's button.`,
+        `the answer would ${vetoedTask === undefined ? 'resume a run of' : 'start'} task "${task}", which has chat: false: chat never causes that. Ask the person to tap the question's button.`,
       );
     }
-    const marked: string[] = [];
-    for (const r of runs) {
-      if (store.runs.waitOrigin(r.id) === undefined) {
-        store.runs.setWaitOrigin(r.id, origin);
-        marked.push(r.id);
-      }
-    }
-    return { active: runs.length, marked };
+    return waits.length;
   };
 
   return {
     // The tail's list never waits for a connector that is down: the window's stays then.
-    openQuestions: (chat, signal) => listQuestions(chat, signal, false),
+    openQuestions: async (chat, signal) => {
+      try {
+        return await listQuestions(chat, signal, false);
+      } catch (err) {
+        throw unsupported(err)
+          ? new ChatAnswerError(
+              'unsupported',
+              `the connector cannot list questions: ${errorMessage(err)}`,
+            )
+          : err;
+      }
+    },
 
     async answer(messageId, option, opts) {
       const why = control.actRefusal();
@@ -358,7 +413,7 @@ export function bindChatAnswer(
         throw err;
       }
       const question = questions.find((q) => String(q.message_id) === String(messageId));
-      let marked: string[] = [];
+      const from = { id: who.id, name: who.name, username: who.username };
       let waiting: number | null = null;
       if (question === undefined) {
         // A repeat whose first attempt answered it: the connector knows the outcome by its ref.
@@ -381,15 +436,13 @@ export function bindChatAnswer(
             `${JSON.stringify(option)} is not one of the options of question ${String(messageId)}: ${question.options.map((o) => JSON.stringify(o)).join(', ')}. Pass one of them exactly, or ask the person which they mean.`,
           );
         }
-        const runs = markWaiting(question.correlation_id);
-        marked = runs.marked;
-        waiting = question.correlation_id === null ? null : runs.active;
+        waiting = preview(question, chat, option, from, who.message_id, opts.dedupKey);
       }
       const args: Record<string, JsonValue> = {
         chat_id: chat,
         message_id: messageId,
         option,
-        from: { id: who.id, name: who.name, username: who.username },
+        from,
         ref: opts.dedupKey,
         ...(who.message_id === null ? {} : { answer_message_id: who.message_id }),
       };
@@ -404,10 +457,6 @@ export function bindChatAnswer(
         );
       } catch (err) {
         if (refusedByConnector(err) || unsupported(err)) {
-          // Nothing was answered: the runs are not resumed by chat after all.
-          for (const id of marked) {
-            store.runs.clearWaitOrigin(id, origin);
-          }
           if (unsupported(err)) {
             throw new ChatAnswerError(
               'unsupported',
@@ -417,20 +466,50 @@ export function bindChatAnswer(
           const message = errorMessage(err).replace(/^[^:]*\.answer: /, '');
           throw new ChatAnswerError('refused', `the chat refused the answer: ${message}`);
         }
-        // No answer, or a transient failure: the answer may be out, and the marks stay.
+        // No answer, or a transient failure: the answer may be out; a repeat by ref tells.
         throw err;
       }
-      const from = obj(out?.from);
+      const recorded = obj(out?.from);
       return {
         message_id: idOf(out?.message_id) ?? messageId,
         choice: typeof out?.choice === 'string' ? out.choice : option,
         approved: out?.approved === true,
         answered_for: {
-          id: idOf(from?.id),
-          name: typeof from?.name === 'string' ? from.name : who.name,
+          id: idOf(recorded?.id),
+          name: typeof recorded?.name === 'string' ? recorded.name : who.name,
         },
         waiting_runs: waiting,
       };
     },
   };
+}
+
+/** A `chat` run's dedup key for one tool call (`ChatToolContext.dedupKey`): `chat:<run id>:<call id>`. */
+const CALL_REF = /^chat:(run_[^:]+):./;
+
+/**
+ * The origin of a connector's event as the core takes it in: `chat:<task>` for the
+ * `chat.reply` of an answer a `chat` run gave, that is one whose `payload.ref` is the dedup
+ * key of a call of that run and whose source is the connector of the run's action (its
+ * pinned definition, else the current one); undefined for anything else. A forged ref can
+ * only add the origin, which restricts what the event may reach.
+ */
+export function answerOrigin(
+  store: Pick<Store, 'runs'>,
+  config: CompiledConfig,
+  event: { type: string; source: string; payload?: JsonValue | undefined },
+): string | undefined {
+  if (event.type !== 'chat.reply') {
+    return undefined;
+  }
+  const ref = obj(event.payload)?.ref;
+  const runId = typeof ref === 'string' ? CALL_REF.exec(ref)?.[1] : undefined;
+  const run = runId === undefined ? undefined : store.runs.getById(runId);
+  if (run === undefined) {
+    return undefined;
+  }
+  const task =
+    (store.runs.config(run.id) as TaskConfig | undefined) ?? config.byName.get(run.task)?.config;
+  const chat = task === undefined ? undefined : chatAction(task);
+  return chat?.connector === event.source ? chatOrigin(run.task) : undefined;
 }

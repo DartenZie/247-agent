@@ -47,6 +47,8 @@ interface RigOptions {
   action?: string;
   /** More connector entries for agent.yaml (list items). */
   connectors?: string;
+  /** More tasks, as list items of tasks.yaml. */
+  tasks?: string;
 }
 
 const agentYaml = (o: RigOptions): string => `
@@ -104,7 +106,7 @@ ${asker('guarded', { veto: true })}
   - name: deploy_open
     trigger: { kind: event, type: site.go }
     action: { kind: shell, cmd: [echo, "open \${event.payload.by}"] }
-`;
+${o.tasks ?? ''}`;
 
 class Rig {
   dir = mkdtempSync(join(tmpdir(), 'oa-chat-answer-'));
@@ -155,7 +157,12 @@ class Rig {
   /** A person writes in the chat; the event is what the connector would emit. */
   async say(
     text: string,
-    opts: { from?: { id: number | null; name: string }; source?: string; chat?: string } = {},
+    opts: {
+      from?: { id: number | null; name: string };
+      source?: string;
+      chat?: string;
+      forwarded?: boolean;
+    } = {},
   ): Promise<EventRecord> {
     this.next += 1;
     const chatId = opts.chat ?? '42';
@@ -171,6 +178,7 @@ class Rig {
         date: new Date().toISOString(),
         reply_to: null,
         reply_to_question: null,
+        ...(opts.forwarded === undefined ? {} : { forwarded: opts.forwarded }),
       },
     });
     if (res.status !== 'inserted') {
@@ -396,7 +404,7 @@ describe('answer_question', () => {
       isError: false,
       json: { answered: true, choice: 'Publish', answered_for: 'Miro' },
     });
-    expect(await rig.state('recorded')).toEqual(["Recorded Miro's answer: Publish"]);
+    expect(await rig.state('recorded')).toEqual(["Recorded Miro (id 7)'s answer: Publish"]);
 
     // The asking run went on, and what it published carries chat's origin: the vetoed
     // listener stays still, the other one runs.
@@ -406,8 +414,9 @@ describe('answer_question', () => {
     expect(go?.origin).toBe('chat:assistant');
     expect(await rig.runs('deploy_guarded')).toEqual([]);
     expect(await rig.runs('deploy_open')).toHaveLength(1);
-    // The chat.reply started no turn of its own: the assistant ran once.
-    expect(await rig.runs()).toHaveLength(1);
+    // The chat.reply carries chat's origin, and names the call that caused it.
+    expect(replies[0]?.origin).toBe('chat:assistant');
+    expect((replies[0]?.payload as { ref?: string }).ref).toMatch(/^chat:run_\w+:toolu_\d+$/);
     // The question is closed.
     expect(await rig.calls('questions')).not.toHaveLength(0);
     const open = (await rig.daemon?.core.supervisor?.call(
@@ -513,7 +522,7 @@ describe('answer_question', () => {
     await rig.say(`answer ${String(message_id)} Publish`);
     await rig.settled();
     const results = rig.results().filter((r) => r.isError);
-    expect(results.at(-1)?.content).toMatch(/2 people wrote/);
+    expect(results.at(-1)?.content).toMatch(/2 people wrote.*repeat.*tap/);
     expect(await rig.events('chat.reply')).toEqual([]);
 
     // A message with Miro's id that was published, not written in the chat.
@@ -581,10 +590,12 @@ describe('answer_question', () => {
       ]);
       expect(lastToolResult(r).content, variant).toMatch(/cannot answer questions in words/);
       expect(await r.events('chat.reply'), variant).toEqual([]);
+      // Logged once per connector and process, not on each of the two turns: the first
+      // variant logs it, the second, with a connector of the same name, does not again.
       expect(
-        r.lines.some((l) => l.includes('"chat.questions_unavailable"')),
+        r.lines.filter((l) => l.includes('"chat.questions_unavailable"')),
         variant,
-      ).toBe(true);
+      ).toHaveLength(variant === 'no ops in the connector' ? 1 : 0);
       await r.dispose();
       rig = undefined;
     }
@@ -630,6 +641,139 @@ describe('answer_question', () => {
     expect(await rig.calls('answer')).toEqual([]);
   });
 
+  it('refuses before answering when the chat.reply would start a task with chat: false', async () => {
+    rig = new Rig({
+      script: answering,
+      tasks: `
+  - name: on_reply_guarded
+    trigger: { kind: event, type: chat.reply }
+    chat: false
+    action: { kind: shell, cmd: [echo, "reply guarded"] }`,
+    });
+    await rig.boot();
+    const { run, message_id } = await rig.ask('approve');
+    await rig.say(`answer ${String(message_id)} Publish`);
+    await rig.finished(1);
+    expect(lastToolResult(rig)).toMatchObject({ isError: true });
+    expect(lastToolResult(rig).content).toMatch(/"on_reply_guarded".*chat: false.*tap/);
+    expect(await rig.calls('answer')).toEqual([]);
+    expect(await rig.events('chat.reply')).toEqual([]);
+    expect((await rig.api.getRun(run.id)).status).toBe('waiting');
+  });
+
+  it('refuses a question a chat: false run waits for under another correlation id', async () => {
+    rig = new Rig({
+      script: answering,
+      tasks: `
+  - name: fixedcor
+    trigger: { kind: manual }
+    chat: false
+    action:
+      kind: sequence
+      steps:
+        - kind: connector
+          connector: chat
+          op: ask
+          args: { text: "fixedcor: publish the site?", correlation_id: "fixed-x", options: [Publish, Hold] }
+        - kind: wait
+          for: { type: chat.reply, filter: "payload.correlation_id == 'fixed-x'" }
+          timeout: 1h`,
+    });
+    await rig.boot();
+    const { run, message_id } = await rig.ask('fixedcor');
+    await rig.say(`answer ${String(message_id)} Publish`);
+    await rig.finished(1);
+    expect(lastToolResult(rig).content).toMatch(/"fixedcor".*chat: false/);
+    expect(await rig.events('chat.reply')).toEqual([]);
+    expect((await rig.api.getRun(run.id)).status).toBe('waiting');
+  });
+
+  it('leaves a run of the same chain that does not wait for the answer unmarked', async () => {
+    rig = new Rig({
+      script: answering,
+      tasks: `
+  - name: busy
+    trigger: { kind: manual }
+    action: { kind: shell, cmd: [sleep, "1"] }
+    emit:
+      - type: busy.done
+  - name: busy_guarded
+    trigger: { kind: event, type: busy.done }
+    chat: false
+    action: { kind: shell, cmd: [echo, "busy guarded"] }`,
+    });
+    await rig.boot();
+    const { run, message_id } = await rig.ask('approve');
+    const busy = await rig.api.run('busy', { correlation_id: run.correlation_id });
+    await rig.say(`answer ${String(message_id)} Publish`);
+    await rig.finished(1);
+    expect(lastToolResult(rig)).toMatchObject({ isError: false });
+    await until(async () => (await rig?.api.getRun(busy.run.id))?.status === 'succeeded');
+    await rig.settled();
+    const [done] = await rig.events('busy.done');
+    expect(done?.origin).toBeNull();
+    expect(await rig.runs('busy_guarded')).toHaveLength(1);
+  });
+
+  it("gives a connector's chat.reply chat's origin only for a chat run's ref from that run's connector", async () => {
+    const r = new Rig({ script: answering });
+    rig = r;
+    await r.boot();
+    await r.say('hello');
+    const [turn] = await r.finished(1);
+    const guarded = await r.ask('guarded');
+    const reply = async (source: string, ref: string, n: number): Promise<EventRecord> => {
+      const res = await r.api.emit({
+        type: 'chat.reply',
+        source,
+        dedup_key: `test:reply:${String(n)}`,
+        correlation_id: guarded.run.correlation_id,
+        payload: {
+          correlation_id: guarded.run.correlation_id,
+          approved: true,
+          choice: 'Publish',
+          text: 'Publish',
+          from: { id: 7, name: 'Miro', username: null },
+          message_id: guarded.message_id,
+          chat_id: '42',
+          answer_message_id: null,
+          ref,
+        },
+      });
+      if (res.status !== 'inserted') {
+        throw new Error('duplicate');
+      }
+      return res.event;
+    };
+    const own = await reply('chat', `chat:${turn?.id ?? ''}:toolu_9`, 1);
+    expect(own.origin).toBe('chat:assistant');
+    // The dispatcher's veto does the rest: the chat: false run keeps waiting.
+    await rig.settled();
+    expect((await rig.api.getRun(guarded.run.id)).status).toBe('waiting');
+    expect((await rig.events('chat.refused')).map((e) => e.payload)).toEqual([
+      expect.objectContaining({ task: 'guarded', run_id: guarded.run.id }),
+    ]);
+    // Another source, an unknown run, a run that is no chat run: no origin.
+    expect((await reply('api', `chat:${turn?.id ?? ''}:toolu_9`, 2)).origin).toBeNull();
+    expect((await reply('chat', 'chat:run_01NOPE:toolu_1', 3)).origin).toBeNull();
+    expect((await reply('chat', `chat:${guarded.run.id}:toolu_1`, 4)).origin).toBeNull();
+  });
+
+  it('refuses a forwarded message as the answer', async () => {
+    rig = new Rig({ script: answering });
+    await rig.boot();
+    const { message_id } = await rig.ask('approve');
+    await rig.say(`answer ${String(message_id)} Publish`, { forwarded: true });
+    await rig.finished(1);
+    expect(lastToolResult(rig).content).toMatch(/forwarded/);
+    expect(await rig.events('chat.reply')).toEqual([]);
+    // The model is told the message was forwarded.
+    const req = rig.model.converses[0]?.req;
+    expect(
+      (req === undefined ? [] : objects(req)).find((o) => o.from === 'person')?.forwarded,
+    ).toBe(true);
+  });
+
   it('offers no answer_question in an event turn', async () => {
     rig = new Rig({ script: answering, types: ['ops.alert'] });
     await rig.boot();
@@ -664,7 +808,7 @@ describe('answer_question across a restart', () => {
       isError: false,
       json: { answered: true, choice: 'Publish' },
     });
-    expect(await r.state('recorded')).toEqual(["Recorded Miro's answer: Publish"]);
+    expect(await r.state('recorded')).toEqual(["Recorded Miro (id 7)'s answer: Publish"]);
     await until(async () => (await r.api.getRun(run.id)).status === 'succeeded');
   });
 });

@@ -1049,7 +1049,7 @@ export class Executor {
     }
     const chatControl = this.chatControl(run, task);
     const chatAnswer = bindChatAnswer(
-      { store: this.store, config: this.config, connectors: this.connectors },
+      { store: this.store, bus: this.bus, config: this.config, connectors: this.connectors },
       run,
       task,
       chatControl,

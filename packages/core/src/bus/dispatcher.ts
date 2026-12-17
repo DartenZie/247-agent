@@ -317,6 +317,21 @@ export class Dispatcher {
     return { event_id: event.id, dispatched, runs, tasks, waiting_runs: waitingRuns };
   }
 
+  /**
+   * The pending waits `event` matches now, each with whether `chat: false` keeps the event
+   * from ending it (`runVetoesChat`, pinned or current definition). Pure, like `explain`:
+   * a `chat` run asks it about an event it is about to cause, before causing it.
+   */
+  matchingWaits(event: EventRecord): { run_id: string; task: string; vetoed: boolean }[] {
+    return this.pendingWaits()
+      .all.filter((w) => !expiredBy(w, event) && this.waitMatches(w, event, true))
+      .map((w) => ({
+        run_id: w.wait.run_id,
+        task: w.wait.task,
+        vetoed: this.waitVetoed(w.wait, event),
+      }));
+  }
+
   /** Why a matching task starts no run for the event, in the order `dispatchOnce` checks. */
   private skipReason(
     task: CompiledTask,

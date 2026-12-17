@@ -21,6 +21,12 @@ export const TAIL_QUESTIONS = 20;
 /** Characters of a question's text in the tail. */
 const QUESTION_CHARS = 2000;
 
+/**
+ * Connectors that said they cannot list questions (an older connector, or ops that leave it
+ * out): logged once per process and connector, not on every turn.
+ */
+const unsupportedLogged = new Set<string>();
+
 const NOT_USER_TURN =
   "this turn was not opened by a person's message to the assistant: no question can be answered in it";
 
@@ -81,6 +87,12 @@ const answerQuestion: ChatTool = defineChatTool({
         throw new ChatToolError(err.message);
       }
       if (err instanceof OutcomeUnknownError) {
+        if (t.action.run.attempt >= (t.action.attempts ?? 1)) {
+          // No attempt is left to repeat the call: say what is not known.
+          throw new ChatToolError(
+            `the chat did not reply, so it is not known whether the answer was recorded: ${errorMessage(err)}. Tell the person to look at the question in the chat, and to tap its button if it is still open.`,
+          );
+        }
         // The ref makes a repeat safe: the connector returns the first outcome.
         throw new Error(`answer got no reply; repeated with its ref: ${errorMessage(err)}`, {
           cause: err,
@@ -108,10 +120,16 @@ export const answering: ChatExtension = {
       const open = await port.openQuestions(turn.conversation.chat_id, ctx.signal);
       return { open_questions: open.slice(-TAIL_QUESTIONS).map((q) => shown(q, turn, ctx)) };
     } catch (err) {
-      ctx.log.warn('chat.questions_unavailable', {
-        connector: action.connector,
-        error: errorMessage(err),
-      });
+      const unsupported = err instanceof ChatAnswerError && err.reason === 'unsupported';
+      if (!unsupported || !unsupportedLogged.has(action.connector)) {
+        if (unsupported) {
+          unsupportedLogged.add(action.connector);
+        }
+        ctx.log.warn('chat.questions_unavailable', {
+          connector: action.connector,
+          error: errorMessage(err),
+        });
+      }
       return {};
     }
   },
