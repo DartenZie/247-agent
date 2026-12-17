@@ -1,7 +1,12 @@
 import { describe, expect, it } from 'vitest';
 
 import { chatEmitVerdict, chatStartVerdict, listsTask } from '../actions/chat-allow.js';
-import { chatAllowlistWarnings, chatEventTurnWarnings, checkChatAllowlists } from './crosscheck.js';
+import {
+  chatAllowlistWarnings,
+  chatConfirmWarnings,
+  chatEventTurnWarnings,
+  checkChatAllowlists,
+} from './crosscheck.js';
 import { TasksFile, type TaskConfig } from './schema.js';
 
 const shell = { kind: 'shell', cmd: ['true'] };
@@ -58,6 +63,137 @@ describe('checkChatAllowlists', () => {
     expect(checkChatAllowlists(t.slice(0, 1), t)).toEqual([]);
     expect(checkChatAllowlists(t.slice(0, 1), t.slice(0, 1))).toEqual([
       { path: 'tasks[0].action.tasks[0]', message: 'unknown task "deploy"' },
+    ]);
+  });
+});
+
+describe('chatAllowlistWarnings: confirm (#320)', () => {
+  it('warns about a confirm entry that names no task chat may start', () => {
+    const t = TasksFile.parse({
+      tasks: [
+        {
+          name: 'assistant',
+          trigger: { kind: 'event', type: 'chat.message' },
+          retry: { attempts: 2 },
+          action: {
+            kind: 'chat',
+            connector: 'tg',
+            tasks: ['deploy', 'report_*'],
+            confirm: ['deploy', 'report_*', 'wipe', 'unlisted', 'nothing_*', 'helper'],
+          },
+        },
+        {
+          name: 'helper',
+          trigger: { kind: 'event', type: 'chat.message' },
+          retry: { attempts: 2 },
+          action: { kind: 'chat', connector: 'tg' },
+        },
+        { name: 'deploy', trigger: { kind: 'manual' }, action: shell },
+        { name: 'report_daily', trigger: { kind: 'manual' }, action: shell },
+        { name: 'unlisted', trigger: { kind: 'manual' }, action: shell },
+        { name: 'wipe', trigger: { kind: 'manual' }, action: shell, chat: false },
+      ],
+    }).tasks;
+    expect(chatAllowlistWarnings(t, t)).toEqual(
+      ['wipe', 'unlisted', 'nothing_*', 'helper'].map((entry, k) => ({
+        path: `tasks[0].action.confirm[${String(k + 2)}]`,
+        task: 'assistant',
+        message: `"${entry}" in confirm names no task chat may start, through run_task or an event it may publish (not a chat task, no chat: false): it does nothing`,
+      })),
+    );
+  });
+
+  it('counts a task an event chat may publish starts as one confirm names', () => {
+    const t = TasksFile.parse({
+      tasks: [
+        {
+          name: 'assistant',
+          trigger: { kind: 'event', type: 'chat.message' },
+          retry: { attempts: 2 },
+          action: {
+            kind: 'chat',
+            connector: 'tg',
+            tasks: ['deploy'],
+            events: ['wipe.*'],
+            confirm: ['wipe'],
+          },
+        },
+        { name: 'deploy', trigger: { kind: 'manual' }, action: shell },
+        { name: 'wipe', trigger: { kind: 'event', type: 'wipe.requested' }, action: shell },
+      ],
+    }).tasks;
+    expect(chatAllowlistWarnings(t, t)).toEqual([]);
+  });
+});
+
+describe('chatConfirmWarnings (#320)', () => {
+  const t = TasksFile.parse({
+    tasks: [
+      {
+        name: 'assistant',
+        trigger: { kind: 'event', type: 'chat.message' },
+        retry: { attempts: 2 },
+        action: {
+          kind: 'chat',
+          connector: 'tg',
+          tasks: ['prepare', 'deploy'],
+          events: ['ops.*', 'note.added'],
+          confirm: ['deploy', 'wipe', 'closed'],
+        },
+      },
+      // Chat may start it without a tap; its emit starts deploy, which needs one.
+      {
+        name: 'prepare',
+        trigger: { kind: 'manual' },
+        action: shell,
+        emit: [{ type: 'deploy.requested' }],
+      },
+      { name: 'deploy', trigger: { kind: 'event', type_any: ['deploy.requested'] }, action: shell },
+      // An event chat may publish (ops.*) starts it: emit_event refuses that event.
+      { name: 'wipe', trigger: { kind: 'event', type: 'ops.wipe' }, action: shell },
+      // chat: false closes every path, so neither warning is about it.
+      {
+        name: 'closed',
+        trigger: { kind: 'event', type: 'ops.close' },
+        action: shell,
+        chat: false,
+      },
+      // Started by an event chat may publish, without a tap: its outcome starts wipe.
+      { name: 'noter', trigger: { kind: 'event', type: 'note.added' }, action: shell },
+      {
+        name: 'after_note',
+        trigger: { kind: 'event', type: 'task.noter.succeeded' },
+        action: shell,
+      },
+    ],
+  }).tasks;
+
+  it('warns where chat reaches a task under confirm without a tap, and where emit_event cannot', () => {
+    const out = chatConfirmWarnings(t, t);
+    expect(out).toEqual([
+      {
+        path: 'tasks[0].action.events[0]',
+        task: 'assistant',
+        message:
+          '"ops.*" matches ops.wipe, the trigger of task "wipe" in confirm: emit_event publishes no such event unless the filter leaves "wipe" out; list narrower types',
+      },
+      {
+        path: 'tasks[0].action.confirm[0]',
+        task: 'assistant',
+        message:
+          'task "deploy" in confirm also starts on deploy.requested, which task "prepare" publishes, and chat may start "prepare" without a tap: that path asks nothing. Give "deploy" chat: false to close every path from chat',
+      },
+    ]);
+  });
+
+  it('does not warn when the one step is a task under confirm itself', () => {
+    const narrowed = t.map((task) =>
+      task.name === 'assistant' && task.action.kind === 'chat'
+        ? { ...task, action: { ...task.action, confirm: ['deploy', 'prepare', 'wipe', 'closed'] } }
+        : task,
+    );
+    expect(chatConfirmWarnings(narrowed, narrowed).map((w) => w.path)).toEqual([
+      'tasks[0].action.events[0]',
     ]);
   });
 });

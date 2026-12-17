@@ -106,6 +106,7 @@ const REASONS: Record<NonNullable<TaskMatch['reason']>, string> = {
   depth: 'depth',
   chat_veto: 'chat veto',
   chat_loop: 'chat loop guard',
+  chat_confirm: 'needs a tap (confirm)',
   paused: 'paused',
   overlap: 'overlap',
   chain_runs: 'chain_runs',

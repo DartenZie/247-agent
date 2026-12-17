@@ -29,6 +29,7 @@ import type {
 import type { EventRecord, JsonValue } from '../store/types.js';
 import { validateTypePattern } from '../config/validators.js';
 import { CORE_EVENT_NAMESPACES, coreOnlyPattern } from './chat-allow.js';
+import { ChatConfirmTimeout } from './chat-confirm.js';
 import {
   ChatBudget,
   chatCallSettings,
@@ -117,6 +118,22 @@ export const ChatAction = z
     events: z.array(z.string().min(1)).optional(),
     /** How long `run_task` waits for the run it started to end before it reports it running. */
     wait: ChatWait.optional(),
+    /**
+     * Task name patterns, as in `tasks`, that `run_task` starts only after a person taps the
+     * tap-only question the daemon posts (`chat-confirm.ts`). None by default.
+     */
+    confirm: z
+      .array(
+        z.string().superRefine((p, ctx) => {
+          const problem = validateNamePattern(p);
+          if (problem !== null) {
+            ctx.addIssue({ code: 'custom', message: problem });
+          }
+        }),
+      )
+      .optional(),
+    /** How long the confirmation question waits for its tap; `CONFIRM_TIMEOUT` (5m) when unset. */
+    confirm_timeout: ChatConfirmTimeout.optional(),
     /**
      * Skill directories (`SKILL.md` with `name` and `description`), relative to the config
      * directory or absolute: the model loads one when a message needs it (`chat-skills.ts`).

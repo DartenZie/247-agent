@@ -92,7 +92,10 @@ events after the `dispatch` cursor:
    (default 32) drop it (`drop('depth')`) and start no run; else
    match tasks; skip a task with `chat: false` when the event has an origin
    (`refuse`); skip a `chat` task on an event that must open no turn (`chatLoopReason`,
-   `task.skipped_chat_loop`, see [Chat origin and the veto](#chat-origin-and-the-veto)); for a `cron.tick` with `overlap: skip`, skip while the task has a run
+   `task.skipped_chat_loop`, see [Chat origin and the veto](#chat-origin-and-the-veto));
+   skip a task the `confirm` of a chat task names on an event that chat task published
+   from a turn (`chatConfirmReason`, `task.skipped_chat_confirm`, see
+   [chat-action.md](chat-action.md#confirmation)); for a `cron.tick` with `overlap: skip`, skip while the task has a run
    in `queued`, `running` or `waiting` (`cron.skipped_overlap`); skip a task listed in
    `task_pauses` (`task.skipped_paused`), read once per batch; insert a `queued` run
    with `INSERT OR IGNORE` on `UNIQUE(task, event_id)`, unless the event's chain has

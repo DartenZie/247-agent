@@ -60,7 +60,8 @@ function fakeRelease(version = '9.9.9', releaseTarget = target): string {
   return tarball;
 }
 
-describe.skipIf(process.platform === 'win32')('install.sh', () => {
+// Each case runs the installer and tar for real: about a second, several on a loaded machine.
+describe.skipIf(process.platform === 'win32')('install.sh', { timeout: 30_000 }, () => {
   it('installs a tree other users can run from a closed tarball under a restrictive umask', () => {
     const prefix = join(root, 'opt', '247-agent');
     const run = spawnSync(
@@ -206,7 +207,17 @@ describe.skipIf(process.platform === 'win32')('install.sh', () => {
     const missing = join(root, 'none.tar.gz');
     const run = spawnSync(
       'sh',
-      [script, '--from', missing, '--prefix', join(root, 'opt', '247-agent'), '--no-service'],
+      [
+        script,
+        '--from',
+        missing,
+        '--prefix',
+        join(root, 'opt', '247-agent'),
+        // The default, /usr/local/bin, needs sudo, which a container may not have.
+        '--bin-dir',
+        join(root, 'bin'),
+        '--no-service',
+      ],
       { encoding: 'utf8', env: { ...process.env, PATH: `${shims}:${process.env.PATH ?? ''}` } },
     );
     // It gets as far as reading the tarball.

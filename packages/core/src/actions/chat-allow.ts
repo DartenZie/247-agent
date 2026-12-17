@@ -27,7 +27,8 @@ export const CHAT_START_REFUSALS = ['not_allowed', 'chat_task', 'vetoed', 'pause
 export type ChatStartRefusal = (typeof CHAT_START_REFUSALS)[number];
 
 export type ChatStartVerdict =
-  | { readonly ok: true }
+  /** `confirm`: it starts only after a person taps the confirmation question (#320). */
+  | { readonly ok: true; readonly confirm?: true }
   | { readonly ok: false; readonly reason: ChatStartRefusal; readonly message: string };
 
 export interface ChatStartQuestion {
@@ -43,6 +44,12 @@ export interface ChatStartQuestion {
   lookup(name: string): TaskConfig | undefined;
   /** Whether the task is paused now. */
   paused(name: string): boolean;
+  /**
+   * The `confirm` lists, the pinned one and the current one: a task any of them names
+   * starts only after a tap, so a reload that adds a task applies at once and one that
+   * removes it waits for the next turn.
+   */
+  readonly confirm?: readonly (readonly string[])[] | undefined;
 }
 
 /** The message for a task that is unlisted or unknown: the same for both. */
@@ -81,7 +88,9 @@ export function chatStartVerdict(q: ChatStartQuestion): ChatStartVerdict {
       message: `task "${q.task}" is paused: a person can resume it with oa tasks resume ${q.task}`,
     };
   }
-  return { ok: true };
+  return (q.confirm ?? []).some((l) => listsTask(l, q.task))
+    ? { ok: true, confirm: true }
+    : { ok: true };
 }
 
 /**

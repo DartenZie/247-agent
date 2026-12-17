@@ -17,6 +17,7 @@ import {
   type CompiledTask,
 } from './matcher.js';
 import { chatLoopReason } from './chat-loop.js';
+import { chatConfirmReason } from './chat-confirm-guard.js';
 import { chatVetoes, runVetoesChat } from './origin.js';
 import { publishEvent, type PublishResult } from './publish.js';
 
@@ -332,6 +333,24 @@ export class Dispatcher {
       }));
   }
 
+  /**
+   * The tasks of the active configuration a dispatch of `event` (not stored yet) would
+   * start as far as the event decides: the trigger's type and filter take it, chat does not
+   * veto it, and the chat loop guard lets it through. A pause and the limits are not asked:
+   * they hold only now. Pure. The acting port asks it before it publishes, in the same
+   * synchronous step as the publish and the drain, so both see this configuration.
+   */
+  wouldStart(event: EventRecord): string[] {
+    return this.config.tasks
+      .filter(
+        (task) =>
+          task.explain(event).matched &&
+          !chatVetoes(task.config, event) &&
+          chatLoopReason(this.store, this.config, task.config, event) === undefined,
+      )
+      .map((task) => task.name);
+  }
+
   /** Why a matching task starts no run for the event, in the order `dispatchOnce` checks. */
   private skipReason(
     task: CompiledTask,
@@ -353,6 +372,10 @@ export class Dispatcher {
     const loop = chatLoopReason(this.store, this.config, task.config, event);
     if (loop !== undefined) {
       return { reason: 'chat_loop', detail: loop };
+    }
+    const confirm = chatConfirmReason(this.config, task.name, event);
+    if (confirm !== undefined) {
+      return { reason: 'chat_confirm', detail: confirm };
     }
     const pausedAt = this.store.pauses.pausedAt(task.name);
     if (pausedAt !== undefined) {
@@ -663,6 +686,16 @@ export class Dispatcher {
               event_id: event.id,
               event_type: event.type,
               reason: loop,
+            });
+            continue;
+          }
+          const confirm = chatConfirmReason(this.config, task.name, event);
+          if (confirm !== undefined) {
+            this.log.info('task.skipped_chat_confirm', {
+              task: task.name,
+              event_id: event.id,
+              event_type: event.type,
+              reason: confirm,
             });
             continue;
           }
