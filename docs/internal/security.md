@@ -284,6 +284,20 @@ person can read and delete with `oa state`
 task's `state_updates` into `chat_notes_*`, so no task template writes an event's text
 there. Other writers of state remain: a connector can write any namespace through the
 core socket (`putState`), and anyone with the API socket can, as with all state.
+## What a chat skill can read
+
+A `chat` action's `skills` are read by the daemon itself, outside any sandbox, and what
+they hold reaches the model. A skill is the author's text, followed as instructions, but
+it grants nothing: no tool, no permission, no budget. Reading is confined to the real
+directory of a listed skill: a link, `..` or an absolute path never leads out. The
+daemon's own files (`skillProtectedPaths`: the `protectedPaths()` set, the database's
+journals, the configuration directory, the tasks files, the manifests, `work_dir`, the
+credentials directory) are refused as written and as their targets, and by identity, so a
+hard link or another spelling of one does not reach them either. A listed directory that
+is or holds one of them, lies in a protected directory or is a kernel file system gives no
+skill, and `oa validate`, a start and a reload refuse it. A file the daemon does not know,
+such as an environment file beside a unit, is protected only by not being listed. The
+checks and the race they close are in [`chat-action.md`](chat-action.md#skills).
 
 ## Invariants a change must keep
 
@@ -291,8 +305,8 @@ core socket (`putState`), and anyone with the API socket can, as with all state.
 - A secret value reaches exactly the process or call that named it, once, and is never
   written to the store, a log, an event, a transcript or an error message. No child of
   the daemon inherits the daemon's environment unfiltered.
-- The protected set stays masked in every sandbox; a new daemon file that holds state
-  or a credential is added to `protectedPaths()`.
+- The protected set stays masked in every sandbox and out of every chat skill; a new
+  daemon file that holds state or a credential is added to `protectedPaths()`.
 - Only `acp` manifests take `sandbox`; `config` is refused on them; no `acp` connector
   gets the core socket.
 - A wildcard allowlist entry never resolves to a non-public address; an added entry

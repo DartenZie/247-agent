@@ -20,6 +20,7 @@ import {
   type ProviderConfigParsed,
 } from '../llm/config.js';
 import type { PricingTable } from '../llm/pricing.js';
+import { checkSkillDirs, skillDirWarnings } from '../skills/skills.js';
 import type { ConnectorConfig } from './connector.js';
 import type { ConfigIssue } from './load.js';
 import type { RetryConfig, TaskConfig } from './schema.js';
@@ -170,6 +171,8 @@ export interface ChatCheckContext extends LlmCheckContext {
   defaultRetry: RetryConfig;
   /** The manifests; undefined when they are not at hand (one failed to load), so not checked. */
   manifests?: readonly ConnectorConfig[] | undefined;
+  /** What no skill directory may hold (`skillProtectedPaths`); none when omitted. */
+  protected?: readonly ProtectedPath[] | undefined;
 }
 
 /** The tool-use providers: only the Anthropic adapter has `converse`. */
@@ -178,8 +181,10 @@ const TOOL_USE_TYPES: readonly string[] = ['anthropic'];
 /**
  * A `chat` task (docs/internal/chat-action.md) that the tasks file alone cannot judge: its
  * provider exists and is of a type with tool use, its model has a price, its `system_file`
- * exists under the config directory, its retry policy (its own or `defaults.retry`) has at
- * least 2 attempts, and its connector is a process `stdio` connector that allows `send`.
+ * exists under the config directory, its `skills` are skill directories that hold none of
+ * the protected paths and have distinct names (`checkSkillDirs`), its retry policy (its own
+ * or `defaults.retry`) has at least 2 attempts, and its connector is a process `stdio`
+ * connector that allows `send`.
  * Run at daemon start, on reload and by `oa validate agent.yaml`.
  */
 export function checkChatTasks(tasks: readonly TaskConfig[], ctx: ChatCheckContext): ConfigIssue[] {
@@ -221,6 +226,15 @@ export function checkChatTasks(tasks: readonly TaskConfig[], ctx: ChatCheckConte
         issues.push(issue);
       }
     }
+    if (a.skills !== undefined) {
+      issues.push(
+        ...checkSkillDirs(
+          a.skills,
+          { configDir: ctx.configDir, protected: ctx.protected ?? [] },
+          at('skills'),
+        ),
+      );
+    }
     if (task.retry === undefined && ctx.defaultRetry.attempts < 2) {
       issues.push({
         path: `tasks[${String(i)}].retry`,
@@ -246,6 +260,24 @@ export function checkChatTasks(tasks: readonly TaskConfig[], ctx: ChatCheckConte
     }
   });
   return issues;
+}
+
+/**
+ * Warnings, not errors, about a `chat` task's `skills`: a description longer than the
+ * index shows (`skillDirWarnings`). Run by `oa validate agent.yaml` and logged by the core.
+ */
+export function chatSkillWarnings(
+  tasks: readonly TaskConfig[],
+  ctx: { configDir: string; protected: readonly ProtectedPath[] },
+): ConfigIssue[] {
+  return tasks.flatMap((task, i) =>
+    task.action.kind === 'chat' && task.action.skills !== undefined
+      ? skillDirWarnings(task.action.skills, ctx, `tasks[${String(i)}].action.skills`).map((w) => ({
+          ...w,
+          task: task.name,
+        }))
+      : [],
+  );
 }
 
 /**

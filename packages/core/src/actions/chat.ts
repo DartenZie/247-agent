@@ -19,6 +19,7 @@ import type {
   ToolDefinition,
 } from '../llm/types.js';
 import { redact, redactions } from '../secrets/redact.js';
+import { MAX_SKILLS } from '../skills/skills.js';
 import type {
   ConversationEntry,
   ConversationRecord,
@@ -88,6 +89,11 @@ export const ChatAction = z
     context: ChatContext.optional(),
     messages: ChatMessages.optional(),
     /**
+     * Skill directories (`SKILL.md` with `name` and `description`), relative to the config
+     * directory or absolute: the model loads one when a message needs it (`chat-skills.ts`).
+     */
+    skills: z.array(z.string().min(1)).max(MAX_SKILLS).optional(),
+    /**
      * The tools the model is offered, by name; absent: every tool the extensions offer. A
      * name no extension registers fails validation (`checkChatTask` in `config/schema.ts`).
      */
@@ -119,12 +125,13 @@ export const ChatAction = z
       ['messages.failure', a.messages?.failure],
       ['messages.refusal', a.messages?.refusal],
       ['messages.cut', a.messages?.cut],
+      ...(a.skills ?? []).map((d, i): [string, string] => [`skills.${String(i)}`, d]),
     ];
     for (const [path, value] of statics) {
       if (value?.includes('${') === true) {
         ctx.addIssue({
           code: 'custom',
-          path: path.split('.'),
+          path: path.split('.').map((p) => (/^\d+$/.test(p) ? Number(p) : p)),
           message: 'a chat action is static: nothing in it is rendered, so it cannot hold ${…}',
         });
       }

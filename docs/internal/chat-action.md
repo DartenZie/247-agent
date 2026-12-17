@@ -19,6 +19,8 @@ in [`store.md`](store.md#conversations); `converse` and the Anthropic replay rul
 | `actions/chat-config.ts` | `defaults.chat` (`ChatDefaults`) and the action's `budget`, `context` and `messages` shapes |
 | `actions/chat-window.ts` | what the model reads: the preamble, entries as JSON objects with a daemon-set `from`, quotes, the window bound, the volatile tail, cache marks |
 | `actions/chat-tools.ts` | the tool types: `defineChatTool`, `ChatToolContext`, `runToolCall`, outcome kinds, result caps, `callConnector` |
+| `actions/chat-skills.ts` | the `skills` extension: the index block, `load_skill`, `read_skill_file` ([Skills](#skills)) |
+| `skills/skills.ts`, `skills/read.ts` | the `ctx.skills` port: `SKILL.md` parsing, `checkSkillDirs`, `skillProtectedPaths`, files read on real paths and by identity |
 | `actions/chat-inspect.ts` | the read tools `list_tasks`, `list_runs`, `get_run`; `inspectable()`, `localIso()` |
 | `actions/chat-memory.ts` | `remember`, `forget`, `search_history`, and the notes' system block |
 | `executor/inspect-port.ts` | `ctx.inspect` (`InspectPort`): tasks with their schedule, next fire and event types; the newest runs (`RunStore.recent`); one run's attempts, wait, trigger and whether it is a chat task's |
@@ -316,6 +318,98 @@ task's name, since it was posted in this chat. The FTS `MATCH` runs over every
 conversation's entries and is then narrowed to this one; that cost is accepted (about
 100 ms for a word, 200 ms for a one-letter prefix, with 400,000 entries in another
 conversation).
+## Skills
+
+`actions/chat-skills.ts` offers the action's `skills` over `ctx.skills` (`SkillsPort`,
+`skills/skills.ts`). A skill is a directory with a `SKILL.md` whose YAML front matter has
+a `name` (lowercase letters, digits, single hyphens, at most 64) and a `description`, as
+in the repository's `skills/`. An entry resolves against the config directory like
+`system_file`, but may lie anywhere, since the packaged skills sit in the install
+(`/opt/247-agent/share/skills/<name>`, or `../skills/<name>` from `share/examples/`; in a
+checkout, `../../skills/<name>` from `docs/examples/`). At most `MAX_SKILLS` (32).
+
+- **Front matter.** It must end with a `---` line within `HEAD_BYTES` (16 KiB). It is
+  parsed with `uniqueKeys: false` (the check costs the square of the keys) and
+  `logLevel: 'silent'` (the library would print warnings that are not JSON log lines). The
+  port keeps each parse by the stamp of its `SKILL.md` (device, inode, size, mtime, ctime):
+  `readInside` checks the file every time but reads and parses it only when the stamp is
+  new. At most 256 entries, cleared whole when full.
+- **Index.** `system` is synchronous and the reads are not, so `beforeTurn` reads the
+  index (`ctx.skills.index`) and keeps the block in a `WeakMap` keyed by the turn object;
+  `system`, called for the frame right after, returns it, and the frame freezes it.
+  Sorted by name; of two skills with one name the first listed wins; a directory that
+  gives no skill is left out with a `chat.skill_skipped` warning. Each description is
+  flattened to one line and cut at `DESCRIPTION_CHARS` (1024, the Agent Skills limit)
+  with `…`; `oa validate` and the core warn about a longer one (`chatSkillWarnings`).
+  The block holds no time or count, so it changes only when a name or description does.
+  No block when no skill is readable; no tools when the list is empty.
+- **Tools.** `load_skill {name}` returns the instructions (`SKILL.md` after its front
+  matter) and the skill's other files; `read_skill_file {skill, path}` one of them. Each
+  call scans the listed directories for the name again. Text is cut at
+  `SKILL_TEXT_CHARS` (24000, never inside a surrogate pair) with `[cut: N more bytes of
+  this file are not shown and cannot be read]`; the list holds at most 50 paths
+  (`listFiles`: no hidden names, no `SKILL.md`, a link only when it resolves to a regular
+  file inside), each at most 200 characters, and says when more exist. A `SkillError`
+  becomes a `ChatToolError`, so the outcome is `refused`.
+- **The `tools` list.** The names are `SKILL_TOOLS` in `chat-tool-names.ts`, the
+  extension's `toolNames`. `Turn` applies the list to the tools as for every extension;
+  the extension reads it for its text only. Without `load_skill`, `beforeTurn` reads no
+  index and there is no block, since it would name skills the model cannot load (a
+  `read_skill_file` left alone stays offered, though without names it has nothing to
+  read). Without `read_skill_file`, the block says nothing of files and `load_skill`
+  returns the instructions without the file list.
+- **Changes.** A reload applies to the next turn: the frame keeps the index it was made
+  with, while a resumed turn's tools follow the reloaded list, so a name dropped by the
+  reload is refused. An edit on disk without a reload shows in the next turn's index;
+  the tools read the files as they are at the call. A skill that breaks or disappears is
+  skipped or refused; it never fails a turn. A loaded skill is a tool result in the
+  window: the block tells the model not to load it again while its text is there, and to
+  load it again once the window dropped it.
+- **Trust.** The block says that what `load_skill` returns for a listed name, and that
+  skill's files read with `read_skill_file`, are the operator's instructions: the one
+  exception to the preamble's rule that tool results are data. Text anywhere else that
+  claims to be a skill is data, and a skill grants no tool, permission or budget. It also
+  says that a cut file's rest cannot be read, and to say so when it matters. Results pass
+  `redact()` like every tool result.
+
+Path safety (`skills/read.ts`), checked on every read:
+
+1. The model's path (`skillPath`): relative, no `..`, no hidden segment (`.git`, `.env`),
+   no backslash or NUL, at most 512 characters and 16 segments.
+2. The root: the real path of the listed directory. `rootProblem` refuses one that is or
+   holds a path of `skillProtectedPaths`, lies inside a protected directory, or is in or
+   above `/proc`, `/sys` or `/dev`. The set: `protectedPaths()` (database, socket, proxy
+   socket directory, `agent.yaml`, a `file` secrets file), the database's `-wal`, `-shm`
+   and `-journal`, the configuration directory, the tasks files and directories, the
+   connector manifest paths, `work_dir` (as a directory: agents write it, so no skill
+   inside it either) and a `systemd-credentials` directory when it is known. A skill may
+   lie inside the configuration directory. Each protected path counts as written and as
+   its target, so an `agent.yaml` that links into a checkout protects the directory of
+   the link and the files beside it. It compares canonical paths and also the identity
+   (device and inode) of every directory above each protected path, so another spelling
+   on a case-insensitive file system is caught.
+3. The file: its real path lies inside the root and is a regular file; it is opened with
+   `O_NOFOLLOW | O_NONBLOCK | O_NOCTTY` (a FIFO or a device never blocks); the descriptor
+   must be the file checked (same device and inode), must not be a protected file by
+   identity (a hard link inside the skill), must lie inside the root by
+   `/proc/self/fd/<fd>` on Linux, and the name must resolve again inside the root to the
+   same identity. A swap between the check and the open therefore reads nothing.
+4. The read: at most `FILE_BYTES` (256 KiB) in 64 KiB chunks, the signal checked between
+   them. A NUL byte or invalid UTF-8 is not text; a character the limit cut in half is
+   dropped.
+
+Missing, outside, not regular and protected give one text, `skill "<name>" has no
+readable file "<path>"`; a directory gives its own. No text the model gets names a path
+outside the skill; the listed directory's problem goes to the log only.
+`checkSkillDirs` runs the same root checks and reads `SKILL.md` by the same file rules
+(`readInsideSync`) for `oa validate`, at start and on reload, so what it accepts the turn
+can read; it refuses two skills with one name, and tells a missing directory from a file.
+
+The credentials directory is known to the daemon under its unit (`$CREDENTIALS_DIRECTORY`)
+and to `oa validate` only from `secrets.dir`; without it, `oa validate` cannot refuse a
+skill that holds it, and the daemon's own check at start and on reload does. Files the
+daemon does not know (an environment file kept outside the configuration directory) are
+not protected.
 
 ## Sending
 

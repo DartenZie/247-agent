@@ -90,7 +90,8 @@ const DEFAULT_PATH = '/usr/local/bin:/usr/bin:/bin';
 export function isInsidePath(dir: string, target: string): boolean {
   const base = resolve(dir);
   const t = resolve(target);
-  return t === base || t.startsWith(base + sep);
+  // `/` already ends with the separator: everything is inside it.
+  return t === base || t.startsWith(base.endsWith(sep) ? base : base + sep);
 }
 
 /**
