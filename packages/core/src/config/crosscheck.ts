@@ -272,9 +272,10 @@ export function chatSkillWarnings(
 ): ConfigIssue[] {
   return tasks.flatMap((task, i) =>
     task.action.kind === 'chat' && task.action.skills !== undefined
-      ? skillDirWarnings(task.action.skills, ctx, `tasks[${String(i)}].action.skills`).map(
-          (w) => ({ ...w, task: task.name }),
-        )
+      ? skillDirWarnings(task.action.skills, ctx, `tasks[${String(i)}].action.skills`).map((w) => ({
+          ...w,
+          task: task.name,
+        }))
       : [],
   );
 }
