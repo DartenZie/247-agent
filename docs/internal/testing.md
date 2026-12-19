@@ -74,6 +74,7 @@ source, so a manifest can say `exec: [node, packages/core/test/fixtures/fake-ema
 | `fake-email.ts` | the email connector: `fetch_new` from `config.mails`, `mark_read` |
 | `fake-ftp.ts` | the ftp connector: the seven ops over an in-memory tree from `config.files` |
 | `fake-chat.ts` | the chat connector: `send` records to state, `ask` answers itself after `delay_ms` with a `chat.reply`, `typing` does nothing; `emit_sent: true` adds `chat.sent`, `split_at: <n>` splits with the real splitter, `auto_reply: false` leaves questions open, `fail_send_after_parts: <n>` posts the first n parts of a `send` and then throws, `allowed_chat_ids` and `ref` behave as on the real connector; every call is logged in the `calls` state key (read the file) |
+| `fake-stag.ts` | the stag connector: the six read ops over IS/STAG beans in `config` (`user`, `terms`, `subjects`, `schedule`, `grades`, `works`, `period`, `now`), flattened by the real `connectors/stag/src/normalize.ts`; a `terms`, `grades` or `works` state key replaces the configured list while the daemon runs; every call is logged in the `calls` state key |
 | `fake-mcp.ts` | a generic MCP server with scripted tools |
 | `fake-plain.ts` | a connector that only emits |
 | `fake-acp.ts` | an ACP agent scripted by markers in the prompt (`[[run: …]]`, `[[edit: …]]`, `[[write: path "text"]]`, `[[result: {…}]]`, `[[cost: …]]`, `[[tools: N]]`, `[[slow: ms]]`, `[[refuse]]`, `[[crash]]`, `[[mcp: …]]` and more; read the file) |
@@ -106,8 +107,8 @@ connector, then scans every run record and every file the daemon wrote (the data
 with its WAL, the log, the sync trees) for the servers' passwords and tokens. Chat is
 Matrix on Synapse (Telegram has no server to run); email is GreenMail with Dovecot as
 a STARTTLS proxy; ftp is atmoz/sftp built at a pinned commit, vsftpd FTP and vsftpd
-FTPS; webhook needs no server. GitHub and Jira have no rig: their services cannot run
-in a container, so their ops are covered by unit tests against a fake API. One run per
+FTPS; webhook needs no server. GitHub, Jira and IS/STAG have no rig: their services
+cannot run in a container, so their ops are covered by unit tests against a fake API. One run per
 host (a lock in `$TMPDIR`); a killed run's daemon and servers are cleaned up by the
 next run. `test/smoke/connectors/README.md` describes each module's checks and the
 `rig` API a module uses.

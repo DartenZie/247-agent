@@ -43,7 +43,7 @@ const files = changedFiles();
 const has = (re) => files.filter((f) => re.test(f) && !f.endsWith('.md'));
 
 // Connectors that have a smoke rig: connectors/<name>/test/smoke/smoke.mjs.
-const smokeConnectors = ['chat', 'email', 'ftp', 'github', 'jira', 'webhook'].filter((n) =>
+const smokeConnectors = ['chat', 'email', 'ftp', 'github', 'jira', 'stag', 'webhook'].filter((n) =>
   existsSync(join(root, 'connectors', n, 'test', 'smoke', 'smoke.mjs')),
 );
 
@@ -139,7 +139,7 @@ gap(
     (f) => !/\.test\.ts$/.test(f),
   ),
 );
-for (const name of ['chat', 'email', 'ftp', 'github', 'jira', 'webhook'].filter(
+for (const name of ['chat', 'email', 'ftp', 'github', 'jira', 'stag', 'webhook'].filter(
   (n) => !smokeConnectors.includes(n),
 )) {
   gap(

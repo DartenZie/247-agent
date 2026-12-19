@@ -19,6 +19,7 @@ const PROGRAMS = {
   'connector-webhook': 'connectors/webhook/src/main.ts',
   'connector-github': 'connectors/github/src/main.ts',
   'connector-jira': 'connectors/jira/src/main.ts',
+  'connector-stag': 'connectors/stag/src/main.ts',
 };
 
 const BANNER = [

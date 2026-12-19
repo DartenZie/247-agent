@@ -1,0 +1,18 @@
+# The built-in poller over the stag connector (stag.yaml): every 15 minutes it reads the
+# exam terms of the student's subjects and emits `stag.exam_term_changed` for every term
+# it has not seen in this form. The key is `<term id>@<hash>`, where the hash covers the
+# date, the times, the room, the registration window and the cancellation, so a new term,
+# a moved one, a new window or a cancelled one is news; a change in occupancy is not.
+# Seen keys: GET /v1/state/stag_exam_terms/seen.
+name: stag_exam_terms
+builtin: poller
+config:
+  schedule: "*/15 * * * *"
+  tz: Europe/Prague
+  connector: stag
+  op: list_exam_terms
+  items: "terms"
+  item_key: "key"
+  event: stag.exam_term_changed
+  first_run: skip          # terms that exist at install time are not news
+  keep: 2000

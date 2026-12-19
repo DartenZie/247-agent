@@ -1,0 +1,50 @@
+{
+  "source": "synthesized: shape from the IS/STAG OpenAPI schema (stag-ws.zcu.cz/ws/services/rest2/openapi.json, WSPredmetStudentaListBean) and the service documentation; invented data, no real person",
+  "service": "predmety/getPredmetyByStudent",
+  "query": {
+    "stagUser": "A99B0001P",
+    "osCislo": "A99B0001P",
+    "rok": "2026",
+    "semestr": "ZS",
+    "lang": "cs"
+  },
+  "status": 200,
+  "content_type": "application/json;charset=UTF-8",
+  "body": {
+    "predmetStudenta": [
+      {
+        "zkratka": "UPS",
+        "nazev": "Úvod do počítačových sítí",
+        "katedra": "KIV",
+        "rok": "2026",
+        "kredity": 6,
+        "uznano": "N",
+        "statut": "A",
+        "stavAbsolvovani": "N",
+        "typZk": "Zkouška"
+      },
+      {
+        "zkratka": "PIA",
+        "nazev": "Programování internetových aplikací",
+        "katedra": "KIV",
+        "rok": "2026",
+        "kredity": 5,
+        "uznano": "N",
+        "statut": "B",
+        "stavAbsolvovani": "N",
+        "typZk": "Zápočet"
+      },
+      {
+        "zkratka": "MA2",
+        "nazev": "Matematická analýza 2",
+        "katedra": "KMA",
+        "rok": "2026",
+        "kredity": 6,
+        "uznano": "A",
+        "statut": "A",
+        "stavAbsolvovani": "S",
+        "typZk": "Zkouška"
+      }
+    ]
+  }
+}

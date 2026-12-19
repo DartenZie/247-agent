@@ -1,0 +1,220 @@
+{
+  "source": "synthesized: shape from the IS/STAG OpenAPI schema (stag-ws.zcu.cz/ws/services/rest2/openapi.json, WSRozvrhBean) and the service documentation; invented data, no real person",
+  "service": "rozvrhy/getRozvrhByStudent",
+  "query": {
+    "stagUser": "A99B0001P",
+    "osCislo": "A99B0001P",
+    "rok": "2026",
+    "semestr": "ZS",
+    "lang": "cs"
+  },
+  "status": 200,
+  "content_type": "application/json;charset=UTF-8",
+  "body": {
+    "rozvrhovaAkce": [
+      {
+        "roakIdno": 500002,
+        "nazev": "Úvod do počítačových sítí",
+        "katedra": "KIV",
+        "predmet": "UPS",
+        "statut": "A",
+        "ucitIdno": 90001,
+        "ucitel": {
+          "ucitIdno": 90001,
+          "jmeno": "Učitel",
+          "prijmeni": "Testovací",
+          "titulPred": "Ing.",
+          "titulZa": "Ph.D.",
+          "platnost": "A",
+          "zamestnanec": "A",
+          "podilNaVyuce": 100
+        },
+        "rok": "2026",
+        "budova": "UL",
+        "mistnost": "UL407",
+        "kapacitaMistnosti": 40,
+        "planObsazeni": 36,
+        "obsazeni": 30,
+        "typAkce": "Cvičení",
+        "typAkceZkr": "Cv",
+        "semestr": "ZS",
+        "platnost": "A",
+        "den": "Čtvrtek",
+        "denZkr": "Čt",
+        "vyucJazyk": "Čeština",
+        "hodinaOd": 3,
+        "hodinaDo": 4,
+        "pocetVyucHodin": 2,
+        "hodinaSkutOd": {
+          "value": "14:05"
+        },
+        "hodinaSkutDo": {
+          "value": "15:45"
+        },
+        "tydenOd": 39,
+        "tydenDo": 51,
+        "tyden": "Lichý",
+        "tydenZkr": "L",
+        "grupIdno": null,
+        "jeNadrazena": "N",
+        "maNadrazenou": "N",
+        "kontakt": null,
+        "krouzky": null,
+        "casovaRada": null,
+        "datum": null,
+        "datumOd": {
+          "value": "22.9.2026"
+        },
+        "datumDo": {
+          "value": "15.12.2026"
+        },
+        "druhAkce": "R",
+        "vsichniUciteleUcitIdno": "90001",
+        "vsichniUciteleJmenaTituly": "Ing. Učitel Testovací, Ph.D.",
+        "vsichniUciteleJmenaTitulySPodily": "Ing. Učitel Testovací, Ph.D. (100)",
+        "vsichniUcitelePrijmeni": "Testovací",
+        "referencedIdno": null,
+        "poznamkaRozvrhare": null,
+        "nekonaSe": null,
+        "casoprostorovaUdalostNekonaSe": [],
+        "owner": null,
+        "zakazaneAkce": null
+      },
+      {
+        "roakIdno": 500001,
+        "nazev": "Úvod do počítačových sítí",
+        "katedra": "KIV",
+        "predmet": "UPS",
+        "statut": "A",
+        "ucitIdno": 90001,
+        "ucitel": {
+          "ucitIdno": 90001,
+          "jmeno": "Učitel",
+          "prijmeni": "Testovací",
+          "titulPred": "Ing.",
+          "titulZa": "Ph.D.",
+          "platnost": "A",
+          "zamestnanec": "A",
+          "podilNaVyuce": 100
+        },
+        "rok": "2026",
+        "budova": "UU",
+        "mistnost": "UU303",
+        "kapacitaMistnosti": 40,
+        "planObsazeni": 36,
+        "obsazeni": 30,
+        "typAkce": "Přednáška",
+        "typAkceZkr": "Př",
+        "semestr": "ZS",
+        "platnost": "A",
+        "den": "Úterý",
+        "denZkr": "Út",
+        "vyucJazyk": "Čeština",
+        "hodinaOd": 3,
+        "hodinaDo": 4,
+        "pocetVyucHodin": 2,
+        "hodinaSkutOd": {
+          "value": "10:05"
+        },
+        "hodinaSkutDo": {
+          "value": "11:45"
+        },
+        "tydenOd": 39,
+        "tydenDo": 51,
+        "tyden": "Každý",
+        "tydenZkr": "K",
+        "grupIdno": null,
+        "jeNadrazena": "N",
+        "maNadrazenou": "N",
+        "kontakt": null,
+        "krouzky": null,
+        "casovaRada": null,
+        "datum": null,
+        "datumOd": {
+          "value": "22.9.2026"
+        },
+        "datumDo": {
+          "value": "15.12.2026"
+        },
+        "druhAkce": "R",
+        "vsichniUciteleUcitIdno": "90001",
+        "vsichniUciteleJmenaTituly": "Ing. Učitel Testovací, Ph.D.",
+        "vsichniUciteleJmenaTitulySPodily": "Ing. Učitel Testovací, Ph.D. (100)",
+        "vsichniUcitelePrijmeni": "Testovací",
+        "referencedIdno": null,
+        "poznamkaRozvrhare": null,
+        "nekonaSe": null,
+        "casoprostorovaUdalostNekonaSe": [],
+        "owner": null,
+        "zakazaneAkce": null
+      },
+      {
+        "roakIdno": 500003,
+        "nazev": "Matematická analýza 2",
+        "katedra": "KMA",
+        "predmet": "MA2",
+        "statut": "A",
+        "ucitIdno": 90001,
+        "ucitel": {
+          "ucitIdno": 90001,
+          "jmeno": "Učitel",
+          "prijmeni": "Testovací",
+          "titulPred": "Ing.",
+          "titulZa": "Ph.D.",
+          "platnost": "A",
+          "zamestnanec": "A",
+          "podilNaVyuce": 100
+        },
+        "rok": "2026",
+        "budova": "UL",
+        "mistnost": "UL408",
+        "kapacitaMistnosti": 40,
+        "planObsazeni": 36,
+        "obsazeni": 30,
+        "typAkce": "Zkouška",
+        "typAkceZkr": "Zk",
+        "semestr": "ZS",
+        "platnost": "A",
+        "den": null,
+        "denZkr": null,
+        "vyucJazyk": "Čeština",
+        "hodinaOd": 3,
+        "hodinaDo": 4,
+        "pocetVyucHodin": 2,
+        "hodinaSkutOd": {
+          "value": "10:00"
+        },
+        "hodinaSkutDo": {
+          "value": "12:00"
+        },
+        "tydenOd": 3,
+        "tydenDo": 3,
+        "tyden": "Jiný",
+        "tydenZkr": "J",
+        "grupIdno": null,
+        "jeNadrazena": "N",
+        "maNadrazenou": "N",
+        "kontakt": null,
+        "krouzky": null,
+        "casovaRada": null,
+        "datum": {
+          "value": "20.1.2027"
+        },
+        "datumOd": null,
+        "datumDo": null,
+        "druhAkce": "Z",
+        "vsichniUciteleUcitIdno": "90001",
+        "vsichniUciteleJmenaTituly": "Ing. Učitel Testovací, Ph.D.",
+        "vsichniUciteleJmenaTitulySPodily": "Ing. Učitel Testovací, Ph.D. (100)",
+        "vsichniUcitelePrijmeni": "Testovací",
+        "referencedIdno": null,
+        "poznamkaRozvrhare": "Termín zrušen",
+        "nekonaSe": "A",
+        "casoprostorovaUdalostNekonaSe": [],
+        "owner": null,
+        "zakazaneAkce": null
+      }
+    ],
+    "rozvrhInputParam": {}
+  }
+}

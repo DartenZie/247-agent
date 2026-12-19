@@ -3,3 +3,5 @@ dist
 package-lock.json
 *.md
 docs
+# Responses as IS/STAG sent them, and the capture script writes them
+connectors/stag/test/fixtures

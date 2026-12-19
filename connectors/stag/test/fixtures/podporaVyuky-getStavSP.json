@@ -1,0 +1,199 @@
+{
+  "source": "synthesized: shape from the IS/STAG OpenAPI schema (stag-ws.zcu.cz/ws/services/rest2/openapi.json, SPShowPageInfo; the service is marked unguaranteed (Negarantováno)) and the service documentation; invented data, no real person",
+  "service": "podporaVyuky/getStavSP",
+  "query": {
+    "stagUser": "A99B0001P",
+    "rokVarianty": "2026",
+    "semestr": "ZS",
+    "lang": "cs"
+  },
+  "status": 200,
+  "content_type": "application/json;charset=UTF-8",
+  "body": {
+    "skupiny": [
+      {
+        "skupinaStudentu": {
+          "skupIdno": 7001,
+          "nazev": "UPS – semestrální práce",
+          "popis": null,
+          "rokVarianty": "2026",
+          "semestr": "ZS",
+          "zkrPredm": "UPS",
+          "pracZkr": "KIV",
+          "defaultSkupina": "A",
+          "hodnTyp": "B",
+          "hodnMaxBodu": 40.0,
+          "predmet": "KIV/UPS"
+        },
+        "skupinaStavInfo": {
+          "spSkupinaStav": "AKTIVNI",
+          "nazevStavu": "Aktivní"
+        },
+        "skupIdno": 7001,
+        "pocetStudentuSkupiny": 120,
+        "skupOpravaPocetBodu": null,
+        "bloky": [
+          {
+            "blok": {
+              "blokIdno": 81001,
+              "skupIdno": 7001,
+              "typBloku": "T",
+              "blokNazev": "Semestrální práce",
+              "blokPopis": null,
+              "prihlaseniOd": {
+                "value": "1.10.2026 8:00"
+              },
+              "prihlaseniDo": {
+                "value": "31.10.2026 23:59"
+              },
+              "povinny": 1,
+              "jePovinny": true,
+              "tmHodnMaxBodu": 40.0
+            },
+            "blokIdno": 81001,
+            "mojeVybraneTema": {
+              "temaIdno": 880001,
+              "tema": {
+                "temaIdno": 880001,
+                "blokIdno": 81001,
+                "temaNazev": "Síťová hra pro více hráčů",
+                "temaPopis": "Klient a server nad TCP.",
+                "odevPovolit": 1,
+                "odevPovolitOd": {
+                  "value": "1.11.2026 0:00"
+                },
+                "odevPovolitRadnyDo": {
+                  "value": "10.1.2027 23:59"
+                },
+                "odevPovolitMezniDo": {
+                  "value": "24.1.2027 23:59"
+                },
+                "odevPovolitOpravnyDo": null,
+                "odevMaxPokusu": 3,
+                "hodnMaxBodu": 40.0,
+                "stav": "S",
+                "navrhlOsCislo": null,
+                "stavDatum": {
+                  "value": "20.10.2026 10:15"
+                },
+                "skupIdno": 7001,
+                "tymove": false
+              },
+              "temaShowExtendedInfo": {
+                "odevCelkovyPocet": 1,
+                "odevLastPraceIdno": 990001,
+                "odevLastHodnoceni": null,
+                "prihlDatumZapsani": {
+                  "value": "20.10.2026 10:15"
+                }
+              },
+              "prihlaseniStudentaInfo": {
+                "prihlasen": true,
+                "pocetOdevzdanychPraci": 1,
+                "lzePrihlasitOdhlasit": false
+              },
+              "odevzdaniInfo": {
+                "lzeOdevzdat": true,
+                "terminOd": {
+                  "value": "1.11.2026 0:00"
+                },
+                "terminDo": {
+                  "value": "10.1.2027 23:59"
+                }
+              },
+              "temaStavInfo": {
+                "spTemaStav": "ODEVZDANO",
+                "popisStavu": "Práce odevzdána, čeká na opravu"
+              }
+            },
+            "temata": [],
+            "okruhStavInfo": null,
+            "hodnoceniBloku": null
+          },
+          {
+            "blok": {
+              "blokIdno": 81002,
+              "skupIdno": 7001,
+              "typBloku": "O",
+              "blokNazev": "Protokol z měření",
+              "povinny": 1,
+              "jePovinny": true,
+              "prihlaseniOd": null,
+              "prihlaseniDo": null,
+              "tmOdevPovolitOd": 1793487600000,
+              "tmOdevPovolitRadnyDo": {
+                "value": "8.1.2027 23:59"
+              },
+              "tmOdevPovolitMezniDo": null,
+              "tmHodnMaxBodu": 10.0
+            },
+            "blokIdno": 81002,
+            "temata": [],
+            "okruhStavInfo": {
+              "spOkruhStav": "NEODEVZDANO",
+              "nazevStavu": "Neodevzdáno",
+              "popisStavu": "Zatím nic neodevzdáno"
+            },
+            "hodnoceniBloku": null
+          }
+        ]
+      },
+      {
+        "skupinaStudentu": {
+          "skupIdno": 7002,
+          "nazev": "PIA – úkoly",
+          "rokVarianty": "2026",
+          "semestr": "ZS",
+          "zkrPredm": "PIA",
+          "pracZkr": "KIV",
+          "defaultSkupina": "A",
+          "hodnTyp": "B",
+          "hodnMaxBodu": 20.0,
+          "predmet": "KIV/PIA"
+        },
+        "skupinaStavInfo": {
+          "spSkupinaStav": "AKTIVNI",
+          "nazevStavu": "Aktivní"
+        },
+        "skupIdno": 7002,
+        "bloky": [
+          {
+            "blok": {
+              "blokIdno": 82001,
+              "skupIdno": 7002,
+              "typBloku": "O",
+              "blokNazev": "Úkol 1 – REST API",
+              "povinny": 1,
+              "jePovinny": true,
+              "tmOdevPovolitOd": {
+                "value": "1.10.2026 0:00"
+              },
+              "tmOdevPovolitRadnyDo": {
+                "value": "30.11.2026 23:59"
+              },
+              "tmHodnMaxBodu": 20.0
+            },
+            "blokIdno": 82001,
+            "temata": [],
+            "okruhStavInfo": {
+              "spOkruhStav": "OHODNOCENO",
+              "nazevStavu": "Ohodnoceno"
+            },
+            "hodnoceniBloku": {
+              "opravaUcitIdno": 90001,
+              "opravaPoznamka": "Dobrá práce.",
+              "opravaDatum": {
+                "value": "5.12.2026 14:20"
+              },
+              "opravaVysledekKontroly": "A",
+              "opravaPocetBodu": 18.0,
+              "opravaUcitel": "Ing. Učitel Testovací, Ph.D.",
+              "opravaPocetBoduStr": "18"
+            }
+          }
+        ]
+      }
+    ],
+    "bylyOdstranenyNejakeSkupiny": false
+  }
+}

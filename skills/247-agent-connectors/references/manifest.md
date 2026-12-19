@@ -231,6 +231,31 @@ wrapped as `project in (…) AND (…)`; `get_issue`, `list_comments`, `create_i
 target status). Poll it with `items: issues`, `item_key: key`. Full reference:
 `docs/connectors/jira.md`.
 
+## The stag connector (`connectors/stag`)
+
+A student's IS/STAG (ZČU and other Czech universities), ops only, every one a read
+(`base_url` such as `https://stag-ws.zcu.cz/ws/services/rest2`; `username` + `password`
+with HTTP Basic, or `ticket` from `/ws/login`; optional `os_cislo` when the account has
+several studies; `lang` `cs`|`en`). At start it picks the student role and fails on bad
+credentials. `whoami` → `{os_cislo, user_name, name, email, faculty, …}`;
+`list_exam_terms {subject?, upcoming?, registered?}` → `{terms}`, each flat with ISO local
+times, `registration` (`not_open_yet`|`open`|`closed`|`cancelled`) and
+`key = <id>@<hash of date, times, room, registration window, cancellation>`;
+`list_subjects {year?, semester?}` → `{year, semester, subjects}`;
+`get_schedule {year?, semester?, from?, to?, all_dates?}` → `{…, actions}`;
+`list_grades {year?, semester?, subject?}` (default every year) → `{year, semester, grades}`,
+one per subject with `credit_*` (zápočet: type, result, date, attempt, teacher) and
+`exam_*` (type, result, date, attempt, points, teacher), `completion`, and
+`key = <subject>/<year>/<semester>@<hash of results, dates, attempts, points>`;
+`list_semester_works {year?, semester?, subject?, only_mine?}` → `{year, semester, works}`,
+one per block of a group with `topic`, `submit_from|until|late_until|resit_until`,
+`state`, `state_text`, `points`, `max_points`, `result` and
+`key = <group>/<block>/<topic|->@<hash of names, windows, deadlines, state, result>`.
+Poll them with `item_key: key`: `items: terms` → `stag.exam_term_changed` (occupancy alone
+never changes a key); `items: "grades[?credit_result || exam_result]"` →
+`stag.grade_changed`; `items: works` → `stag.semester_work_changed` (another submission
+alone never changes a key). Full reference: `docs/connectors/stag.md`.
+
 ## Using an existing MCP server
 
 ```yaml
