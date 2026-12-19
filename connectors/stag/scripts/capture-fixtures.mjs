@@ -73,6 +73,23 @@ const REPLACE = {
   prihlTymClenove: '<team members>',
   skupAdminSkupiny: '<admin>',
   skupAdminSp: '<admin>',
+  // Subject info (public, but the fixtures keep no real names).
+  garanti: "'Ing. Učitel Testovací, Ph.D.'",
+  garantiSPodily: "'Ing. Učitel Testovací, Ph.D. (100)'",
+  prednasejici: "'Ing. Učitel Testovací, Ph.D.'",
+  prednasejiciSPodily: "'Ing. Učitel Testovací, Ph.D. (100)'",
+  cvicici: "'Ing. Učitel Testovací, Ph.D.'",
+  cviciciSPodily: "'Ing. Učitel Testovací, Ph.D. (100)'",
+  seminarici: "'Ing. Učitel Testovací, Ph.D.'",
+  seminariciSPodily: "'Ing. Učitel Testovací, Ph.D. (100)'",
+  examinatori: "'Ing. Učitel Testovací, Ph.D.'",
+  schvalujiciUznani: "'Ing. Učitel Testovací, Ph.D.'",
+  garantiUcitIdno: '90001',
+  prednasejiciUcitIdno: '90001',
+  cviciciUcitIdno: '90001',
+  seminariciUcitIdno: '90001',
+  examinatoriUcitIdno: '90001',
+  schvalujiciUznaniUcitIdno: '90001',
 };
 const DROP =
   /^(rodneCislo|rodCislo|datumNarozeni|mistoNarozeni|cisloKarty|telefon|mobil|adresa.*|ulice|obec|psc|cisloOp|cisloPasu|bankovniUcet)$/i;
@@ -170,8 +187,26 @@ const reads = [
   // A missing mandatory parameter, to pin IS/STAG's error answer.
   ['missing-parameter-predmety-getPredmetyByStudent.json', 'predmety/getPredmetyByStudent', who],
 ];
+const answers = {};
 for (const [file, service, query] of reads) {
-  save(file, await call(service, query, auth.header), query);
+  answers[file] = await call(service, query, auth.header);
+  save(file, answers[file], query);
+}
+
+// The public subject info of up to three of the student's subjects (no login needed).
+const enrolled = answers['predmety-getPredmetyByStudent.json']?.body?.predmetStudenta;
+for (const s of (Array.isArray(enrolled) ? enrolled : []).slice(0, 3)) {
+  if (typeof s?.katedra !== 'string' || typeof s?.zkratka !== 'string') {
+    continue;
+  }
+  const query = { katedra: s.katedra, zkratka: s.zkratka, rok: year, lang };
+  const info = await call('predmety/getPredmetInfo', query, undefined);
+  save(
+    `captured-predmety-getPredmetInfo-${s.katedra}-${s.zkratka}.json`,
+    info,
+    query,
+    teachers(info.body),
+  );
 }
 
 // 3. The refusals: no login at all, an invalid ticket, and (password login) a wrong password.
@@ -260,7 +295,7 @@ async function call(service, query, authorization) {
 }
 
 /** Writes one response envelope, anonymized, and prints its name and status. */
-function save(file, res, query) {
+function save(file, res, query, extra = []) {
   const envelope = {
     source,
     service: res.service,
@@ -271,7 +306,7 @@ function save(file, res, query) {
     body: anonymize(res.body),
   };
   let text = JSON.stringify(envelope, null, 2);
-  for (const [real, fake] of personal) {
+  for (const [real, fake] of [...extra, ...personal]) {
     text = text.split(real).join(fake);
   }
   writeFileSync(join(out, file), `${hide(text)}\n`);
@@ -296,6 +331,35 @@ function collectPersonal(body) {
     add(r?.email, 'student@example.invalid');
   }
   // Longest first, so a name inside another is not replaced half.
+  return [...pairs].sort((a, b) => b[0].length - a[0].length);
+}
+
+/** Teachers named in a subject-info answer, full names and surnames, with stand-ins. */
+function teachers(body) {
+  const pairs = new Map();
+  const fields = [
+    'garanti',
+    'prednasejici',
+    'cvicici',
+    'seminarici',
+    'examinatori',
+    'schvalujiciUznani',
+  ];
+  for (const f of fields) {
+    const v = typeof body?.[f] === 'string' ? body[f] : '';
+    for (const [, name] of v.matchAll(/'([^']+)'/g)) {
+      const full = name.replace(/\s*\(\d+\)$/, '').trim();
+      pairs.set(full, 'Ing. Učitel Testovací, Ph.D.');
+      const words = full
+        .replace(/\b(doc|prof|Ing|Mgr|RNDr|PhDr|MUDr|JUDr|Dr|Bc|Ph\.D|CSc|Th\.D|DrSc|MBA)\.?/g, '')
+        .replace(/,/g, ' ')
+        .split(/\s+/)
+        .filter((w) => w.length >= 3);
+      for (const w of words) {
+        pairs.set(w, 'Testovací');
+      }
+    }
+  }
   return [...pairs].sort((a, b) => b[0].length - a[0].length);
 }
 

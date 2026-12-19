@@ -253,12 +253,18 @@ are codes: `credit_result` `S` granted, `N` not; `exam_result` `1`–`4` (`4` fa
 `completion` `A` completed, `S` in progress (`grades[?completion != 'A']` for open ones);
 `list_semester_works {year?, semester?, subject?, only_mine?}` → `{year, semester, works}`,
 one per block of a group with `topic`, `submit_from|until|late_until|resit_until`,
-`state`, `state_text`, `points`, `max_points`, `result` and
+`state`, `state_text`, `points`, `max_points`, `result`, `min_points`, `max_submissions`,
+`group_points|max_points|min_points|passed` (the group's running total, the only interim
+points IS/STAG gives a student) and
 `key = <group>/<block>/<topic|->@<hash of names, windows, deadlines, state, result>`.
 Poll them with `item_key: key`: `items: terms` → `stag.exam_term_changed` (occupancy alone
 never changes a key); `items: "grades[?credit_result || exam_result]"` →
 `stag.grade_changed`; `items: works` → `stag.semester_work_changed` (another submission
-alone never changes a key). Full reference: `docs/connectors/stag.md`.
+alone never changes a key). `get_subject_info {subject: "KIV/SU", year?, max_chars?}` reads
+the public catalogue (no student data sent) → `{subject, name, credits, taught_winter,
+taught_summer, exam_type ("Zkouška"|"Zápočet"), credit_before_exam, exam_form,
+grading_scale, credit_scale, guarantors, teachers, requirements, annotation, overview,
+workload, …, truncated}`; an unknown subject fails. Full reference: `docs/connectors/stag.md`.
 
 ## Using an existing MCP server
 

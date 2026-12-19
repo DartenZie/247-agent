@@ -662,6 +662,14 @@ export interface SemesterWork {
   result: string | null;
   evaluated_at: string | null;
   teacher: string | null;
+  /** The minimum points of the block or topic, and how many hand-ins it allows. */
+  min_points: number | null;
+  max_submissions: number | null;
+  /** The group as a whole (often the whole subject): points so far, maximum, minimum, met. */
+  group_points: number | null;
+  group_max_points: number | null;
+  group_min_points: number | null;
+  group_passed: boolean | null;
 }
 
 const obj = (v: unknown): Raw =>
@@ -801,6 +809,15 @@ export function semesterWorks(body: unknown): SemesterWork[] {
         result: text(evaluation.opravaVysledekKontroly) ?? text(ext.odevLastVysledekKontroly),
         evaluated_at: dateTime(evaluation.opravaDatum),
         teacher: text(evaluation.opravaUcitel),
+        min_points: first(decimal, tema.hodnMinBoduAbs, blok.tmHodnMinBoduAbs),
+        max_submissions: first(int, tema.odevMaxPokusu, blok.tmOdevMaxPokusu),
+        group_points: first(decimal, showGroup.skupOpravaPocetBodu, ext.skupOpravaPocetBodu),
+        group_max_points: first(decimal, group.hodnMaxBodu, group.hodnMaxBoduStr),
+        group_min_points: first(decimal, group.hodnMinBoduAbs, group.hodnMinBoduAbsStr),
+        group_passed:
+          flag(showGroup.skupOpravaSplnenyPodminkyBoolean) ??
+          flag(showGroup.skupOpravaSplnenyPodminky) ??
+          flag(ext.skupOpravaSplnenyPodminky),
       };
       items.push({ key: semesterWorkKey(w), ...w });
     }
@@ -810,4 +827,185 @@ export function semesterWorks(body: unknown): SemesterWork[] {
       (a.submit_until ?? '9999').localeCompare(b.submit_until ?? '9999') ||
       a.id.localeCompare(b.id),
   );
+}
+
+// --- subject info --------------------------------------------------------------------
+
+const ENTITIES: Record<string, string> = {
+  nbsp: ' ',
+  amp: '&',
+  lt: '<',
+  gt: '>',
+  quot: '"',
+  apos: "'",
+  ndash: '–',
+  mdash: '—',
+  hellip: '…',
+};
+
+/**
+ * A teacher-written text as plain text: HTML tags dropped (a block tag becomes a line
+ * break), entities decoded, CRLF to LF, spaces and tabs collapsed, each line trimmed, at
+ * most one blank line in a row. Null when nothing is left.
+ */
+export function plainText(v: unknown): string | null {
+  const t = text(v);
+  if (t === null) {
+    return null;
+  }
+  const out = t
+    .replace(/<\s*(br|\/p|\/div|\/h\d|\/tr|\/ul|\/ol)\b[^>]*>/gi, '\n')
+    .replace(/<\s*li\b[^>]*>/gi, '\n- ')
+    .replace(/<[^>]*>/g, '')
+    .replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi, (m, e: string) => {
+      if (e.startsWith('#x') || e.startsWith('#X')) {
+        return String.fromCodePoint(parseInt(e.slice(2), 16));
+      }
+      if (e.startsWith('#')) {
+        return String.fromCodePoint(Number(e.slice(1)));
+      }
+      return ENTITIES[e.toLowerCase()] ?? m;
+    })
+    .replace(/\r\n?/g, '\n')
+    .replace(/[ \t\u00a0]+/g, ' ')
+    .split('\n')
+    .map((l) => l.trim())
+    .join('\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+  return out === '' ? null : out;
+}
+
+/** "'Ing. A, Ph.D.', 'B'" (IS/STAG's quoted list) → ["Ing. A, Ph.D.", "B"]. */
+export function quotedList(v: unknown): string[] {
+  const t = text(v);
+  if (t === null) {
+    return [];
+  }
+  const quoted = [...t.matchAll(/'([^']*)'/g)].map((m) => (m[1] ?? '').trim());
+  const items = quoted.length > 0 ? quoted : t.split(/[;,]/).map((s) => s.trim());
+  return items.filter((s) => s !== '');
+}
+
+/** ZČU's placeholder where a text moved to its QRAM system: not information. */
+const QRAM_PLACEHOLDER = /^U tohoto předmětu se již používá nový QRAM/i;
+
+export interface SubjectInfo {
+  subject: string;
+  department: string | null;
+  code: string | null;
+  year: string | null;
+  name: string | null;
+  credits: number | null;
+  taught: boolean | null;
+  taught_winter: boolean | null;
+  taught_summer: boolean | null;
+  /** How the subject ends, as IS/STAG names it: `Zkouška`, `Zápočet`, … */
+  exam_type: string | null;
+  /** A credit (zápočet) is required before the exam. */
+  credit_before_exam: boolean | null;
+  /** `Kombinovaná`, `Písemná`, `Ústní`, … */
+  exam_form: string | null;
+  /** The scale of the final result (`1|2|3|4`, `S|N`) and of the credit before the exam. */
+  grading_scale: string | null;
+  credit_scale: string | null;
+  languages: string[];
+  lectures: string | null;
+  practicals: string | null;
+  seminars: string | null;
+  guarantors: string[];
+  lecturers: string[];
+  tutors: string[];
+  seminar_tutors: string[];
+  examiners: string[];
+  teachers: string[];
+  url: string | null;
+  requirements: string | null;
+  assessment_methods: string | null;
+  annotation: string | null;
+  overview: string | null;
+  prerequisites: string | null;
+  workload: string | null;
+  note: string | null;
+  /** A text was cut to `max_chars`. */
+  truncated: boolean;
+}
+
+/** `3` and `HOD/TYD` → "3 HOD/TYD"; null when there is none. */
+function load(amount: unknown, unit: unknown): string | null {
+  const n = decimal(amount);
+  if (n === null || n === 0) {
+    return null;
+  }
+  const u = text(unit);
+  return u === null ? String(n) : `${String(n)} ${u}`;
+}
+
+/** A `predmety/getPredmetInfo` bean → the flat subject info; long texts cut to `maxChars`. */
+export function subjectInfo(body: unknown, maxChars = 4000): SubjectInfo | null {
+  if (typeof body !== 'object' || body === null || Array.isArray(body)) {
+    return null;
+  }
+  const r = body as Raw;
+  const department = text(r.katedra);
+  const code = text(r.zkratka);
+  if (department === null && code === null) {
+    return null;
+  }
+  let truncated = false;
+  const long = (v: unknown): string | null => {
+    const t = plainText(v);
+    if (t === null || QRAM_PLACEHOLDER.test(t)) {
+      return null;
+    }
+    if (t.length > maxChars) {
+      truncated = true;
+      return `${t.slice(0, Math.max(0, maxChars - 1)).trimEnd()}…`;
+    }
+    return t;
+  };
+  const guarantors = quotedList(r.garanti);
+  const lecturers = quotedList(r.prednasejici);
+  const tutors = quotedList(r.cvicici);
+  const seminarTutors = quotedList(r.seminarici);
+  const examiners = quotedList(r.examinatori);
+  const notes = [long(r.poznamkaVerejna), long(r.poznamka)].filter((s): s is string => s !== null);
+  const info = {
+    subject: [department, code].filter((s): s is string => s !== null).join('/'),
+    department,
+    code,
+    year: text(r.rok),
+    name: text(r.nazev) ?? text(r.nazevDlouhy),
+    credits: int(r.kreditu),
+    taught: flag(r.maVyuku),
+    taught_winter: flag(r.vyukaZS),
+    taught_summer: flag(r.vyukaLS),
+    exam_type: text(r.typZkousky),
+    credit_before_exam: flag(r.maZapocetPredZk),
+    exam_form: text(r.formaZkousky),
+    grading_scale: text(r.nazevStupniceZkZp),
+    credit_scale: text(r.nazevStupniceZppZk),
+    languages: (text(r.vyucovaciJazyky) ?? '')
+      .split(',')
+      .map((s) => s.trim())
+      .filter((s) => s !== ''),
+    lectures: load(r.jednotekPrednasek, r.jednotkaPrednasky),
+    practicals: load(r.jednotekCviceni, r.jednotkaCviceni),
+    seminars: load(r.jednotekSeminare, r.jednotkaSeminare),
+    guarantors,
+    lecturers,
+    tutors,
+    seminar_tutors: seminarTutors,
+    examiners,
+    teachers: [...new Set([...lecturers, ...tutors, ...seminarTutors, ...examiners])],
+    url: text(r.predmetUrl),
+    requirements: long(r.pozadavky),
+    assessment_methods: long(r.metodyHodnotici),
+    annotation: long(r.anotace),
+    overview: long(r.prehledLatky),
+    prerequisites: long(r.predpoklady),
+    workload: long(r.casovaNarocnost),
+    note: notes.length > 0 ? notes.join('\n\n') : null,
+  };
+  return { ...info, truncated };
 }

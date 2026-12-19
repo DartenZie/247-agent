@@ -73,5 +73,18 @@ export function stagTools(o: StagOps): ToolDef[] {
       },
       handler: async (args) => toJson(await o.listSemesterWorks(args)),
     }),
+    defineTool({
+      name: 'get_subject_info',
+      description:
+        "Public facts about one subject from IS/STAG's course catalogue for an academic year (default: the current one): how it ends and what a student must do. Returns {subject, department, code, year, name, credits, taught, taught_winter, taught_summer, exam_type ('Zkouška', 'Zápočet', …), credit_before_exam, exam_form, grading_scale, credit_scale, languages, lectures, practicals, seminars, guarantors, lecturers, tutors, seminar_tutors, examiners, teachers, url, requirements, assessment_methods, annotation, overview, prerequisites, workload, note, truncated}; texts are plain text cut to max_chars (default 4000) each, truncated says whether one was cut. An unknown subject fails.",
+      input: {
+        subject: z
+          .string()
+          .regex(/^\s*[A-Za-z0-9]+\/[A-Za-z0-9]+\s*$/, 'department/code, such as KIV/SU'),
+        year: year.optional(),
+        max_chars: z.number().int().min(100).max(100_000).optional(),
+      },
+      handler: async (args) => toJson(await o.getSubjectInfo(args)),
+    }),
   ];
 }

@@ -165,7 +165,7 @@ even less; see [Agent programs](agents.md).
 | [`webhook`](webhook.md) | HTTP in: verified requests become events | one per request, named by route | none |
 | [`github`](github.md) | GitHub's REST API, confined to listed repositories | none; pair with the poller | pull requests, issues, comments, commits, workflow runs, labels |
 | [`jira`](jira.md) | Jira Cloud or Data Center, confined to listed projects | none; pair with the poller | search, issues, comments, transitions |
-| [`stag`](stag.md) | a student's IS/STAG (ZČU and other Czech universities), read-only | none; pair with the poller | `whoami`, `list_exam_terms`, `list_subjects`, `get_schedule`, `list_grades`, `list_semester_works` |
+| [`stag`](stag.md) | a student's IS/STAG (ZČU and other Czech universities), read-only | none; pair with the poller | `whoami`, `list_exam_terms`, `list_subjects`, `get_schedule`, `list_grades`, `list_semester_works`, `get_subject_info` |
 | [`poller`](poller.md) | built in, no process: any list op as an event source | one per new item | none |
 
 Example manifests for all of them are in

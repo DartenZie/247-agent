@@ -1,8 +1,9 @@
 # IS/STAG connector
 
-Reads a student's exam terms, enrolled subjects, timetable, grades and semester works
-from the IS/STAG REST web services (ZČU and other Czech universities): ops only, every one a GET, for the one
-student role picked at start. How to log in, configure and use it, every op and field,
+Reads a student's exam terms, enrolled subjects, timetable, grades and semester works,
+and the public catalogue facts of any subject, from the IS/STAG REST web services (ZČU and
+other Czech universities): ops only, every one a GET, for the one student role picked at
+start. How to log in, configure and use it, every op and field,
 the poller keys: [`docs/connectors/stag.md`](../../docs/connectors/stag.md). Example
 manifests: [`docs/examples/connectors.d/stag.yaml`](../../docs/examples/connectors.d/stag.yaml)
 and the pollers [`stag-exam-terms.yaml`](../../docs/examples/connectors.d/stag-exam-terms.yaml),
@@ -19,7 +20,7 @@ connectors/stag/
   src/config.ts      zod schema: base_url (REST root completed), username + password or ticket, os_cislo, lang, timeout; credential scrubbing
   src/api.ts         GET over fetch with Basic auth, outputFormat=JSON; StagError with the transient mark; 401/403 named, never a credential
   src/normalize.ts   IS/STAG beans → flat items, defensive about {value} wrappers, Czech dates, string numbers, A/N flags; the term, grade and semester-work keys; no local imports
-  src/ops.ts         the student role from help/getStagUserListForActualUserV2, the six ops, the current period (cached 6 h)
+  src/ops.ts         the student role from help/getStagUserListForActualUserV2, the seven ops, the current period (cached 6 h)
   src/tools.ts       the op definitions (zod inputs) over StagOps
   src/main.ts        runConnector: the identity call at start, then tools.ts
   scripts/capture-fixtures.mjs   records real responses with your login, anonymized (below)
@@ -79,7 +80,9 @@ password to record the refusal.
 It writes one file per call: the identity, the current period, the exam terms, the
 subjects, the timetable by semester and by a date range (which checks the `d.m.yyyy` date
 form the connector sends), the grades of every year, the semester works of the current
-semester (all, and with `jenKdeMamPraci`), a missing parameter, and the refusals without a login, with an
+semester (all, and with `jenKdeMamPraci`), the public subject info of up to three
+enrolled subjects (without the login, teachers' names replaced also inside the texts), a
+missing parameter, and the refusals without a login, with an
 invalid ticket and with a wrong password. Names, e-mails, personal numbers and user names
 are replaced everywhere, including inside other values; birth data and similar keys
 become `<redacted>`; notes, contacts, teachers' names and ids, team members, and uploaded file names become

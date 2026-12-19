@@ -30,9 +30,21 @@ const poller = (file: string): Bean => {
   return { ...m, config: { ...m.config, schedule: '* * * * * *' } };
 };
 const TASKS = stringify({
-  tasks: ['exam-terms', 'grades', 'semester-works'].flatMap(
-    (f) => (parse(read(`connectors/stag/examples/${f}-to-chat.yaml`)) as { tasks: Bean[] }).tasks,
-  ),
+  tasks: [
+    ...['exam-terms', 'grades', 'semester-works'].flatMap(
+      (f) => (parse(read(`connectors/stag/examples/${f}-to-chat.yaml`)) as { tasks: Bean[] }).tasks,
+    ),
+    {
+      name: 'subject_info',
+      trigger: { kind: 'manual' },
+      action: {
+        kind: 'connector',
+        connector: 'stag',
+        op: 'get_subject_info',
+        args: { subject: '${event.payload.subject}', max_chars: 300 },
+      },
+    },
+  ],
 });
 const body = (name: string): Bean =>
   (JSON.parse(read(`connectors/stag/test/fixtures/${name}`)) as { body: Bean }).body;
@@ -56,8 +68,15 @@ const AGENT = {
         'get_schedule',
         'list_grades',
         'list_semester_works',
+        'get_subject_info',
       ],
-      config: { terms: TERMS, grades: GRADES, works: WORKS, now: '2026-12-19T11:00:00Z' },
+      config: {
+        terms: TERMS,
+        grades: GRADES,
+        works: WORKS,
+        subject_info: { 'KIV/SU': body('predmety-getPredmetInfo-KIV-SU.json') },
+        now: '2026-12-19T11:00:00Z',
+      },
     },
     { name: 'chat', exec: ['node', `${FIXTURES}fake-chat.ts`], ops: ['send'] },
     poller('stag-exam-terms.yaml'),
@@ -260,5 +279,30 @@ describe('stag exam terms to chat', () => {
       expect.stringMatching(/^stag:7001\/81002\/-@[0-9a-f]{12}$/),
       expect.stringMatching(/^stag:KIV\/PIA\/2026\/ZS@[0-9a-f]{12}$/),
     ]);
+  }, 30_000);
+
+  it('answers get_subject_info from a manual task, and fails a subject it does not know', async () => {
+    // The connector is up once the first poll has answered.
+    await until(async () => (await api.getState('stag_exam_terms', 'seen')) !== undefined);
+    const ok = await api.run('subject_info', { payload: { subject: 'kiv/su' } });
+    const failed = await api.run('subject_info', { payload: { subject: 'KIV/XYZ' } });
+    await until(async () => {
+      const runs = await api.listRuns({ task: 'subject_info' });
+      return (
+        runs.length === 2 && runs.every((r) => r.status !== 'queued' && r.status !== 'running')
+      );
+    });
+    const done = await api.getRun(ok.run.id);
+    expect(done.status, JSON.stringify(done)).toBe('succeeded');
+    expect(done.result).toMatchObject({
+      subject: 'KIV/SU',
+      exam_type: 'Zkouška',
+      credit_before_exam: true,
+      grading_scale: '1|2|3|4',
+      truncated: true,
+    });
+    const bad = await api.getRun(failed.run.id);
+    expect(bad.status).toBe('failed');
+    expect(JSON.stringify(bad)).toContain('no subject KIV/XYZ');
   }, 30_000);
 });

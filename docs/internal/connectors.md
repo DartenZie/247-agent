@@ -314,7 +314,7 @@ in [`security.md`](security.md); the metrics are `oa_sandbox_net_requests_total`
 | `webhook` | `node:http` | push-style, `transport: none`: one event per verified request | none | none |
 | `github` | GitHub REST | ops only, confined to `repos`; list ops return `{repo, <items>: […]}` for the poller | 15 ops | none |
 | `jira` | Jira REST v3 (Cloud, ADF converted) or v2 (Data Center) | ops only, confined to `projects`; JQL wrapped as `project in (…) AND (…)` | 8 ops | none |
-| `stag` | IS/STAG REST (`/ws/services/rest2`), HTTP Basic with a password or a user ticket | ops only, every one a GET for the one student role picked in `setup` (`help/getStagUserListForActualUserV2`), sent as `stagUser` and `osCislo`; beans flattened by `normalize.ts`, which the fake runs from source; `list_semester_works` reads `podporaVyuky/getStavSP`, which IS/STAG marks as not guaranteed | `whoami`, `list_exam_terms`, `list_subjects`, `get_schedule`, `list_grades`, `list_semester_works` | none |
+| `stag` | IS/STAG REST (`/ws/services/rest2`), HTTP Basic with a password or a user ticket | ops only, every one a GET for the one student role picked in `setup` (`help/getStagUserListForActualUserV2`), sent as `stagUser` and `osCislo`; beans flattened by `normalize.ts`, which the fake runs from source; `list_semester_works` reads `podporaVyuky/getStavSP`, which IS/STAG marks as not guaranteed; `get_subject_info` reads the public `predmety/getPredmetInfo` without `stagUser` or `osCislo` | `whoami`, `list_exam_terms`, `list_subjects`, `get_schedule`, `list_grades`, `list_semester_works`, `get_subject_info` | none |
 
 Transient errors per connector, each with tests on its failure paths:
 

@@ -13,7 +13,9 @@ import {
   period,
   person,
   pickStudent,
+  plainText,
   pragueNow,
+  quotedList,
   schedule,
   subjects,
   text,
@@ -221,6 +223,28 @@ describe('identity', () => {
       'the account has no student role in IS/STAG (its roles: VY)',
     );
     expect(() => pickStudent({})).toThrow('the account has no student role in IS/STAG');
+  });
+});
+
+describe('subject info texts', () => {
+  it('turns HTML and Windows line ends into plain text', () => {
+    expect(
+      plainText(
+        '<p>Zápočet:&nbsp;<b>40&nbsp;bodů</b></p><ul><li>test</li><li>projekt &amp; obhajoba</li></ul>\r\n\r\n\r\n  Zkouška&#160;ústní &#x2013; 30 min',
+      ),
+    ).toBe('Zápočet: 40 bodů\n\n- test\n- projekt & obhajoba\n\nZkouška ústní – 30 min');
+    expect(plainText('a\r\n\r\n\r\nb\t\tc')).toBe('a\n\nb c');
+    expect(plainText(' <br> ')).toBeNull();
+    expect(plainText(null)).toBeNull();
+  });
+
+  it("splits IS/STAG's quoted name lists", () => {
+    expect(quotedList("'doc. Dr. Ing. A B', 'Ing. C D, Ph.D.'")).toEqual([
+      'doc. Dr. Ing. A B',
+      'Ing. C D, Ph.D.',
+    ]);
+    expect(quotedList('')).toEqual([]);
+    expect(quotedList(null)).toEqual([]);
   });
 });
 

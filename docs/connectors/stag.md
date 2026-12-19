@@ -2,8 +2,9 @@
 
 The stag connector reads a student's data from IS/STAG, the study information system of
 ZČU and other Czech universities: exam and credit terms with their registration windows,
-the enrolled subjects, the timetable, credit (zápočet) and exam results, and semester
-works with their hand-in deadlines. It has **ops only**, every one a read, and no events
+the enrolled subjects, the timetable, credit (zápočet) and exam results, semester works
+with their hand-in deadlines and points, and the course catalogue's facts about a subject:
+how it ends and what it requires. It has **ops only**, every one a read, and no events
 of its own. Pair it with the built-in [poller](poller.md) to get an event whenever an
 exam term appears, moves or is cancelled, a credit or a grade is entered, or a semester
 work appears, gets a new deadline or is evaluated.
@@ -42,7 +43,7 @@ IS/STAG web services. At ZČU that is `https://stag-ws.zcu.cz/ws/services/rest2`
 name: stag
 exec: ["247-agent-connector-stag"]
 transport: stdio
-ops: [whoami, list_exam_terms, list_subjects, get_schedule, list_grades, list_semester_works]
+ops: [whoami, list_exam_terms, list_subjects, get_schedule, list_grades, list_semester_works, get_subject_info]
 config:
   base_url: https://stag-ws.zcu.cz/ws/services/rest2   # required
   username: "${secrets.stag_username}"                 # the university login …
@@ -80,6 +81,7 @@ Set exactly one way to log in: `username` with `password`, or `ticket`.
 | `get_schedule` | `year`, `semester` (`ZS` or `LS`), default the current ones; or `from` and `to` (`YYYY-MM-DD`, together) for every dated action in that range; `all_dates` lists each date of a weekly action | `{ year, semester, from, to, actions: [ … ] }` |
 | `list_grades` | `year`, `semester` (`ZS` or `LS`), `subject`; default every year and both semesters | `{ year, semester, grades: [ … ] }`, one item per subject with the credit and the exam side by side, sorted by year, semester and subject |
 | `list_semester_works` | `year`, `semester` (`ZS` or `LS`), default the current ones; `subject`; `only_mine` (only where you have a topic or a submission) | `{ year, semester, works: [ … ] }`, one item per block of a group, sorted by hand-in deadline |
+| `get_subject_info` | `subject` (`KIV/SU`, required), `year` (default the current one), `max_chars` (default 4000) | one subject from the course catalogue: `{ subject, name, credits, exam_type, credit_before_exam, requirements, … }`, see below |
 
 Dates are `YYYY-MM-DD` and times `YYYY-MM-DDTHH:MM`, in the university's local time
 (Europe/Prague) without an offset. A field IS/STAG leaves empty is `null`.
@@ -149,6 +151,37 @@ project or a lab report, with the topic you chose when the block has topics.
 | `can_submit`, `submissions` | whether IS/STAG accepts a hand-in now, and how many you have made |
 | `state`, `state_text` | IS/STAG's state code and its text, such as `Práce odevzdána, čeká na opravu` |
 | `points`, `max_points`, `result`, `evaluated_at`, `teacher` | the last evaluation: points, the maximum, the result of the check, when, and by whom |
+| `min_points`, `max_submissions` | the minimum points of the block or topic, and how many hand-ins it allows |
+| `group_points`, `group_max_points`, `group_min_points`, `group_passed` | the group as a whole, often the whole subject: your points so far, the maximum, the minimum to pass, and whether you have met the group's conditions. The same on every block of the group |
+
+These are the only interim points IS/STAG's web services give a student. A teacher who
+records points in Courseware, Moodle or a spreadsheet leaves them empty here.
+
+### Subject info
+
+`get_subject_info` reads the public course catalogue (`predmety/getPredmetInfo`). It sends
+only the subject, the year and `lang`, nothing about you.
+
+| Field | Meaning |
+|---|---|
+| `subject`, `department`, `code`, `year`, `name`, `credits` | `KIV/SU`, `KIV`, `SU`, `2026`, `Strojové učení`, `6` |
+| `taught`, `taught_winter`, `taught_summer` | whether it is taught this year, in the winter (ZS) and in the summer (LS) semester |
+| `exam_type` | how it ends, as IS/STAG names it: `Zkouška` (an exam) or `Zápočet` (a credit only); other names, such as a graded credit, pass through unchanged |
+| `credit_before_exam` | a credit is required before the exam: `true` for an exam course, `false` for a credit-only one |
+| `exam_form` | the form of the exam, such as `Kombinovaná` (written and oral); `null` when the catalogue has none |
+| `grading_scale`, `credit_scale` | the scale of the final result (`1\|2\|3\|4`, or `S\|N` for a credit-only subject) and of the credit before the exam (`S\|N`, `null` without one) |
+| `languages` | the teaching languages, such as `["Čeština"]` |
+| `lectures`, `practicals`, `seminars` | the teaching load, such as `3 HOD/TYD` (hours a week); `null` when there is none |
+| `guarantors`, `lecturers`, `tutors`, `seminar_tutors`, `examiners` | names by role; `teachers` is everyone who teaches, without duplicates |
+| `url` | the subject's own web page, when the catalogue has one |
+| `requirements` | the teachers' requirements on the student (požadavky): what earns the credit and how the exam runs |
+| `assessment_methods` | the assessment methods; `null` at ZČU, where the catalogue points to its QRAM system instead |
+| `annotation`, `overview`, `prerequisites`, `workload`, `note` | the annotation, the syllabus, the expected knowledge, the time demands, and the public note |
+| `truncated` | a text was cut to `max_chars` |
+
+The texts are plain text: HTML dropped, Windows line ends and runs of spaces collapsed,
+paragraphs kept. Each is cut to `max_chars` with `…`. A subject the catalogue does not
+know for that year fails with `no subject KIV/XYZ in IS/STAG for the academic year 2026`.
 
 ### A timetable action
 

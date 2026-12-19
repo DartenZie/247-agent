@@ -7,6 +7,7 @@ import { parseConfig } from './config.js';
 import {
   examTerms,
   gradeKey,
+  subjectInfo,
   grades,
   period,
   pickStudent,
@@ -76,6 +77,17 @@ class FakeStag {
     [SERVICES.schedule, () => respond(load('rozvrhy-getRozvrhByStudent.json'))],
     [SERVICES.grades, () => respond(load('znamky-getZnamkyByStudent.json'))],
     [SERVICES.semesterWorks, () => respond(load('podporaVyuky-getStavSP.json'))],
+    [
+      SERVICES.subjectInfo,
+      (call) => {
+        const name = `predmety-getPredmetInfo-${call.query.katedra ?? ''}-${call.query.zkratka ?? ''}.json`;
+        return respond(
+          existsSync(new URL(name, FIXTURES))
+            ? load(name)
+            : load('predmety-getPredmetInfo-unknown.json'),
+        );
+      },
+    ],
   ]);
 
   on(service: string, route: (call: Call) => Response | Promise<Response>): this {
@@ -535,6 +547,12 @@ describe('list_semester_works', () => {
       result: null,
       evaluated_at: null,
       teacher: null,
+      min_points: null,
+      max_submissions: 3,
+      group_points: null,
+      group_max_points: 40,
+      group_min_points: 20,
+      group_passed: false,
     } satisfies SemesterWork);
   });
 
@@ -548,6 +566,8 @@ describe('list_semester_works', () => {
       state: 'NEODEVZDANO',
       state_text: 'Neodevzdáno',
       max_points: 10,
+      min_points: 5,
+      max_submissions: 2,
     });
     expect(works.find((w) => w.id === '7002/82001/-')).toMatchObject({
       subject: 'KIV/PIA',
@@ -558,6 +578,10 @@ describe('list_semester_works', () => {
       result: 'A',
       evaluated_at: '2026-12-05T14:20',
       teacher: 'Ing. Učitel Testovací, Ph.D.',
+      group_points: 18,
+      group_max_points: 20,
+      group_min_points: 10,
+      group_passed: true,
     });
   });
 
@@ -585,6 +609,10 @@ describe('list_semester_works', () => {
     const { key, ...rest } = w;
     expect(semesterWorkKey(rest)).toBe(key);
     expect(semesterWorkKey({ ...rest, submissions: 9, can_submit: false, teacher: 'X' })).toBe(key);
+    // The group fields are new outputs; the key stays as it was.
+    expect(semesterWorkKey({ ...rest, group_points: 30, group_passed: true, min_points: 1 })).toBe(
+      key,
+    );
     for (const change of [
       { submit_until: '2027-01-17T23:59' },
       { submit_late_until: '2027-01-31T23:59' },
@@ -613,6 +641,130 @@ describe('list_semester_works', () => {
     expect(
       (await failure(() => respond(load('anonymous-znamky-getZnamkyByStudent.json')))).status,
     ).toBe(401);
+  });
+});
+
+describe('get_subject_info', () => {
+  it('asks the public service for the subject and the current year only, nothing personal', async () => {
+    const fake = new FakeStag();
+    const info = await (await fake.ops()).getSubjectInfo({ subject: 'kiv/su' });
+    expect(fake.calls.at(-1)).toMatchObject({
+      service: 'predmety/getPredmetInfo',
+      query: { katedra: 'KIV', zkratka: 'SU', rok: '2026', lang: 'cs', outputFormat: 'JSON' },
+    });
+    expect(Object.keys(fake.calls.at(-1)?.query ?? {}).sort()).toEqual([
+      'katedra',
+      'lang',
+      'outputFormat',
+      'rok',
+      'zkratka',
+    ]);
+    expect(info).toMatchObject({
+      subject: 'KIV/SU',
+      department: 'KIV',
+      code: 'SU',
+      year: '2026',
+      name: 'Strojové učení',
+      credits: 6,
+      taught: true,
+      taught_winter: true,
+      taught_summer: false,
+      exam_type: 'Zkouška',
+      credit_before_exam: true,
+      exam_form: 'Kombinovaná',
+      grading_scale: '1|2|3|4',
+      credit_scale: 'S|N',
+      languages: ['Čeština'],
+      lectures: '3 HOD/TYD',
+      practicals: '2 HOD/TYD',
+      seminars: null,
+      guarantors: ['Ing. UčitelA Testovací, Ph.D.'],
+      lecturers: ['Ing. UčitelA Testovací, Ph.D.'],
+      tutors: ['Ing. UčitelA Testovací, Ph.D.', 'Ing. UčitelB Testovací, Ph.D.'],
+      teachers: ['Ing. UčitelA Testovací, Ph.D.', 'Ing. UčitelB Testovací, Ph.D.'],
+      url: null,
+      // ZČU's QRAM placeholder is not information.
+      assessment_methods: null,
+      truncated: false,
+    });
+    expect(info.requirements).toMatch(
+      /^Student má nárok na zápočet tehdy, jestliže získá na cvičeních dostatečný počet bodů/,
+    );
+    expect(info.requirements).not.toMatch(/\r| {2}|\n{3}/);
+    expect(info.overview?.length).toBeGreaterThan(2000);
+  });
+
+  it('reads the real forms of an exam course, a credit-only course and a language course', async () => {
+    const ops = await new FakeStag().ops();
+    const pick = (i: Awaited<ReturnType<StagOps['getSubjectInfo']>>) => [
+      i.subject,
+      i.exam_type,
+      i.credit_before_exam,
+      i.exam_form,
+      i.grading_scale,
+      i.credit_scale,
+      i.taught_winter,
+      i.taught_summer,
+      i.languages,
+    ];
+    const rows = [];
+    for (const subject of ['KIV/DB2', 'KMA/MSM', 'KIV/TSP1', 'UJP/AC2']) {
+      rows.push(pick(await ops.getSubjectInfo({ subject, year: '2026' })));
+    }
+    expect(rows).toEqual([
+      ['KIV/DB2', 'Zkouška', true, 'Kombinovaná', '1|2|3|4', 'S|N', false, true, ['Čeština']],
+      ['KMA/MSM', 'Zkouška', true, 'Kombinovaná', '1|2|3|4', 'S|N', true, false, ['Čeština']],
+      ['KIV/TSP1', 'Zápočet', false, 'Kombinovaná', 'S|N', null, false, true, ['Čeština']],
+      ['UJP/AC2', 'Zápočet', false, null, 'S|N', null, false, true, ['Angličtina']],
+    ]);
+  });
+
+  it('cuts long texts to max_chars and says so', async () => {
+    const info = await (
+      await new FakeStag().ops()
+    ).getSubjectInfo({
+      subject: 'KIV/SU',
+      year: '2026',
+      max_chars: 200,
+    });
+    expect(info.truncated).toBe(true);
+    expect(info.overview?.length).toBeLessThanOrEqual(200);
+    expect(info.overview?.endsWith('…')).toBe(true);
+    expect(info.annotation?.length).toBeLessThanOrEqual(200);
+  });
+
+  it('an unknown subject (IS/STAG answers 204) is a final error naming it', async () => {
+    const err = await (
+      await new FakeStag().ops()
+    )
+      .getSubjectInfo({ subject: 'KIV/NEEXISTUJE9', year: '2026' })
+      .then(
+        () => undefined,
+        (e: unknown) => e,
+      );
+    expect(err).toBeInstanceOf(StagError);
+    expect((err as StagError).message).toBe(
+      'predmety/getPredmetInfo: no subject KIV/NEEXISTUJE9 in IS/STAG for the academic year 2026 (404)',
+    );
+    expect((err as StagError).transient).toBe(false);
+  });
+
+  it('a subject without a department fails before any request', async () => {
+    const fake = new FakeStag();
+    const ops = await fake.ops();
+    const before = fake.calls.length;
+    await expect(ops.getSubjectInfo({ subject: 'SU' })).rejects.toThrow(
+      /subject must be <department>\/<code>, such as KIV\/SU; got SU/,
+    );
+    expect(fake.calls).toHaveLength(before);
+    const missing = load('missing-parameter-predmety-getPredmetInfo.json');
+    expect(missing.status).toBe(500);
+  });
+
+  it('an empty or odd body is no subject', () => {
+    expect(subjectInfo(null)).toBeNull();
+    expect(subjectInfo({})).toBeNull();
+    expect(subjectInfo([])).toBeNull();
   });
 });
 
@@ -767,6 +919,15 @@ describe.skipIf(!anyCaptured)('captured responses (scripts/capture-fixtures.mjs)
     for (const w of semesterWorks(captured('podporaVyuky-getStavSP.json')?.body)) {
       expect(w.key, JSON.stringify(w)).toMatch(/^[^@]+@[0-9a-f]{12}$/);
       expect(w.subject, JSON.stringify(w)).not.toBe('');
+    }
+  });
+
+  it('the subject info of enrolled subjects parses', () => {
+    for (const f of readdirSync(CAPTURED).filter((n) =>
+      n.startsWith('captured-predmety-getPredmetInfo-'),
+    )) {
+      const info = subjectInfo(load(f, CAPTURED).body);
+      expect(info?.subject, f).toMatch(/^[^/]+\/[^/]+$/);
     }
   });
 

@@ -1,5 +1,5 @@
 /**
- * A fake stag connector: the six read ops over IS/STAG beans given in the manifest's
+ * A fake stag connector: the seven read ops over IS/STAG beans given in the manifest's
  * `config`, shaped by the real connector's normalizer (connectors/stag/src/normalize.ts),
  * so a task written against it runs unchanged against IS/STAG. Never touches the network.
  *
@@ -12,6 +12,8 @@
  * - `grades`: the `student_na_predmetu` list of `znamky/getZnamkyByStudent`; `works`: the
  *   `skupiny` list of `podporaVyuky/getStavSP`. A `grades` or `works` state key replaces
  *   it, like `terms`. The year, semester and subject filters apply to grades as on IS/STAG.
+ * - `subject_info`: `predmety/getPredmetInfo` beans by subject, `{"KIV/SU": {…}}`; an
+ *   unknown subject fails as on the real connector.
  * - `period`: `{year, semester}` used when an op gets none (default 2026, ZS).
  * - `now`: an ISO instant that fixes the clock for the registration state.
  *
@@ -26,6 +28,7 @@ import {
   pragueNow,
   schedule,
   semesterWorks,
+  subjectInfo,
   subjects,
   type Raw,
 } from '../../../../connectors/stag/src/normalize.ts';
@@ -180,6 +183,26 @@ await runConnector({
                 w.subject.toUpperCase().endsWith(`/${wanted}`),
             ),
           });
+        },
+      }),
+      defineTool({
+        name: 'get_subject_info',
+        input: {
+          subject: z.string().min(1),
+          year: z.string().optional(),
+          max_chars: z.number().int().optional(),
+        },
+        handler: async (args) => {
+          await record('get_subject_info', args);
+          const wanted = args.subject.trim().toUpperCase();
+          const beans = (config.subject_info ?? {}) as Record<string, Raw>;
+          const info = subjectInfo(beans[wanted] ?? null, args.max_chars ?? 4000);
+          if (info === null) {
+            throw new Error(
+              `predmety/getPredmetInfo: no subject ${wanted} in IS/STAG for the academic year ${args.year ?? year} (404)`,
+            );
+          }
+          return toJson(info);
         },
       }),
     ];

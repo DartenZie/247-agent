@@ -23,7 +23,8 @@
           "defaultSkupina": "A",
           "hodnTyp": "B",
           "hodnMaxBodu": 40.0,
-          "predmet": "KIV/UPS"
+          "predmet": "KIV/UPS",
+          "hodnMinBoduAbs": 20.0
         },
         "skupinaStavInfo": {
           "spSkupinaStav": "AKTIVNI",
@@ -125,7 +126,9 @@
                 "value": "8.1.2027 23:59"
               },
               "tmOdevPovolitMezniDo": null,
-              "tmHodnMaxBodu": 10.0
+              "tmHodnMaxBodu": 10.0,
+              "tmHodnMinBoduAbs": 5.0,
+              "tmOdevMaxPokusu": 2
             },
             "blokIdno": 81002,
             "temata": [],
@@ -136,7 +139,8 @@
             },
             "hodnoceniBloku": null
           }
-        ]
+        ],
+        "skupOpravaSplnenyPodminkyBoolean": false
       },
       {
         "skupinaStudentu": {
@@ -149,7 +153,8 @@
           "defaultSkupina": "A",
           "hodnTyp": "B",
           "hodnMaxBodu": 20.0,
-          "predmet": "KIV/PIA"
+          "predmet": "KIV/PIA",
+          "hodnMinBoduAbs": 10.0
         },
         "skupinaStavInfo": {
           "spSkupinaStav": "AKTIVNI",
@@ -191,7 +196,10 @@
               "opravaPocetBoduStr": "18"
             }
           }
-        ]
+        ],
+        "skupOpravaPocetBodu": 18.0,
+        "skupOpravaSplnenyPodminky": "A",
+        "skupOpravaSplnenyPodminkyBoolean": true
       }
     ],
     "bylyOdstranenyNejakeSkupiny": false

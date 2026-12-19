@@ -18,6 +18,9 @@ repeats it. No file holds data of a real person.
 | `terminy-getTerminyProStudenta.json` | synthesized from `WSTerminProStudentaListBean`: five terms, with an open, a closed and a not yet open registration window, a cancelled term the student is registered for, and a full one with the student in the queue |
 | `predmety-getPredmetyByStudent.json` | synthesized from `WSPredmetStudentaListBean`, with `typZk` and `stavAbsolvovani` null as ZČU returned them |
 | `rozvrhy-getRozvrhByStudent.json` | synthesized from `WSRozvrhBean`: two weekly actions and one dated, cancelled exam |
+| `predmety-getPredmetInfo-KIV-SU.json`, `-KIV-DB2`, `-KMA-MSM`, `-KIV-TSP1`, `-UJP-AC2` | **real**, the public subject info of five ZČU subjects for 2026 (two exam courses with a credit before the exam, two credit-only courses, a language course); only the teachers' names and ids are replaced, also inside the texts |
+| `predmety-getPredmetInfo-unknown.json` | **real**, the `204` with no body for a subject that does not exist |
+| `missing-parameter-predmety-getPredmetInfo.json` | **real**, the `500` for a missing `katedra` |
 | `znamky-typyHodnoceni.json` | **real**, IS/STAG's list of grading scales (a public service): `1\|2\|3\|4`, `S\|N`, `P\|N`, `D\|N` with each grade's name and whether it is a pass |
 | `znamky-getZnamkyByStudent.json` | synthesized from `WSHromadnaZnamkaListBean` in the value forms ZČU returned in production: a granted credit with the exam still open, a subject with nothing graded yet, a credit plus a graded exam with points (completed), and a subject passed on the `S\|N` scale (completed) |
 | `podporaVyuky-getStavSP.json` | synthesized from `SPShowPageInfo`: a project block with a chosen topic (submitted, waiting for evaluation), a report block without topics whose hand-in opens at an epoch-millisecond instant, and an evaluated assignment with points |
@@ -49,6 +52,15 @@ captured, so these are observations, not fixtures):
 The grading scales and the names of their grades are the real answer of
 `znamky/typyHodnoceni` (above).
 
+The subject info forms rest on the five real captures: `typZkousky` is `Zkouška` or
+`Zápočet`; `maZapocetPredZk` is `ANO` or `NE`; `formaZkousky` is `Kombinovaná` or null;
+`vyukaZS`, `vyukaLS`, `maVyuku` are `A`/`N`; `nazevStupniceZkZp` is `1|2|3|4` or `S|N`
+and `nazevStupniceZppZk` `S|N` or null; names come as a quoted list (`'A', 'B'`); the texts
+are plain text with `\r\n`, no HTML seen; `metodyHodnotici` and `ziskaneZpusobilosti`
+hold ZČU's QRAM placeholder; without `rok` the service answers for the current year.
+Other names in `typZkousky` (a graded credit) and HTML in the texts are assumed possible
+and handled, not seen.
+
 The facts that still rest on assumptions:
 
 - the value forms of `datum`, `casOd`, `zacatekPrihlasovani`, the deadlines, and of the
@@ -64,6 +76,8 @@ The facts that still rest on assumptions:
   `1|2|3|4`, as `znamky/typyHodnoceni` lists (none seen yet); `zk_body` is a number as a
   string; `stavAbsolvovani` has a third value `N` (not completed) that was not seen;
   `zppzk_pokus`, `zk_pokus` and the dates were not checked;
+- the group totals of the semester works (`skupOpravaPocetBodu`,
+  `skupOpravaSplnenyPodminky[Boolean]`, `hodnMinBoduAbs`) as the fixture fills them;
 - the date-times of the semester works (`date-time` in the schema) come as
   `{"value": "d.m.yyyy H:mm"}`, a zoned ISO string or epoch milliseconds: the reader takes
   all three, and the fixture mixes them;

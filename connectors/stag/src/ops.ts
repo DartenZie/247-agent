@@ -1,8 +1,9 @@
 /**
  * The ops over the IS/STAG services, for the one student role picked at start. Every op
- * is a read: the services are called with the role's `stagUser` and `osCislo`.
+ * is a read: the services are called with the role's `stagUser` and `osCislo`, except
+ * `get_subject_info`, whose public service gets only the subject and the year.
  */
-import type { StagApi } from './api.js';
+import { StagError, type StagApi } from './api.js';
 import type { StagConfig } from './config.js';
 import {
   examTerms,
@@ -12,6 +13,7 @@ import {
   pragueNow,
   schedule,
   semesterWorks,
+  subjectInfo,
   subjects,
   type ExamTerm,
   type Grade,
@@ -19,6 +21,7 @@ import {
   type ScheduleAction,
   type SemesterWork,
   type Student,
+  type SubjectInfo,
   type Subject,
 } from './normalize.js';
 
@@ -30,7 +33,15 @@ export const SERVICES = {
   schedule: 'rozvrhy/getRozvrhByStudent',
   grades: 'znamky/getZnamkyByStudent',
   semesterWorks: 'podporaVyuky/getStavSP',
+  subjectInfo: 'predmety/getPredmetInfo',
 } as const;
+
+export interface SubjectInfoArgs {
+  /** `KIV/SU`, any case. */
+  subject: string;
+  year?: string | undefined;
+  max_chars?: number | undefined;
+}
 
 /** How long the current academic year and semester are reused. */
 const PERIOD_TTL_MS = 6 * 3600_000;
@@ -196,6 +207,43 @@ export class StagOps {
       lang: this.config.lang,
     });
     return { year: p.year, semester: p.semester, works: semesterWorks(body) };
+  }
+
+  async getSubjectInfo(args: SubjectInfoArgs): Promise<SubjectInfo> {
+    const [department, code, extra] = args.subject.trim().toUpperCase().split('/');
+    if (
+      department === undefined ||
+      code === undefined ||
+      extra !== undefined ||
+      !department ||
+      !code
+    ) {
+      throw new StagError(
+        SERVICES.subjectInfo,
+        0,
+        `subject must be <department>/<code>, such as KIV/SU; got ${args.subject}`,
+        { final: true },
+      );
+    }
+    const year = args.year ?? (await this.currentPeriod()).year;
+    // A public service: the subject and the year only, nothing about the student.
+    const body = await this.api.get(SERVICES.subjectInfo, {
+      katedra: department,
+      zkratka: code,
+      rok: year,
+      lang: this.config.lang,
+    });
+    const info = subjectInfo(body, args.max_chars ?? 4000);
+    if (info === null) {
+      // IS/STAG answers an unknown subject with 204 and no body.
+      throw new StagError(
+        SERVICES.subjectInfo,
+        404,
+        `no subject ${department}/${code} in IS/STAG for the academic year ${year}`,
+        { final: true },
+      );
+    }
+    return info;
   }
 
   /** The given year and semester, the missing ones from IS/STAG's current period. */
