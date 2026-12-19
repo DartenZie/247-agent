@@ -148,8 +148,8 @@ for (const name of ['chat', 'email', 'ftp', 'github', 'jira', 'webhook'].filter(
   );
 }
 gap(
-  'production server (agent-01): only after the user asked for a deploy, via the orchestra-server skill',
-  has(/^local\/orchestra-server\//),
+  'production server (agent-01): only after the user asked for a deploy, via the sparky skill',
+  has(/^local\/sparky\//),
 );
 
 if (json) {

@@ -128,8 +128,8 @@ Rules:
 - Interactive logins: `claude /login` (also on the server) and the Codex/ChatGPT login.
 - Live provider keys for `llm` and `decide`. There is no live-key rig, so changes there
   are reported as "not verified live" after the unit tests pass.
-- Anything on the production server (agent-01) beyond the commands the `orchestra-server`
-  skill allows, and any deploy the user did not ask for.
+- Anything on the production server (agent-01) beyond the commands the `sparky` skill
+  allows, and any deploy the user did not ask for.
 - Pushing a branch for the ci rung.
 - Granting permissions. Never edit permission settings to unblock a rung.
 
