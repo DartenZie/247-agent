@@ -15,6 +15,7 @@ import {
   pickStudent,
   pragueNow,
   schedule,
+  subjects,
   text,
   weekday,
 } from './normalize.js';
@@ -220,6 +221,23 @@ describe('identity', () => {
       'the account has no student role in IS/STAG (its roles: VY)',
     );
     expect(() => pickStudent({})).toThrow('the account has no student role in IS/STAG');
+  });
+});
+
+describe('subjects', () => {
+  it('reads typZk and stavAbsolvovani where an installation fills them', () => {
+    // ZČU returns both empty (production, 2026-12-19); the schema has them.
+    expect(
+      subjects({
+        predmetStudenta: [
+          { katedra: 'KIV', zkratka: 'UPS', typZk: 'Zkouška', stavAbsolvovani: 'A' },
+          { katedra: 'KIV', zkratka: 'PIA', typZk: null, stavAbsolvovani: null },
+        ],
+      }).map((x) => [x.subject, x.exam_type, x.completion]),
+    ).toEqual([
+      ['KIV/UPS', 'Zkouška', 'A'],
+      ['KIV/PIA', null, null],
+    ]);
   });
 });
 

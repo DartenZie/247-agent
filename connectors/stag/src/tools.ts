@@ -30,7 +30,7 @@ export function stagTools(o: StagOps): ToolDef[] {
     defineTool({
       name: 'list_subjects',
       description:
-        'The subjects the student is enrolled in for an academic year and semester (default: the current ones; semester "any" for both). Returns {year, semester, subjects: [{subject, department, code, name, year, credits, status, exam_type, completion, recognized}]}.',
+        'The subjects the student is enrolled in for an academic year and semester (default: the current ones; semester "any" for both). Returns {year, semester, subjects: [{subject, department, code, name, year, credits, status, exam_type, completion, recognized}]}; ZČU leaves exam_type and completion empty, list_grades has the completion.',
       input: {
         year: year.optional(),
         semester: z.enum(['ZS', 'LS', 'any']).optional(),
@@ -53,7 +53,7 @@ export function stagTools(o: StagOps): ToolDef[] {
     defineTool({
       name: 'list_grades',
       description:
-        "The student's credit (zápočet) and exam results per subject for every academic year, or one year and semester when given. Returns {year, semester, grades: [{key, subject, department, code, year, semester, credit_type, credit_result, credit_date, credit_attempt, credit_teacher, credit_recognized, exam_type, exam_result, exam_date, exam_attempt, exam_points, exam_teacher, completion, recognized}]}; key = <subject>/<year>/<semester>@<hash of the results, dates, attempts and points>.",
+        "The student's credit (zápočet) and exam results per subject for every academic year, or one year and semester when given. Returns {year, semester, grades: [{key, subject, department, code, year, semester, credit_type, credit_result, credit_date, credit_attempt, credit_teacher, credit_recognized, exam_type, exam_result, exam_date, exam_attempt, exam_points, exam_teacher, completion, recognized}]}; key = <subject>/<year>/<semester>@<hash of the results, dates, attempts and points>. Results are codes: credit_result S granted, N not; exam_result 1-4 (4 fails) or S/N, P/N; exam_type and credit_type hold the scale, such as '1|2|3|4' or 'S|N'; completion A completed, S in progress.",
       input: {
         year: year.optional(),
         semester: z.enum(['ZS', 'LS']).optional(),

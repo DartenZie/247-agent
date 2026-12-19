@@ -263,11 +263,12 @@ describe('list_subjects', () => {
           year: '2026',
           credits: 6,
           status: 'A',
-          exam_type: 'Zkouška',
-          completion: 'N',
+          // ZČU leaves both empty for every subject (production, 2026-12-19).
+          exam_type: null,
+          completion: null,
           recognized: false,
         },
-        expect.objectContaining({ subject: 'KIV/PIA', status: 'B', exam_type: 'Zápočet' }),
+        expect.objectContaining({ subject: 'KIV/PIA', status: 'B', exam_type: null }),
         expect.objectContaining({ subject: 'KMA/MA2', recognized: true }),
       ],
     });
@@ -411,7 +412,7 @@ describe('list_grades', () => {
     expect(fake.calls.at(-1)?.query).not.toHaveProperty('rok');
     expect(res.year).toBe('any');
     expect(res.semester).toBe('any');
-    expect(res.grades.map((g) => g.subject)).toEqual(['KIV/PIA', 'KIV/UPS', 'KMA/MA2']);
+    expect(res.grades.map((g) => g.subject)).toEqual(['KIV/PIA', 'KIV/UPS', 'KMA/MA2', 'KTV/TV1']);
     const ma2 = res.grades.find((g) => g.subject === 'KMA/MA2');
     expect(ma2).toEqual({
       key: expect.stringMatching(/^KMA\/MA2\/2026\/ZS@[0-9a-f]{12}$/) as string,
@@ -420,23 +421,33 @@ describe('list_grades', () => {
       code: 'MA2',
       year: '2026',
       semester: 'ZS',
-      credit_type: 'Zápočet',
-      credit_result: 'Z',
+      credit_type: null,
+      credit_result: 'S',
       credit_date: '2026-12-10',
       credit_attempt: 1,
       credit_teacher: 'Ing. Učitel Testovací, Ph.D.',
       credit_recognized: false,
-      exam_type: 'Zkouška',
+      exam_type: '1|2|3|4',
       exam_result: '2',
       exam_date: '2026-12-18',
       exam_attempt: 1,
       exam_points: 78,
       exam_teacher: 'Ing. Učitel Testovací, Ph.D.',
-      completion: 'S',
+      completion: 'A',
       recognized: false,
     } satisfies Grade);
     const pia = res.grades.find((g) => g.subject === 'KIV/PIA');
-    expect(pia).toMatchObject({ credit_result: null, credit_date: null, exam_result: null });
+    expect(pia).toMatchObject({
+      credit_result: null,
+      credit_date: null,
+      exam_result: null,
+      completion: 'S',
+    });
+    expect(res.grades.find((g) => g.subject === 'KTV/TV1')).toMatchObject({
+      exam_type: 'S|N',
+      exam_result: 'S',
+      completion: 'A',
+    });
   });
 
   it('filters by year, semester and subject', async () => {
@@ -464,12 +475,15 @@ describe('list_grades', () => {
     const { key, ...rest } = g;
     expect(gradeKey(rest)).toBe(key);
     expect(gradeKey({ ...rest, credit_teacher: 'Someone Else' })).toBe(key);
-    expect(gradeKey({ ...rest, credit_type: 'Zápočet' })).toBe(key);
+    expect(gradeKey({ ...rest, credit_type: 'S|N', exam_type: 'S|N' })).toBe(key);
+    expect(gradeKey({ ...rest, completion: 'A' })).toBe(key);
     for (const change of [
-      { credit_result: 'Z' },
+      { credit_result: 'S' },
+      { credit_result: 'N' },
       { credit_date: '2026-12-20' },
       { credit_attempt: 2 },
       { exam_result: '1' },
+      { exam_result: '4' },
       { exam_date: '2027-01-14' },
       { exam_attempt: 2 },
       { exam_points: 91 },

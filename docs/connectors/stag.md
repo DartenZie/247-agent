@@ -76,7 +76,7 @@ Set exactly one way to log in: `username` with `password`, or `ticket`.
 |---|---|---|
 | `whoami` | none | `{ os_cislo, user_name, name, first_name, last_name, email, faculty }` |
 | `list_exam_terms` | `subject` (`KIV/UPS` or `UPS`), `upcoming` (only terms from today on), `registered` (only terms you are registered for); all optional | `{ terms: [ … ] }`, the exam and credit terms of your subjects, registered or not, sorted by start |
-| `list_subjects` | `year` (`2026` is the academic year 2026/2027), `semester` (`ZS`, `LS` or `any`); default the current ones | `{ year, semester, subjects: [{ subject, department, code, name, year, credits, status, exam_type, completion, recognized }] }` |
+| `list_subjects` | `year` (`2026` is the academic year 2026/2027), `semester` (`ZS`, `LS` or `any`); default the current ones | `{ year, semester, subjects: [{ subject, department, code, name, year, credits, status, exam_type, completion, recognized }] }`. ZČU leaves `exam_type` and `completion` empty here; `list_grades` has the completion state |
 | `get_schedule` | `year`, `semester` (`ZS` or `LS`), default the current ones; or `from` and `to` (`YYYY-MM-DD`, together) for every dated action in that range; `all_dates` lists each date of a weekly action | `{ year, semester, from, to, actions: [ … ] }` |
 | `list_grades` | `year`, `semester` (`ZS` or `LS`), `subject`; default every year and both semesters | `{ year, semester, grades: [ … ] }`, one item per subject with the credit and the exam side by side, sorted by year, semester and subject |
 | `list_semester_works` | `year`, `semester` (`ZS` or `LS`), default the current ones; `subject`; `only_mine` (only where you have a topic or a submission) | `{ year, semester, works: [ … ] }`, one item per block of a group, sorted by hand-in deadline |
@@ -111,14 +111,26 @@ Dates are `YYYY-MM-DD` and times `YYYY-MM-DDTHH:MM`, in the university's local t
 | `key` | `<subject>/<year>/<semester>@<hash>`, such as `KIV/UPS/2026/ZS@3f2a…`. The hash covers the credit result and date, the exam result, date and points, and both attempts. It stays when only the teacher's name changes |
 | `subject`, `department`, `code` | `KIV/UPS`, `KIV`, `UPS` |
 | `year`, `semester` | the academic year and `ZS` or `LS` of the enrolment |
-| `credit_type`, `credit_result`, `credit_date`, `credit_attempt`, `credit_teacher` | the credit (zápočet) or graded credit: IS/STAG's name for it, the result (`Z` granted, or a grade), when, which attempt, and who entered it |
+| `credit_type`, `credit_result`, `credit_date`, `credit_attempt`, `credit_teacher` | the credit (zápočet): its grading scale (empty at ZČU), the result (`S` granted, `N` not granted), when, which attempt, and who entered it |
 | `credit_recognized` | the credit was recognized from earlier studies |
-| `exam_type`, `exam_result`, `exam_date`, `exam_attempt`, `exam_points`, `exam_teacher` | the exam: its name, the grade (`1` to `4`, or `A` to `F`), when, which attempt, the points when the subject gives them, and who entered it |
-| `completion` | IS/STAG's completion state of the subject (`S` completed, `N` not yet) |
+| `exam_type`, `exam_result`, `exam_date`, `exam_attempt`, `exam_points`, `exam_teacher` | the exam: its grading scale, the result on that scale, when, which attempt, the points when the subject gives them, and who entered it |
+| `completion` | the state of the subject: `A` completed (absolvoval), `S` still in progress (studuje), including a subject whose semester has not started |
 | `recognized` | the whole subject was recognized |
 
 A subject you have enrolled in but not yet been graded in is listed with the result fields
 `null`.
+
+The grading scale is a code that lists its grades. IS/STAG's own list
+(`znamky/typyHodnoceni`) has these:
+
+| Scale | Grades |
+|---|---|
+| `1\|2\|3\|4` | `1` výborně, `2` velmi dobře, `3` dobře, `4` nevyhověl (fail) |
+| `S\|N` | `S` splněno (passed), `N` nesplněno (fail) |
+| `P\|N` | `P` prospěl (passed), `N` neprospěl (fail) |
+
+A subject without a graded exam, such as one that ends with a credit only, shows the
+`S|N` scale and `exam_result: "S"` once passed.
 
 ### A semester work
 
@@ -253,9 +265,13 @@ tasks:
         ref: "stag:${event.payload.key}"
         text: |
           ${event.payload.subject} (${event.payload.year} ${event.payload.semester})
-          ${event.payload.credit_type || 'Credit'}: ${event.payload.credit_result || '-'}
-          ${event.payload.exam_type || 'Exam'}: ${event.payload.exam_result || '-'}
+          Credit: ${event.payload.credit_result == 'S' && 'granted' || event.payload.credit_result == 'N' && 'not granted' || event.payload.credit_result || '-'}
+          Exam: ${contains(['S', 'P'], event.payload.exam_result) && 'passed' || contains(['N', '4'], event.payload.exam_result) && join('', [event.payload.exam_result, ' (failed)']) || event.payload.exam_result || '-'}
+          Subject: ${event.payload.completion == 'A' && 'completed' || 'not completed yet'}
 ```
+
+To follow only the subjects you have not completed yet, call `list_grades` with the
+current `year` and keep `grades[?completion != 'A']`.
 
 ### Semester works
 

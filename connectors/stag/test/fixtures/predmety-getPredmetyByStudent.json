@@ -1,5 +1,5 @@
 {
-  "source": "synthesized: shape from the IS/STAG OpenAPI schema (stag-ws.zcu.cz/ws/services/rest2/openapi.json, WSPredmetStudentaListBean) and the service documentation; invented data, no real person",
+  "source": "synthesized: shape from the IS/STAG OpenAPI schema (stag-ws.zcu.cz/ws/services/rest2/openapi.json, WSPredmetStudentaListBean) and the service documentation; invented data, no real person; typZk and stavAbsolvovani are null, as ZČU returned them for every subject in production on 2026-12-19",
   "service": "predmety/getPredmetyByStudent",
   "query": {
     "stagUser": "A99B0001P",
@@ -20,8 +20,8 @@
         "kredity": 6,
         "uznano": "N",
         "statut": "A",
-        "stavAbsolvovani": "N",
-        "typZk": "Zkouška"
+        "stavAbsolvovani": null,
+        "typZk": null
       },
       {
         "zkratka": "PIA",
@@ -31,8 +31,8 @@
         "kredity": 5,
         "uznano": "N",
         "statut": "B",
-        "stavAbsolvovani": "N",
-        "typZk": "Zápočet"
+        "stavAbsolvovani": null,
+        "typZk": null
       },
       {
         "zkratka": "MA2",
@@ -42,8 +42,8 @@
         "kredity": 6,
         "uznano": "A",
         "statut": "A",
-        "stavAbsolvovani": "S",
-        "typZk": "Zkouška"
+        "stavAbsolvovani": null,
+        "typZk": null
       }
     ]
   }

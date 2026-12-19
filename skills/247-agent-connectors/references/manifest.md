@@ -241,12 +241,16 @@ credentials. `whoami` → `{os_cislo, user_name, name, email, faculty, …}`;
 `list_exam_terms {subject?, upcoming?, registered?}` → `{terms}`, each flat with ISO local
 times, `registration` (`not_open_yet`|`open`|`closed`|`cancelled`) and
 `key = <id>@<hash of date, times, room, registration window, cancellation>`;
-`list_subjects {year?, semester?}` → `{year, semester, subjects}`;
+`list_subjects {year?, semester?}` → `{year, semester, subjects}` (ZČU leaves its
+`exam_type` and `completion` empty);
 `get_schedule {year?, semester?, from?, to?, all_dates?}` → `{…, actions}`;
 `list_grades {year?, semester?, subject?}` (default every year) → `{year, semester, grades}`,
 one per subject with `credit_*` (zápočet: type, result, date, attempt, teacher) and
 `exam_*` (type, result, date, attempt, points, teacher), `completion`, and
-`key = <subject>/<year>/<semester>@<hash of results, dates, attempts, points>`;
+`key = <subject>/<year>/<semester>@<hash of results, dates, attempts, points>`. Results
+are codes: `credit_result` `S` granted, `N` not; `exam_result` `1`–`4` (`4` fails) or
+`S`/`N`, `P`/`N`; `*_type` is the scale (`1|2|3|4`, `S|N`; `credit_type` empty at ZČU);
+`completion` `A` completed, `S` in progress (`grades[?completion != 'A']` for open ones);
 `list_semester_works {year?, semester?, subject?, only_mine?}` → `{year, semester, works}`,
 one per block of a group with `topic`, `submit_from|until|late_until|resit_until`,
 `state`, `state_text`, `points`, `max_points`, `result` and

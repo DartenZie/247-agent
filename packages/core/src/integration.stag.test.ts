@@ -175,22 +175,23 @@ describe('stag exam terms to chat', () => {
         (await api.getState('stag_grades', 'seen')) !== undefined &&
         (await api.getState('stag_semester_works', 'seen')) !== undefined,
     );
-    // Only subjects with a result are items: KIV/UPS and KMA/MA2, not KIV/PIA.
+    // Only subjects with a result are items: KIV/UPS, KMA/MA2 and KTV/TV1, not KIV/PIA.
     const seenGrades = (await api.getState('stag_grades', 'seen'))?.value as string[];
     expect(seenGrades.map((k) => k.split('@')[0]).sort()).toEqual([
       'KIV/UPS/2026/ZS',
       'KMA/MA2/2026/ZS',
+      'KTV/TV1/2026/ZS',
     ]);
     expect((await api.getState('stag_semester_works', 'seen'))?.value).toHaveLength(3);
 
     const grades = GRADES.map((g) =>
       g.zkratka === 'PIA'
-        ? { ...g, zppzk_hodnoceni: 'Z', zppzk_datum: '19.12.2026', zppzk_pokus: '1' }
+        ? { ...g, zppzk_hodnoceni: 'S', zppzk_datum: '19.12.2026', zppzk_pokus: '1' }
         : g.zkratka === 'MA2'
           ? { ...g, zk_ucit_jmeno: 'Someone Else' }
           : g,
     );
-    const enrolled = { ...GRADES[1], zkratka: 'NEW', zppzk_typ_hodnoceni: 'Zápočet' };
+    const enrolled = { ...GRADES[1], zkratka: 'NEW', zk_typ_hodnoceni: 'S|N' };
     await api.putState('stag', 'grades', [...grades, enrolled] as unknown as JsonValue);
 
     const works = structuredClone(WORKS) as {
@@ -223,7 +224,7 @@ describe('stag exam terms to chat', () => {
     expect(gradeEvents[0]?.source).toBe('stag_grades');
     expect(gradeEvents[0]?.payload).toMatchObject({
       subject: 'KIV/PIA',
-      credit_result: 'Z',
+      credit_result: 'S',
       credit_date: '2026-12-19',
     });
     const workEvents = await api.listEvents({ type: 'stag.semester_work_changed' });
@@ -239,7 +240,13 @@ describe('stag exam terms to chat', () => {
     const texts = await sent();
     expect(texts.map((t) => t.text).sort()).toEqual(
       [
-        ['KIV/PIA (2026 ZS)', 'Klasifikovaný zápočet: Z, 2026-12-19', 'Exam: -', ''].join('\n'),
+        [
+          'KIV/PIA (2026 ZS)',
+          'Credit: granted, 2026-12-19',
+          'Exam: -',
+          'Subject: not completed yet',
+          '',
+        ].join('\n'),
         [
           'KIV/UPS: Protokol z měření',
           'State: Neodevzdáno',
