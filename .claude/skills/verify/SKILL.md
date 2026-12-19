@@ -138,7 +138,7 @@ Rules:
 When you find yourself writing "not verified" about something a script could check,
 propose the rig to the user. A new connector rig is
 `connectors/<name>/test/smoke/smoke.mjs`, plus a `compose.yaml` when it needs servers (see
-`test/smoke/connectors/README.md`); github and jira have none, because their services
-cannot run in a container. A new ACP agent is `test/smoke/acp/agents/<name>.yaml`.
+`test/smoke/connectors/README.md`); github, jira and stag have none, because their
+services cannot run in a container. A new ACP agent is `test/smoke/acp/agents/<name>.yaml`.
 A new rig follows the exit contract and the RESULT line in `test/smoke/lib.mjs`. Then
 teach `scripts/plan.mjs` the paths it covers.

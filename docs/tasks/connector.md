@@ -31,7 +31,7 @@ operation's input. Every value in `args` is templated, and a value that is exact
 Each connector's page lists its operations with their inputs and results:
 [email](../connectors/email.md), [ftp](../connectors/ftp.md),
 [chat](../connectors/chat.md), [github](../connectors/github.md),
-[jira](../connectors/jira.md).
+[jira](../connectors/jira.md), [stag](../connectors/stag.md).
 
 ## What the result is
 

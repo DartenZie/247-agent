@@ -1,0 +1,31 @@
+{
+  "source": "captured anonymously from stag-ws.zcu.cz on 2026-12-19, no credentials sent",
+  "service": "kalendar/getAktualniObdobiInfo",
+  "query": {},
+  "status": 200,
+  "content_type": "application/json;charset=UTF-8",
+  "body": {
+    "obdobi": "ZS",
+    "akademRok": "2026",
+    "semestrInteligentne": "ZS",
+    "akademRokInteligentne": "2026",
+    "posledniVyucovaciDenRoku": {
+      "value": "18.5.2027"
+    },
+    "posledniDenSemestruInteligentne": {
+      "value": "27.12.2026"
+    },
+    "posledniDenZimnihoZkouskoveho": {
+      "value": "14.2.2027"
+    },
+    "posledniDenLetnihoZkouskoveho": {
+      "value": "31.8.2027"
+    },
+    "prvniDenStavajicihoAkademickehoRoku": {
+      "value": "1.9.2026"
+    },
+    "posledniDenStavajicihoAkademickehoRoku": {
+      "value": "31.8.2027"
+    }
+  }
+}

@@ -142,9 +142,9 @@ directory (the ftp `sync` trees). With `--keep` the containers stay up for pokin
 hand, and the run prints the `podman compose … down -v` that removes them.
 
 Adding a connector: a `test/smoke/smoke.mjs` in its directory, plus a
-`test/smoke/compose.yaml` when it needs servers; nothing in `run.mjs`. GitHub and Jira have
-no server one can run in a container, so those two connectors have no smoke run; their
-ops are covered by unit tests against a fake API.
+`test/smoke/compose.yaml` when it needs servers; nothing in `run.mjs`. GitHub, Jira and
+IS/STAG have no server one can run in a container, so those three connectors have no
+smoke run; their ops are covered by unit tests against a fake API.
 
 Found by this rig so far:
 

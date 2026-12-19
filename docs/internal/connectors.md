@@ -264,7 +264,7 @@ straight from TypeScript source; the test fixtures depend on that. The contract:
   done. The SDK classifies nothing on its own: a connector passes its rule or throws the
   class.
 - `createJsonClient({secrets, placeholder = '<redacted>', headers?, fetch?})` is the
-  HTTP layer of the GitHub, Jira, Telegram and Matrix clients. `request({method, url,
+  HTTP layer of the GitHub, Jira, IS/STAG, Telegram and Matrix clients. `request({method, url,
   query?, headers?, body?, timeoutMs})` sends `accept: application/json`, the client's
   headers, then the request's, JSON-encodes `body`, sets `AbortSignal.timeout`, and
   resolves `{status, ok, headers, text, json, body}` for every status (`body` `null` when
@@ -314,12 +314,13 @@ in [`security.md`](security.md); the metrics are `oa_sandbox_net_requests_total`
 | `webhook` | `node:http` | push-style, `transport: none`: one event per verified request | none | none |
 | `github` | GitHub REST | ops only, confined to `repos`; list ops return `{repo, <items>: […]}` for the poller | 15 ops | none |
 | `jira` | Jira REST v3 (Cloud, ADF converted) or v2 (Data Center) | ops only, confined to `projects`; JQL wrapped as `project in (…) AND (…)` | 8 ops | none |
+| `stag` | IS/STAG REST (`/ws/services/rest2`), HTTP Basic with a password or a user ticket | ops only, every one a GET for the one student role picked in `setup` (`help/getStagUserListForActualUserV2`), sent as `stagUser` and `osCislo`; beans flattened by `normalize.ts`, which the fake runs from source; `list_semester_works` reads `podporaVyuky/getStavSP`, which IS/STAG marks as not guaranteed | `whoami`, `list_exam_terms`, `list_subjects`, `get_schedule`, `list_grades`, `list_semester_works` | none |
 
 Transient errors per connector, each with tests on its failure paths:
 
 | Connector | Transient |
 |---|---|
-| `github`, `jira`, `chat` | the client's error (`GitHubError`, `JiraError`, `TelegramError`, `MatrixError`) sets `transient` from `isTransientHttpError`, with `fetch`'s error as `cause` for status `0`. Idempotent: GET, HEAD, PUT, DELETE on GitHub and Jira, plus Jira's `POST /search…`; Telegram's `get…` methods; Matrix's GET, and a send whose transaction id derives from a `ref` (`MatrixCallOptions.idempotent`); any other send's transaction id is new per call. `github` adds a `403` with `x-ratelimit-remaining: 0` or `retry-after` |
+| `github`, `jira`, `stag`, `chat` | the client's error (`GitHubError`, `JiraError`, `StagError`, `TelegramError`, `MatrixError`) sets `transient` from `isTransientHttpError`, with `fetch`'s error as `cause` for status `0`. Idempotent: GET, HEAD, PUT, DELETE on GitHub and Jira, plus Jira's `POST /search…`; Telegram's `get…` methods; Matrix's GET, and a send whose transaction id derives from a `ref` (`MatrixCallOptions.idempotent`); any other send's transaction id is new per call. `github` adds a `403` with `x-ratelimit-remaining: 0` or `retry-after`. `stag` is all GETs, but keeps final a `401`/`403` (credentials), a `500` whose text names a parameter (IS/STAG's answer to a missing one) and a non-JSON `200` |
 | `email` | `errors.ts`, `isTransientMailError`, passed as `runConnector({transient})`: network codes; nodemailer's `ECONNECTION`, `ETIMEDOUT`, `ESOCKET` with a network `originalCode`, an SMTP `4xx` `responseCode`; imapflow's connection, timeout and `ETHROTTLE` codes and `UNAVAILABLE`/`INUSE`; the POP3 client throws `TransientError` for a timeout, a closed connection and `-ERR [IN-USE]`/`[SYS/TEMP]` |
 | `ftp` | `errors.ts`, `isTransientFileError(err, {repeatable})`, applied in `describe()` of `ftp.ts` and `sftp.ts`, which wraps the library error as `cause`: for `connect` and the read-only steps an FTP `4xx`, network codes and basic-ftp's and ssh2's timeout and broken-connection errors; for a write only `425` and `450`, which come before anything changed |
 
@@ -396,7 +397,7 @@ configuration reference. Event `source` is always the manifest name, so a manife
 named `mail` emits with `source: mail`.
 
 The fakes in `packages/core/test/fixtures/` (`fake-email.ts`, `fake-ftp.ts`,
-`fake-chat.ts`, `fake-mcp.ts`, `fake-plain.ts`, `fake-acp.ts`) keep the real ops' shapes,
+`fake-chat.ts`, `fake-stag.ts`, `fake-mcp.ts`, `fake-plain.ts`, `fake-acp.ts`) keep the real ops' shapes,
 so a tasks file tried against them runs unchanged against the real connectors.
 
 ## Invariants a change must keep

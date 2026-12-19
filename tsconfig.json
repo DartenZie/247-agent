@@ -9,6 +9,7 @@
     { "path": "connectors/chat" },
     { "path": "connectors/webhook" },
     { "path": "connectors/github" },
-    { "path": "connectors/jira" }
+    { "path": "connectors/jira" },
+    { "path": "connectors/stag" }
   ]
 }

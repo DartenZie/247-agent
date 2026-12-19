@@ -1,0 +1,13 @@
+{
+  "source": "captured anonymously from stag-ws.zcu.cz on 2026-12-19, no credentials sent",
+  "service": "rozvrhy/getRozvrhByStudent",
+  "query": {
+    "osCislo": "X00000",
+    "rok": "2026",
+    "semestr": "ZS"
+  },
+  "status": 401,
+  "content_type": "text/plain;charset=UTF-8",
+  "www_authenticate": "Basic realm=\"STAGWS\"",
+  "body": "Pristup k temto datum neni povolen kvuli nastaveni systemu. Vysvetleni: Nepřihlášený uživatel nemá přístup.\n\nAccess to these data is not allowed due to system settings. Explanation: No access for unauthenticated users."
+}

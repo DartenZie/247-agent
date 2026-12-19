@@ -1,0 +1,295 @@
+{
+  "source": "synthesized: shape from the IS/STAG OpenAPI schema (stag-ws.zcu.cz/ws/services/rest2/openapi.json, WSTerminProStudentaListBean) and the service documentation; invented data, no real person",
+  "service": "terminy/getTerminyProStudenta",
+  "query": {
+    "stagUser": "A99B0001P",
+    "osCislo": "A99B0001P",
+    "lang": "cs"
+  },
+  "status": 200,
+  "content_type": "application/json;charset=UTF-8",
+  "body": {
+    "termin": [
+      {
+        "termIdno": 9000101,
+        "ucitIdno": 90001,
+        "ucitel": {
+          "ucitIdno": 90001,
+          "jmeno": "Učitel",
+          "prijmeni": "Testovací",
+          "titulPred": "Ing.",
+          "titulZa": "Ph.D.",
+          "platnost": "A",
+          "zamestnanec": "A"
+        },
+        "predmet": "UPS",
+        "katedra": "KIV",
+        "rok": "2026",
+        "semestr": "ZS",
+        "datum": {
+          "value": "14.1.2027"
+        },
+        "obsazeni": "12",
+        "limit": "20",
+        "skupinaObsazeni": null,
+        "skupinaLimit": null,
+        "nadSkupinaObsazeni": null,
+        "nadSkupinaLimit": null,
+        "casOd": "09:00",
+        "casDo": "11:00",
+        "budova": "UN",
+        "mistnost": "UN303",
+        "kontakt": null,
+        "poznamka": "Písemná část, přineste si kalkulačku.",
+        "opravny": "N",
+        "deadlineDatumOdhlaseni": {
+          "value": "13.1.2027 12:00"
+        },
+        "deadlineDatumPrihlaseni": {
+          "value": "12.1.2027 23:59"
+        },
+        "zacatekPrihlasovani": {
+          "value": "1.12.2026 8:00"
+        },
+        "platnost": "A",
+        "typTerminu": "Zkouška",
+        "grteIdno": null,
+        "osCislo": "A99B0001P",
+        "zapsan": false,
+        "lzeZapsatOdepsat": true,
+        "kodDuvoduProcNelzeZapsatOdepsat": null,
+        "textDuvoduProcNelzeZapsatOdepsat": null,
+        "popisDuvoduProcNelzeZapsatOdepsat": null,
+        "frontaZapsan": false,
+        "frontaLzeZapsatOdepsat": false,
+        "frontaKodDuvoduProcNelzeZapsatOdepsat": null,
+        "frontaTextDuvoduProcNelzeZapsatOdepsat": null,
+        "frontaPopisDuvoduProcNelzeZapsatOdepsat": null
+      },
+      {
+        "termIdno": 9000102,
+        "ucitIdno": 90001,
+        "ucitel": {
+          "ucitIdno": 90001,
+          "jmeno": "Učitel",
+          "prijmeni": "Testovací",
+          "titulPred": "Ing.",
+          "titulZa": "Ph.D.",
+          "platnost": "A",
+          "zamestnanec": "A"
+        },
+        "predmet": "UPS",
+        "katedra": "KIV",
+        "rok": "2026",
+        "semestr": "ZS",
+        "datum": {
+          "value": "4.2.2027"
+        },
+        "obsazeni": "0",
+        "limit": "20",
+        "skupinaObsazeni": null,
+        "skupinaLimit": null,
+        "nadSkupinaObsazeni": null,
+        "nadSkupinaLimit": null,
+        "casOd": "09:00",
+        "casDo": "11:00",
+        "budova": "UN",
+        "mistnost": "UN303",
+        "kontakt": null,
+        "poznamka": null,
+        "opravny": "A",
+        "deadlineDatumOdhlaseni": {
+          "value": "3.2.2027 12:00"
+        },
+        "deadlineDatumPrihlaseni": {
+          "value": "2.2.2027 23:59"
+        },
+        "zacatekPrihlasovani": {
+          "value": "20.1.2027 8:00"
+        },
+        "platnost": "A",
+        "typTerminu": "Zkouška",
+        "grteIdno": null,
+        "osCislo": "A99B0001P",
+        "zapsan": false,
+        "lzeZapsatOdepsat": false,
+        "kodDuvoduProcNelzeZapsatOdepsat": "NEZACALO",
+        "textDuvoduProcNelzeZapsatOdepsat": "Přihlašování na termín ještě nezačalo",
+        "popisDuvoduProcNelzeZapsatOdepsat": null,
+        "frontaZapsan": false,
+        "frontaLzeZapsatOdepsat": false,
+        "frontaKodDuvoduProcNelzeZapsatOdepsat": null,
+        "frontaTextDuvoduProcNelzeZapsatOdepsat": null,
+        "frontaPopisDuvoduProcNelzeZapsatOdepsat": null
+      },
+      {
+        "termIdno": 9000103,
+        "ucitIdno": 90001,
+        "ucitel": {
+          "ucitIdno": 90001,
+          "jmeno": "Učitel",
+          "prijmeni": "Testovací",
+          "titulPred": "Ing.",
+          "titulZa": "Ph.D.",
+          "platnost": "A",
+          "zamestnanec": "A"
+        },
+        "predmet": "PIA",
+        "katedra": "KIV",
+        "rok": "2026",
+        "semestr": "ZS",
+        "datum": {
+          "value": "16.12.2026"
+        },
+        "obsazeni": "28",
+        "limit": "30",
+        "skupinaObsazeni": null,
+        "skupinaLimit": null,
+        "nadSkupinaObsazeni": null,
+        "nadSkupinaLimit": null,
+        "casOd": "13:00",
+        "casDo": "14:30",
+        "budova": "UC",
+        "mistnost": "UC326",
+        "kontakt": null,
+        "poznamka": null,
+        "opravny": "N",
+        "deadlineDatumOdhlaseni": {
+          "value": "15.12.2026 12:00"
+        },
+        "deadlineDatumPrihlaseni": {
+          "value": "15.12.2026 12:00"
+        },
+        "zacatekPrihlasovani": {
+          "value": "25.11.2026 8:00"
+        },
+        "platnost": "A",
+        "typTerminu": "Zápočet",
+        "grteIdno": null,
+        "osCislo": "A99B0001P",
+        "zapsan": true,
+        "lzeZapsatOdepsat": false,
+        "kodDuvoduProcNelzeZapsatOdepsat": null,
+        "textDuvoduProcNelzeZapsatOdepsat": "Termín již proběhl",
+        "popisDuvoduProcNelzeZapsatOdepsat": null,
+        "frontaZapsan": false,
+        "frontaLzeZapsatOdepsat": false,
+        "frontaKodDuvoduProcNelzeZapsatOdepsat": null,
+        "frontaTextDuvoduProcNelzeZapsatOdepsat": null,
+        "frontaPopisDuvoduProcNelzeZapsatOdepsat": null
+      },
+      {
+        "termIdno": 9000104,
+        "ucitIdno": 90001,
+        "ucitel": {
+          "ucitIdno": 90001,
+          "jmeno": "Učitel",
+          "prijmeni": "Testovací",
+          "titulPred": "Ing.",
+          "titulZa": "Ph.D.",
+          "platnost": "A",
+          "zamestnanec": "A"
+        },
+        "predmet": "MA2",
+        "katedra": "KMA",
+        "rok": "2026",
+        "semestr": "ZS",
+        "datum": {
+          "value": "20.1.2027"
+        },
+        "obsazeni": "17",
+        "limit": "40",
+        "skupinaObsazeni": null,
+        "skupinaLimit": null,
+        "nadSkupinaObsazeni": null,
+        "nadSkupinaLimit": null,
+        "casOd": "10:00",
+        "casDo": "12:00",
+        "budova": "UL",
+        "mistnost": "UL408",
+        "kontakt": null,
+        "poznamka": null,
+        "opravny": "N",
+        "deadlineDatumOdhlaseni": {
+          "value": "19.1.2027 12:00"
+        },
+        "deadlineDatumPrihlaseni": {
+          "value": "18.1.2027 23:59"
+        },
+        "zacatekPrihlasovani": {
+          "value": "1.12.2026 8:00"
+        },
+        "platnost": "N",
+        "typTerminu": "Zkouška",
+        "grteIdno": null,
+        "osCislo": "A99B0001P",
+        "zapsan": true,
+        "lzeZapsatOdepsat": false,
+        "kodDuvoduProcNelzeZapsatOdepsat": null,
+        "textDuvoduProcNelzeZapsatOdepsat": "Termín byl zrušen",
+        "popisDuvoduProcNelzeZapsatOdepsat": null,
+        "frontaZapsan": false,
+        "frontaLzeZapsatOdepsat": false,
+        "frontaKodDuvoduProcNelzeZapsatOdepsat": null,
+        "frontaTextDuvoduProcNelzeZapsatOdepsat": null,
+        "frontaPopisDuvoduProcNelzeZapsatOdepsat": null
+      },
+      {
+        "termIdno": 9000105,
+        "ucitIdno": 90001,
+        "ucitel": {
+          "ucitIdno": 90001,
+          "jmeno": "Učitel",
+          "prijmeni": "Testovací",
+          "titulPred": "Ing.",
+          "titulZa": "Ph.D.",
+          "platnost": "A",
+          "zamestnanec": "A"
+        },
+        "predmet": "UPS",
+        "katedra": "KIV",
+        "rok": "2026",
+        "semestr": "ZS",
+        "datum": {
+          "value": "21.1.2027"
+        },
+        "obsazeni": "20",
+        "limit": "20",
+        "skupinaObsazeni": null,
+        "skupinaLimit": null,
+        "nadSkupinaObsazeni": null,
+        "nadSkupinaLimit": null,
+        "casOd": "13:00",
+        "casDo": "15:00",
+        "budova": "UN",
+        "mistnost": "UN305",
+        "kontakt": null,
+        "poznamka": null,
+        "opravny": "N",
+        "deadlineDatumOdhlaseni": {
+          "value": "20.1.2027 12:00"
+        },
+        "deadlineDatumPrihlaseni": {
+          "value": "19.1.2027 23:59"
+        },
+        "zacatekPrihlasovani": {
+          "value": "1.12.2026 8:00"
+        },
+        "platnost": "A",
+        "typTerminu": "Zkouška",
+        "grteIdno": null,
+        "osCislo": "A99B0001P",
+        "zapsan": false,
+        "lzeZapsatOdepsat": false,
+        "kodDuvoduProcNelzeZapsatOdepsat": null,
+        "textDuvoduProcNelzeZapsatOdepsat": "Termín je plně obsazen",
+        "popisDuvoduProcNelzeZapsatOdepsat": null,
+        "frontaZapsan": true,
+        "frontaLzeZapsatOdepsat": false,
+        "frontaKodDuvoduProcNelzeZapsatOdepsat": null,
+        "frontaTextDuvoduProcNelzeZapsatOdepsat": null,
+        "frontaPopisDuvoduProcNelzeZapsatOdepsat": null
+      }
+    ]
+  }
+}

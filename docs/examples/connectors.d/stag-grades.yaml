@@ -1,0 +1,20 @@
+# The built-in poller over the stag connector (stag.yaml): every 30 minutes it reads the
+# student's credit (zápočet) and exam results for every year and emits `stag.grade_changed`
+# for every subject whose result it has not seen in this form. The key is
+# `<subject>/<year>/<semester>@<hash>`, where the hash covers the credit result and date,
+# the exam grade, date and points, and both attempts, so a granted credit, a new grade or a
+# new attempt is news; who entered it is not. Only rows with a result count, so a subject
+# enrolled at the start of a semester is not news until something is graded.
+# Seen keys: GET /v1/state/stag_grades/seen.
+name: stag_grades
+builtin: poller
+config:
+  schedule: "*/30 * * * *"
+  tz: Europe/Prague
+  connector: stag
+  op: list_grades
+  items: "grades[?credit_result || exam_result]"
+  item_key: "key"
+  event: stag.grade_changed
+  first_run: skip          # results that exist at install time are not news
+  keep: 2000

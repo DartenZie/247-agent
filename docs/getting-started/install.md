@@ -165,7 +165,7 @@ The release tree, under `/opt/247-agent` or wherever you unpacked it:
 |---|---|
 | `bin/247-agent-core` | the daemon, the always-on process |
 | `bin/oa` | the command-line tool |
-| `bin/247-agent-connector-<name>` | the bundled connectors (`email`, `ftp`, `chat`, `webhook`, `github`, `jira`), which manifests name by this launcher |
+| `bin/247-agent-connector-<name>` | the bundled connectors (`email`, `ftp`, `chat`, `webhook`, `github`, `jira`, `stag`), which manifests name by this launcher |
 | `bin/247-agent-connector-host` | runs one connector in its own systemd unit |
 | `lib/`, `node/`, `node_modules/` | the bundled code, the vendored Node.js (with `npm` and `npx`), the SQLite addon |
 | `share/doc/` | this documentation |
