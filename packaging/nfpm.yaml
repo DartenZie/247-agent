@@ -1,8 +1,10 @@
 # nfpm description of the .deb and .rpm packages (scripts/build-package.sh fills the
 # variables from a release tree built by scripts/build-release.sh). The package puts the
-# same tree as the tarball under /opt/247-agent, links /usr/bin/oa, ships the unit and a
-# starter /etc/247-agent as config files the package manager never overwrites, and
-# creates the 247-agent user in preinstall. docs/getting-started/install.md.
+# same tree as the tarball under /opt/247-agent, links /usr/bin/oa, ships the two units
+# under /usr/lib/systemd/system as plain files that every upgrade replaces (local changes
+# go in drop-ins), ships a starter /etc/247-agent as config files the package manager
+# never overwrites, and creates the 247-agent user in preinstall.
+# docs/getting-started/install.md.
 name: 247-agent
 arch: ${ARCH}
 platform: linux

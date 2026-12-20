@@ -32,8 +32,11 @@ so the shipped unit never references files that may not exist.
 # /etc/systemd/system/247-agent.service
 [Unit]
 Description=247-agent core
+Documentation=file:///opt/247-agent/share/doc/operations/production.md https://github.com/DartenZie/247-agent/blob/main/docs/operations/production.md
 After=network-online.target
 Wants=network-online.target
+StartLimitIntervalSec=600
+StartLimitBurst=5
 
 [Service]
 Type=notify
@@ -46,6 +49,7 @@ Restart=always
 RestartSec=5
 TimeoutStartSec=300
 TimeoutStopSec=90
+KillMode=mixed
 WatchdogSec=60
 RuntimeDirectory=247-agent
 StateDirectory=247-agent
@@ -63,7 +67,15 @@ WantedBy=multi-user.target
 the database and bound its socket, and fails if it cannot. The daemon notifies through a
 `systemd-notify` child, hence `NotifyAccess=all`. `WatchdogSec=60`: a daemon whose event
 loop stops for a minute is killed (`Watchdog timeout` in the journal) and restarted.
-`TimeoutStopSec` stays above `shutdown.grace` plus 10 seconds.
+`TimeoutStopSec` stays above `shutdown.grace` plus 10 seconds. `KillMode=mixed`: a stop
+or restart sends SIGTERM to the daemon alone, so the shell commands and connectors of
+runs in flight keep working while it drains; systemd SIGKILLs what is left once the
+daemon has exited. Without it (systemd's default `control-group`) every process gets
+SIGTERM at once and the runs in flight fail; `systemctl show -p KillMode --value
+247-agent` must print `mixed`, and `share/check-service.sh` warns otherwise.
+`systemctl kill 247-agent` signals every process unless given `--kill-whom=main`.
+`StartLimitIntervalSec=600` and `StartLimitBurst=5`: a sixth start within ten minutes
+is refused and the unit stays `failed`; `systemctl reset-failed 247-agent` clears it.
 
 With `secrets: { backend: systemd-credentials }` each `LoadCredential=` name is a
 secret of the same name. `RuntimeDirectory` creates `/run/247-agent` for the socket;
@@ -127,9 +139,13 @@ same manifests work in development; `npm run release` builds the tarball
 (`scripts/build-release.sh --target linux-x64` cross-builds from a Mac).
 
 Upgrade: unpack the new tarball as `/opt/247-agent-<version>`, repoint `/opt/247-agent`
-(a symlink is easiest), `oa validate`, `systemctl restart 247-agent`.
-Prefer restarting when no `agent` run is in flight (`GET /v1/runs?status=running`);
-interrupted runs are retried per policy or failed as interrupted.
+(a symlink is easiest), `oa validate`, copy the new `share/systemd/247-agent.service` over
+the one in `/etc/systemd/system/` (local changes live in drop-ins) and
+`systemctl daemon-reload`, then `systemctl restart 247-agent`. The restart gives runs in
+flight `shutdown.grace` (30 s) to finish; a run still going then is aborted and runs the
+same attempt again after the start, an `agent` run from a fresh worktree. Prefer
+restarting when no `agent` run is in flight (`oa runs ls --status running`). An
+operation in flight on a connector in its own unit fails: systemd stops that unit first.
 
 ## Operating
 

@@ -10,15 +10,19 @@
 #
 # Add ReadWritePaths= for any other directory a shell task writes to (a site checkout).
 # TimeoutStopSec= must stay above `shutdown.grace` in agent.yaml plus 10 seconds; raise
-# both together. Type=notify: `systemctl start` returns once the daemon has loaded its
-# config, opened the database and bound its socket. It sends each notification through a
-# systemd-notify child, hence NotifyAccess=all. WatchdogSec=: a daemon whose event loop
-# stops answering for a minute is killed and restarted. TimeoutStartSec= leaves room for a
-# database migration on start. StartLimitIntervalSec= and StartLimitBurst=: a sixth start
-# within ten minutes is refused and the unit stays failed, so a crash loop shows in
-# `systemctl is-failed` instead of restarting forever; `systemctl reset-failed 247-agent`
-# allows a start again at once. ExecReload= uses the shell's own kill: /bin/kill comes with
-# procps, which a minimal Debian does not have.
+# both together. KillMode=mixed: a stop sends SIGTERM to the daemon alone, so the shell
+# commands and connectors of the runs in flight keep working while it drains them; what is
+# left in the unit once the daemon has exited, or at TimeoutStopSec=, gets SIGKILL.
+# systemd's default, control-group, sends SIGTERM to every process of the unit at once,
+# and the runs in flight fail. Type=notify: `systemctl start` returns once the daemon has
+# loaded its config, opened the database and bound its socket. It sends each notification
+# through a systemd-notify child, hence NotifyAccess=all. WatchdogSec=: a daemon whose
+# event loop stops answering for a minute is killed and restarted. TimeoutStartSec= leaves
+# room for a database migration on start. StartLimitIntervalSec= and StartLimitBurst=: a
+# sixth start within ten minutes is refused and the unit stays failed, so a crash loop
+# shows in `systemctl is-failed` instead of restarting forever; `systemctl reset-failed
+# 247-agent` allows a start again at once. ExecReload= uses the shell's own kill:
+# /bin/kill comes with procps, which a minimal Debian does not have.
 [Unit]
 Description=247-agent core
 Documentation=file:///opt/247-agent/share/doc/operations/production.md https://github.com/DartenZie/247-agent/blob/main/docs/operations/production.md
@@ -38,6 +42,7 @@ Restart=always
 RestartSec=5
 TimeoutStartSec=300
 TimeoutStopSec=90
+KillMode=mixed
 WatchdogSec=60
 RuntimeDirectory=247-agent
 StateDirectory=247-agent

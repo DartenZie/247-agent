@@ -90,8 +90,8 @@ the working tree (tracked and untracked, minus `.gitignore`) into a privileged D
 container with the `.node-version` Node and bubblewrap, and runs `npm ci`, build, test
 with `OA_REQUIRE_BWRAP=1` and validate. `--systemd=always` boots systemd in the
 container and repeats CI's last steps: the release tree, the `.deb`, install, unit
-active, `oa run hello --wait`, purge. Downloads are cached in a volume; `--keep` leaves
-the container to look inside. On Apple Silicon it tests linux-arm64. Exit 3 is the
+active, `oa run hello --wait`, a restart that drains a run in flight, purge. Downloads
+are cached in a volume; `--keep` leaves the container to look inside. On Apple Silicon it tests linux-arm64. Exit 3 is the
 environment (no engine, image or container could not be set up); the usual suspects are
 `podman machine start` and disk space.
 

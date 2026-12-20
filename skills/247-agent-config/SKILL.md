@@ -91,7 +91,8 @@ When an agent edits the daemon's own configuration:
 - Keep `docs/examples/*.yaml` and `docs/examples/connectors.d/*.yaml` valid if the
   repo's examples are touched.
 - Validate, then reload. Never restart while an `agent` run is in flight unless the
-  human asked; it will be retried from a fresh worktree or fail as interrupted.
+  human asked: a run that does not finish within `shutdown.grace` is aborted and starts
+  its attempt again from a fresh worktree.
 - Budgets and caps go down easily and up only with the human's say-so.
 - Describe your change to the human with `oa diff` output, not your own summary of it:
   the human approves what the code computed.

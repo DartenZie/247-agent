@@ -12,7 +12,8 @@
 # of skipping them.
 # --systemd=always boots systemd in the container and, after those, does what the last CI
 # steps do: builds the release tree and the .deb, installs it, checks the unit is active,
-# runs `oa run hello --wait` and purges the package.
+# runs `oa run hello --wait`, restarts the unit while a run is in flight and requires the
+# run to finish in the drain, and purges the package.
 # --keep leaves the container running afterwards (its name is printed) to look inside.
 #
 # The working tree is copied in (tracked and untracked files, minus what .gitignore drops),
@@ -50,7 +51,7 @@ while [ $# -gt 0 ]; do
   case $1 in
     --systemd=never|--systemd=always) systemd=${1#--systemd=}; shift ;;
     --keep) keep=1; shift ;;
-    -h|--help) trap - EXIT; sed -n '2,29p' "$0"; exit 0 ;;
+    -h|--help) trap - EXIT; sed -n '2,30p' "$0"; exit 0 ;;
     *) echo "unknown argument: $1" >&2; result="ERROR usage"; exit 2 ;;
   esac
 done
@@ -237,6 +238,53 @@ etc_owner() {
 etc_owner
 systemctl reload 247-agent
 oa health
+step "a restart lets a shell run in flight finish while the daemon drains (issue #348)"
+cat > /etc/247-agent/tasks.d/drain.yaml << "EOF"
+tasks:
+  - name: drain
+    trigger: { kind: manual }
+    action: { kind: shell, cmd: [sleep, "5"] }
+EOF
+chown root:247-agent /etc/247-agent/tasks.d/drain.yaml
+chmod 640 /etc/247-agent/tasks.d/drain.yaml
+oa reload
+run=$(oa run drain | awk "{print \$2}")
+# The stop must find the sleep itself in the unit, not just a running run record.
+procs=/sys/fs/cgroup$(systemctl show -p ControlGroup --value 247-agent)/cgroup.procs
+in_unit() { while read -r p; do [ "$(cat "/proc/$p/comm" 2> /dev/null)" = "$1" ] && return 0; done < "$procs"; return 1; }
+for _ in $(seq 50); do in_unit sleep && break; sleep 0.2; done
+in_unit sleep || { echo "no sleep in $procs"; cat "$procs"; oa runs show "$run" || true; exit 1; }
+cursor=$(journalctl -n 0 --show-cursor --no-pager | sed -n "s/^-- cursor: //p")
+[ -n "$cursor" ] || { echo "journalctl printed no cursor"; exit 1; }
+systemctl reset-failed 247-agent
+systemctl restart 247-agent
+# Type=notify: the new daemon is ready, so the old one has exited. `oa runs show` exits 1
+# for a failed run.
+status=$({ oa runs show "$run" || true; } | awk "\$1 == \"status\" {print \$2}")
+for _ in $(seq 50); do
+  journalctl -u 247-agent --after-cursor "$cursor" --no-pager -o cat > /tmp/drain.log
+  grep -q "\"msg\":\"daemon.stopped\"" /tmp/drain.log && break
+  sleep 0.2
+done
+drain_fail() { echo "$1"; oa runs show "$run" || true; cat /tmp/drain.log; exit 1; }
+[ "$status" = succeeded ] || drain_fail "the run in flight ended ${status:-unknown}, not succeeded"
+grep "$run" /tmp/drain.log | grep "\"msg\":\"run.succeeded\"" || drain_fail "the old daemon did not finish the run while it drained"
+failed=$(oa events tail --type task.drain.failed -n 100 --json)
+case $failed in *"$run"*) drain_fail "task.drain.failed was published for $run" ;; esac
+grep "\"msg\":\"executor.draining\"" /tmp/drain.log || drain_fail "the old daemon did not drain"
+if grep -q "killed by SIGTERM" /tmp/drain.log; then drain_fail "a process of the unit was killed by SIGTERM"; fi
+rm /etc/247-agent/tasks.d/drain.yaml
+oa reload
+step "check-service.sh warns about a unit that signals every process on a stop"
+sh /opt/247-agent/share/check-service.sh --settle 0 2> /tmp/check.err
+if grep KillMode /tmp/check.err; then echo "the packaged unit has the wrong KillMode"; exit 1; fi
+mkdir -p /etc/systemd/system/247-agent.service.d
+printf "[Service]\nKillMode=control-group\n" > /etc/systemd/system/247-agent.service.d/killmode-test.conf
+systemctl daemon-reload
+sh /opt/247-agent/share/check-service.sh --settle 0 2> /tmp/check.err
+grep "warning: 247-agent has KillMode=control-group" /tmp/check.err || { cat /tmp/check.err; exit 1; }
+rm -r /etc/systemd/system/247-agent.service.d
+systemctl daemon-reload
 step "an upgrade checks the config and that the daemon came up (issue #61)"
 deb=$(ls dist-release/247-agent_*_"$(dpkg --print-architecture)".deb)
 # As a package before issue #117 left it: the upgrade gives the config back to root.

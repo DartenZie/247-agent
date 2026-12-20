@@ -36,11 +36,19 @@ interface Fakes {
   restarts?: string[];
   /** What `oa health` prints, or null for a daemon that cannot be reached. */
   health?: string | null;
+  /** What `systemctl show -p KillMode --value` prints, or null when it fails. */
+  killMode?: string | null;
 }
 
 /** A fake `systemctl` and `oa` on PATH, scripted by files under the temp dir. */
-function fakes({ active = 'active', restarts = ['0'], health = report('ok') }: Fakes): string {
+function fakes({
+  active = 'active',
+  restarts = ['0'],
+  health = report('ok'),
+  killMode = 'mixed',
+}: Fakes): string {
   writeFileSync(join(root, 'active'), active);
+  writeFileSync(join(root, 'kill-mode'), killMode ?? '');
   writeFileSync(join(root, 'restarts'), restarts.join('\n') + '\n');
   writeFileSync(join(root, 'calls'), '0');
   writeFileSync(
@@ -53,6 +61,14 @@ case "$1" in
     case "$*" in *--quiet*) ;; *) echo "$state" ;; esac
     [ "$state" = active ] ;;
   show)
+    case "$*" in
+      *KillMode*)
+        ${
+          killMode === null
+            ? 'echo "Failed to parse property KillMode" >&2; exit 1'
+            : 'cat "$d/kill-mode"; echo; exit 0'
+        } ;;
+    esac
     n=$(($(cat "$d/calls") + 1)); echo $n > "$d/calls"
     line=$(sed -n "\${n}p" "$d/restarts"); [ -n "$line" ] || line=$(tail -n 1 "$d/restarts")
     echo "$line" ;;
@@ -155,6 +171,34 @@ describe.skipIf(process.platform === 'win32')('check-service.sh', () => {
     expect(run.status).toBe(0);
     expect(run.stdout).toContain('247-agent is up: degraded');
     expect(run.stderr).toContain('warning: 247-agent is degraded');
+  });
+
+  it('warns, and still passes, when a stop signals every process of the unit (#348)', () => {
+    const run = check(fakes({ killMode: 'control-group' }));
+    expect(run.status).toBe(0);
+    expect(run.stdout).toContain('247-agent is up: ok');
+    const warnings = run.stderr.split('\n').filter((line) => line !== '');
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toMatch(/^warning: 247-agent has KillMode=control-group: /);
+    expect(warnings[0]).toContain('runs in flight fail instead of draining');
+    expect(warnings[0]).toContain('KillMode=mixed');
+    expect(warnings[0]).toContain('systemctl edit 247-agent');
+  });
+
+  it('names the unit it checks in the KillMode warning', () => {
+    const run = check(fakes({ killMode: 'control-group' }), ['--unit', 'other']);
+    expect(run.status).toBe(0);
+    expect(run.stderr).toContain('warning: other has KillMode=control-group');
+    expect(run.stderr).toContain('systemctl edit other');
+  });
+
+  it('says nothing about KillMode when systemd does not report control-group', () => {
+    for (const killMode of ['mixed', 'process', '', null]) {
+      const run = check(fakes({ killMode }));
+      expect(run.status, String(killMode)).toBe(0);
+      expect(run.stderr, String(killMode)).toBe('');
+      expect(run.stdout).toContain('247-agent is up: ok');
+    }
   });
 
   it('asks the socket that agent.yaml names, relative to the file', () => {
