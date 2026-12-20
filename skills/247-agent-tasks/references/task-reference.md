@@ -105,7 +105,7 @@ action:
 
 Result: the tool's `structuredContent`, else its text parsed as JSON when it is JSON.
 An op outside the allowlist or an `isError` result fails without retry; a connector
-that is down fails with retry.
+that is down fails with retry; one that is still starting is waited for within `timeout`, 30 s at most.
 
 ### `wait`
 

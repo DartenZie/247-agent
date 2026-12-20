@@ -245,6 +245,13 @@ export interface Core {
   /** `oa tasks resume <task>`; throws `UnknownTaskError`. */
   resumeTask(name: string): TaskEntry;
   /**
+   * Marks the stop as begun, synchronously, for the moment the stop signal arrives: no cron
+   * tick, dispatch or new run starts, the supervisor respawns nothing, and a run whose
+   * process the same signal kills is given back instead of failed (#348). `stop()` begins
+   * with it.
+   */
+  beginStop(): void;
+  /**
    * Lets runs in flight finish within the stop grace window, aborts the rest (they are run
    * again on the next start), stops connectors, closes the store. `grace: false` skips the
    * window.
@@ -828,6 +835,13 @@ export function createCore(opts: CoreOptions): Core {
     scheduler.reload(compiled);
   };
 
+  const beginStop = (): void => {
+    scheduler.stop();
+    bus.dispatcher.stop();
+    executor.beginStop();
+    supervisor?.beginStop();
+  };
+
   return {
     bus,
     store,
@@ -861,6 +875,15 @@ export function createCore(opts: CoreOptions): Core {
         files: result.files.map((f) => f.file).join(', '),
         tasks: compiled.tasks.length,
       });
+      // Not awaited: a connector hanging in setup must not hold up the API or the jobs
+      // below. The supervisor logs and retries a failed spawn; the catch is a backstop.
+      // Before the executor: every connector is `starting` once this returns, so an op of a
+      // run resumed or started below waits for its connector instead of failing (#348).
+      supervisor?.start().catch((err: unknown) => {
+        log.error('core.connectors_start_failed', {
+          error: errorMessage(err),
+        });
+      });
       // Subscribe before draining so the backlog's runs reach the executor exactly once.
       const recovered = executor.start();
       const backlog = bus.dispatcher.drain();
@@ -873,13 +896,6 @@ export function createCore(opts: CoreOptions): Core {
       scheduler.start(compiled, { checkMissed: true });
       bus.dispatcher.start(opts.dispatchIntervalMs ?? 1000);
       await checkBwrap();
-      // Not awaited: a connector hanging in setup must not hold up the API or the jobs
-      // below. The supervisor logs and retries a failed spawn; the catch is a backstop.
-      supervisor?.start().catch((err: unknown) => {
-        log.error('core.connectors_start_failed', {
-          error: errorMessage(err),
-        });
-      });
       for (const { poller } of pollers) {
         poller.start();
       }
@@ -897,9 +913,9 @@ export function createCore(opts: CoreOptions): Core {
     listTasks: () => listTasks(taskInfo, compiled),
     pauseTask: (name) => pauseTask(taskInfo, compiled, clock, log, name),
     resumeTask: (name) => resumeTask(taskInfo, compiled, log, name),
+    beginStop,
     stop: async (stopOpts = {}) => {
-      scheduler.stop();
-      bus.dispatcher.stop();
+      beginStop();
       await retention?.stop();
       await batchPoller?.stop();
       await executor.stop(stopOpts);

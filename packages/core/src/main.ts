@@ -1,10 +1,12 @@
 #!/usr/bin/env node
 /**
  * `247-agent-core --config /etc/247-agent/agent.yaml` (docs/internal/packaging.md).
- * SIGTERM/SIGINT stop the daemon; SIGHUP reloads agent.yaml, the connector manifests and
+ * SIGTERM/SIGINT stop the daemon, a second one ends it at once (exit 128 + the signal's
+ * number); SIGHUP reloads agent.yaml, the connector manifests and
  * the tasks files. Logs are JSON lines on stdout for journald. Under a `Type=notify` unit
  * it reports readiness, liveness and shutdown to systemd (`systemd.ts`).
  */
+import { constants } from 'node:os';
 import { parseArgs } from 'node:util';
 
 import { LOG_LEVELS } from './config/agent.js';
@@ -150,12 +152,23 @@ async function main(argv: string[]): Promise<number> {
         },
       );
     };
-    process.once('SIGTERM', () => {
-      shutdown('SIGTERM');
-    });
-    process.once('SIGINT', () => {
-      shutdown('SIGINT');
-    });
+    // `on`, not `once`, for the life of the process. signal-exit (`process-group.ts`, and
+    // execa while it runs a child) re-raises a signal when it finds itself the only listener
+    // left, after SIGKILLing every connector group: with `once`, whether one SIGTERM drained
+    // or killed the daemon depended on which listener was added first (#348).
+    let stopSignal: NodeJS.Signals | undefined;
+    const onStopSignal = (signal: NodeJS.Signals): void => {
+      if (stopSignal !== undefined) {
+        // A second one: give up the drain and exit as the signal would have, with the exit
+        // hooks still SIGKILLing every connector's process group on the way out.
+        log.warn('daemon.stop_forced', { signal, first: stopSignal });
+        process.exit(128 + constants.signals[signal]);
+      }
+      stopSignal = signal;
+      shutdown(signal);
+    };
+    process.on('SIGTERM', onStopSignal);
+    process.on('SIGINT', onStopSignal);
     hup.start(() => {
       log.info('daemon.signal', { signal: 'SIGHUP' });
       void daemon.reload();

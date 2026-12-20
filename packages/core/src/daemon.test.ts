@@ -1,4 +1,12 @@
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { request } from 'node:http';
 import { createServer, type Server } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -10,6 +18,7 @@ import { ApiClient, ApiConnectionError, ApiError } from './api/client.js';
 import { MAX_SOCKET_PATH } from './api/socket-path.js';
 import { AgentConfigError, startDaemon, type Daemon } from './daemon.js';
 import { createLogger } from './log.js';
+import { openStore } from './store/store.js';
 
 const TASKS = `tasks:
   - name: ok
@@ -881,4 +890,191 @@ describe('secrets and child processes (GHSA-7pxm-h374-rwf3)', () => {
     expect(events).toHaveLength(1);
     expect(JSON.stringify(events[0]?.payload)).not.toContain('not-a-real-secret');
   });
+});
+
+/**
+ * systemd's default `KillMode=control-group` sends SIGTERM to every process of the unit at
+ * the moment it signals the daemon: the daemon, a `shell` action's child, the connectors.
+ */
+describe('a stop whose signal also reaches the children (#348)', () => {
+  const pidsToKill: number[] = [];
+
+  afterEach(() => {
+    for (const pid of pidsToKill.splice(0)) {
+      try {
+        process.kill(pid, 'SIGKILL');
+      } catch {
+        // already gone
+      }
+    }
+  });
+
+  /** The pid written to `file`, once it is there; killed after the test either way. */
+  async function pidIn(file: string): Promise<number> {
+    await until(() => existsSync(file) && readFileSync(file, 'utf8').trim() !== '');
+    const pid = Number(readFileSync(file, 'utf8').trim());
+    pidsToKill.push(pid);
+    return pid;
+  }
+
+  async function until(pred: () => boolean, ms = 10_000): Promise<void> {
+    const end = Date.now() + ms;
+    while (!pred()) {
+      if (Date.now() > end) {
+        throw new Error('timed out waiting');
+      }
+      await new Promise((r) => setTimeout(r, 10));
+    }
+  }
+
+  it('gives back the runs whose processes it killed, fails none and respawns nothing', async () => {
+    await daemon.stop();
+    const child = join(dir, 'child.pid');
+    const op = join(dir, 'op.pid');
+    writeFileSync(
+      join(dir, 'tasks.yaml'),
+      [
+        TASKS,
+        '  - name: sleeper',
+        '    trigger: { kind: manual }',
+        `    action: { kind: shell, cmd: [sh, -c, "echo $$ > ${child}; exec sleep 30"] }`,
+        '  - name: fetch',
+        '    trigger: { kind: manual }',
+        `    action: { kind: connector, connector: fake, op: slow, args: { ms: 30000, mark: "${op}" } }`,
+        '',
+      ].join('\n'),
+    );
+    writeFileSync(
+      join(dir, 'agent.yaml'),
+      [
+        'db: state.db',
+        'socket: core.sock',
+        'shutdown: { grace: 10s }',
+        'connectors:',
+        `  - { name: fake, exec: [node, "${FIXTURES}fake-mcp.ts"], restart: { base: 20ms, max: 100ms } }`,
+        '',
+      ].join('\n'),
+    );
+    daemon = await startDaemon({ configFile: join(dir, 'agent.yaml'), log: log() });
+    api = new ApiClient({ socketPath: daemon.config.socket });
+    await until(() => daemon.core.supervisor?.status()[0]?.state === 'up');
+    const shellRun = (await api.run('sleeper')).run;
+    const opRun = (await api.run('fetch')).run;
+    const childPid = await pidIn(child);
+    const connectorPid = await pidIn(op); // the op is in the connector's handler
+
+    // As systemd does it: the daemon's stop and the children's SIGTERM in the same instant.
+    const stopped = daemon.stop();
+    process.kill(childPid, 'SIGTERM');
+    process.kill(connectorPid, 'SIGTERM');
+    // A run asked for once the stop has begun is left for the next start.
+    const late = daemon.core.runTask('ok').run;
+    await stopped;
+
+    const msgs = lines.map((l) => String(l.msg));
+    expect(lines.filter((l) => l.msg === 'run.failed')).toEqual([]);
+    expect(msgs).not.toContain('connector.restart_scheduled');
+    expect(
+      lines
+        .filter((l) => l.msg === 'run.abandoned')
+        .map((l) => [l.task, l.reason])
+        .sort(),
+    ).toEqual([
+      ['fetch', 'connector "fake" exited'],
+      ['sleeper', 'shell child killed by SIGTERM'],
+    ]);
+    expect(lines.filter((l) => l.msg === 'executor.children_killed')).toMatchObject([
+      { level: 'warn', runs: 2 },
+    ]);
+    // The connector's exit is logged, but nothing is respawned.
+    expect(lines.filter((l) => l.msg === 'connector.exited')).toMatchObject([
+      { connector: 'fake', stopping: true },
+    ]);
+    const store = openStore(daemon.config.db);
+    try {
+      expect(store.runs.getById(shellRun.id)).toMatchObject({ status: 'running', attempt: 0 });
+      expect(store.runs.getById(opRun.id)).toMatchObject({ status: 'running', attempt: 0 });
+      expect(store.runs.getById(late.id)).toMatchObject({ status: 'queued', attempt: 0 });
+      expect(
+        store.events
+          .listAfter(0, 1000)
+          .map((e) => e.type)
+          .filter((t) => t.startsWith('task.')),
+      ).toEqual([]);
+    } finally {
+      store.close();
+    }
+  }, 30_000);
+
+  it('runs a given-back connector op again at the next start, though its connector is not up yet', async () => {
+    await daemon.stop();
+    const op = join(dir, 'op.pid');
+    // The connector answers `initialize` only once this file exists (`FAKE_START_GATE`).
+    const gate = join(dir, 'gate');
+    writeFileSync(
+      join(dir, 'tasks.yaml'),
+      [
+        TASKS,
+        '  - name: fetch',
+        '    trigger: { kind: manual }',
+        `    action: { kind: connector, connector: fake, op: slow, args: { ms: "\${to_number(env.SLOW_MS)}", mark: "${op}" } }`,
+        '',
+      ].join('\n'),
+    );
+    writeFileSync(
+      join(dir, 'agent.yaml'),
+      [
+        'db: state.db',
+        'socket: core.sock',
+        'log: { level: debug }',
+        'shutdown: { grace: 10s }',
+        'connectors:',
+        `  - { name: fake, exec: [node, "${FIXTURES}fake-mcp.ts"], env: { FAKE_START_GATE: "${gate}" } }`,
+        '',
+      ].join('\n'),
+    );
+    const env = (ms: number): NodeJS.ProcessEnv => ({
+      PATH: process.env.PATH,
+      SLOW_MS: String(ms),
+    });
+
+    writeFileSync(gate, '');
+    daemon = await startDaemon({
+      configFile: join(dir, 'agent.yaml'),
+      log: log(),
+      env: env(30_000),
+    });
+    api = new ApiClient({ socketPath: daemon.config.socket });
+    await until(() => daemon.core.supervisor?.status()[0]?.state === 'up');
+    const run = (await api.run('fetch')).run;
+    const connectorPid = await pidIn(op);
+    const stopped = daemon.stop();
+    process.kill(connectorPid, 'SIGTERM');
+    await stopped;
+    expect(lines.filter((l) => l.msg === 'run.abandoned')).toMatchObject([{ run_id: run.id }]);
+
+    // The next start: the run is resumed while its connector is still starting.
+    rmSync(gate);
+    lines = [];
+    daemon = await startDaemon({ configFile: join(dir, 'agent.yaml'), log: log(), env: env(10) });
+    api = new ApiClient({ socketPath: daemon.config.socket });
+    await until(() => lines.some((l) => l.msg === 'run.started' && l.run_id === run.id));
+    expect(daemon.core.supervisor?.status()[0]?.state).toBe('starting');
+    writeFileSync(gate, '');
+    const ended = (l: Record<string, unknown>): boolean =>
+      (l.msg === 'run.succeeded' || l.msg === 'run.failed') && l.run_id === run.id;
+    await until(() => lines.some(ended));
+
+    expect(await api.getRun(run.id)).toMatchObject({
+      status: 'succeeded',
+      attempt: 1,
+      error: null,
+    });
+    expect(lines.filter((l) => l.msg === 'run.failed')).toEqual([]);
+    expect(lines.filter((l) => l.msg === 'connector.waiting')).toMatchObject([
+      { connector: 'fake', op: 'slow' },
+    ]);
+    const failed = await api.listEvents({ type: 'task.fetch.failed' });
+    expect(failed).toEqual([]);
+  }, 30_000);
 });

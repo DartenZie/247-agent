@@ -113,9 +113,15 @@ second session in mind.
 
 When the daemon stops, runs in flight get `shutdown.grace` in `agent.yaml` to finish.
 A run aborted by the stop runs the same attempt again after the restart; the abort does
-not count as a failed attempt. After a crash, a run that was `running` is retried if its
-policy allows another attempt and failed as interrupted otherwise. Waiting runs keep
-waiting.
+not count as a failed attempt. The same holds for a run whose command, connector or
+agent program is killed by the stop signal itself: no `task.<name>.failed` is published
+for it, and the log says `executor.children_killed` once for the stop. Under systemd,
+set `KillMode=mixed` in the [service unit](../operations/production.md) so that only the
+daemon receives the stop signal and runs in flight can finish. After an internal error,
+the daemon aborts the runs in flight at once and they too run the same attempt again
+after the restart. When the daemon is killed outright (`SIGKILL`, the out-of-memory
+killer, a power cut), a run that was `running` is retried if its policy allows another
+attempt and failed as interrupted otherwise. Waiting runs keep waiting.
 
 ## Budgets
 

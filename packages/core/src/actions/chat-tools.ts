@@ -2,6 +2,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 
 import { z } from 'zod';
 
+import { CONNECTOR_UP_MS } from '../connectors/up.js';
 import { errorMessage } from '../errors.js';
 import type { ToolCall, ToolDefinition } from '../llm/types.js';
 import type { EventRecord, JsonValue } from '../store/types.js';
@@ -173,14 +174,12 @@ function capped(tool: ChatTool, content: string, kind: ToolOutcomeKind): ToolCal
 }
 
 /**
- * How long `callConnector` waits for a connector to come up: at a start the executor resumes
- * turns before the supervisor has spawned the connectors, and a restart takes a moment.
- */
-export const CONNECTOR_UP_MS = 30_000;
-
-/**
  * A connector op that waits up to `CONNECTOR_UP_MS` while the connector is down, so a turn
- * resumed at a start does not fail before its chat is up. Other errors pass through.
+ * does not fail while its chat restarts. The supervisor itself makes an op wait for a
+ * connector that is starting, as at a daemon start. Once the supervisor is stopping
+ * (`ConnectorDownError.stopping`), nothing brings the connector back, so the error is
+ * thrown at once: the executor gives the run back instead of holding the drain open. Other
+ * errors pass through.
  */
 export async function callConnector(
   clients: ConnectorClients,
@@ -195,7 +194,11 @@ export async function callConnector(
       return await clients.call(connector, op, args, opts);
     } catch (err) {
       // By name: the supervisor's module imports the config schema, which imports this one.
-      if ((err as Error).name !== 'ConnectorDownError' || Date.now() >= until) {
+      if (
+        (err as Error).name !== 'ConnectorDownError' ||
+        (err as { stopping?: unknown }).stopping === true ||
+        Date.now() >= until
+      ) {
         throw err;
       }
       await sleep(250, undefined, { signal: opts.signal });

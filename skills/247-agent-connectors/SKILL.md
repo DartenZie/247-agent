@@ -71,7 +71,7 @@ Existing MCP servers (GitHub, filesystem, …) are connectors as-is with
 |---|---|
 | run fails "op … not allowed" | The op is not in the manifest's `ops`. Add it, or use `ops: []` for any. `oa validate` then warns about each agent granted the connector without ops of its own. |
 | run fails with the tool's error text, no retry | The handler threw or returned `isError` without the transient mark. Fix the handler, or mark the error transient when a later call can succeed. |
-| run fails "connector … is down", retried | The process is not up. Check `connector.output` lines in the daemon log; look for a crash loop with growing backoff. |
+| run fails "connector … is not running", retried | The process was not up: crashed, cannot start, or still starting when the action's `timeout` ran out (an op waits for a connector that is starting, 30 s at most). Check `connector.output` lines in the daemon log; look for a crash loop with growing backoff. |
 | connector restarts every few seconds | It exits or crashes at start. Run it by hand with `OA_CORE_SOCKET`, `OA_CONNECTOR_NAME` and `OA_CONFIG_JSON` set and read stderr. |
 | MCP handshake errors | Something wrote to stdout. Route all logging to stderr. |
 | Events never arrive | Check the emitting `POST /v1/events` response: `201` inserted, `200` duplicate by `dedup_key`. Check `type` matches the trigger and any `filter`. |

@@ -213,7 +213,7 @@ and behaviour in `docs/tasks/chat.md`; the runner in `docs/internal/chat-action.
   and opens no turn. Replay a message with `oa emit chat.message`, not `oa run`.
 - A budget refusal, a final failure and a refusal post the fixed `messages` without a
   model call; `messages.cut` follows a reply cut at `max_tokens`. Write them in the
-  chat's language. A crash on the last attempt posts nothing: the next turn in the chat
+  chat's language. A daemon killed outright on the last attempt posts nothing: the next turn in the chat
   answers what it read.
 - Long conversations are summarised by `context.summary_model` (Haiku by default) once
   a call's input passes `context.compact_at`, or after `context.idle` without a reply;

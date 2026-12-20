@@ -18,6 +18,7 @@ import {
   type AgentClients,
   type AgentOpenOptions,
   type ConnectorClients,
+  type ProcessLost,
 } from '../actions/types.js';
 import type { ConnectorConfig, Manager, Transport } from '../config/connector.js';
 import { systemTimer, type SetTimer } from '../clock.js';
@@ -42,6 +43,7 @@ import { socketLauncher } from './launchers/socket.js';
 import { stdioLauncher } from './launchers/stdio.js';
 import { openToolBridge, type ConnectorTools } from './mcp-bridge.js';
 import { OutputLimiter } from './output.js';
+import { CONNECTOR_UP_MS } from './up.js';
 
 export { agentHome } from './launchers/acp.js';
 
@@ -57,6 +59,11 @@ export interface SupervisorOptions {
   env?: Record<string, string>;
   /** Per-op default when the action names none. */
   callTimeoutMs?: number;
+  /**
+   * The longest an op, a tool list or an agent session waits for a start in flight
+   * (`untilStarted`); defaults to `CONNECTOR_UP_MS`. An op waits at most its own timeout.
+   */
+  startWaitMs?: number;
   /** `defaults.agent` and the workspace root for `agent` runs on acp connectors. */
   agents?: { defaults: AgentDefaultsConfig; workDir: string } | undefined;
   /** What a sandboxed agent program must not see and must see (fixed for the process). */
@@ -138,11 +145,22 @@ export class ConnectorOpError extends Error {
   }
 }
 
-/** The connector process is not up; retryable, since the supervisor restarts it. */
-export class ConnectorDownError extends Error {
-  constructor(readonly connector: string) {
+/**
+ * The connector process is not up; retryable, since the supervisor restarts it. `stopping`:
+ * the supervisor's stop has begun, so nothing restarts it any more, and a caller that waits
+ * for the connector to come back (`callConnector`) gives up at once.
+ */
+export class ConnectorDownError extends Error implements ProcessLost {
+  readonly processLost: string;
+  readonly stopping: boolean;
+  constructor(
+    readonly connector: string,
+    opts: { stopping?: boolean } = {},
+  ) {
     super(`connector "${connector}" is not running`);
     this.name = 'ConnectorDownError';
+    this.processLost = this.message;
+    this.stopping = opts.stopping === true;
   }
 }
 
@@ -151,15 +169,21 @@ export class ConnectorDownError extends Error {
  * connector exited meanwhile. The connector may have done it or may still be doing it, so
  * the run is not retried (docs/internal/actions.md).
  */
-export class ConnectorNoAnswerError extends OutcomeUnknownError {
+export class ConnectorNoAnswerError extends OutcomeUnknownError implements ProcessLost {
+  /** Set when the connector exited under the call (`types.ts`, `ProcessLost`). */
+  readonly processLost: string | undefined;
   constructor(
     readonly connector: string,
     readonly op: string,
     reason: string,
-    options?: ErrorOptions,
+    options?: ErrorOptions & { exited?: boolean },
   ) {
-    super(`${connector}.${op}: ${reason}; it may have taken effect`, options);
+    super(
+      `${connector}.${op}: ${reason}; it may have taken effect`,
+      options?.cause === undefined ? undefined : { cause: options.cause },
+    );
     this.name = 'ConnectorNoAnswerError';
+    this.processLost = options?.exited === true ? `connector "${connector}" exited` : undefined;
   }
 }
 
@@ -233,11 +257,14 @@ export class ConnectorSupervisor implements ConnectorClients, AgentClients, Conn
   private readonly baseEnv: Record<string, string>;
   private readonly templateEnv: Record<string, string>;
   private readonly callTimeoutMs: number;
+  private readonly startWaitMs: number;
   /** The allowlist proxies of sandboxed agents, under `netProxyDir`: made on first use, 0700. */
   private readonly netProxies: NetProxyPool;
   /** One per transport; `launcherKind` picks it from the manifest. */
   private readonly launchers: Record<Exclude<LauncherKind, 'external'>, Launcher>;
   private stopping = false;
+  /** Aborted by `beginStop()`: ends every wait for a connector's start (`untilStarted`). */
+  private stopBegun = new AbortController();
   private readonly setTimer: SetTimer;
   /** The restart in flight per connector, which a concurrent `restart` joins. */
   private readonly restarting = new Map<string, Promise<ConnectorStatus>>();
@@ -265,6 +292,7 @@ export class ConnectorSupervisor implements ConnectorClients, AgentClients, Conn
       }),
     };
     this.callTimeoutMs = opts.callTimeoutMs ?? 60_000;
+    this.startWaitMs = opts.startWaitMs ?? CONNECTOR_UP_MS;
     this.setTimer = opts.setTimer ?? systemTimer;
     this.agentDefaults = opts.agents?.defaults ?? AgentDefaults.parse({});
     this.agentWorkDir = opts.agents?.workDir ?? join(tmpdir(), '247-agent', 'work');
@@ -340,20 +368,20 @@ export class ConnectorSupervisor implements ConnectorClients, AgentClients, Conn
    * its MCP servers; it closes with the session.
    */
   async open(connector: string, opts: AgentOpenOptions): Promise<AgentSession> {
-    const m = this.managed.get(connector);
-    if (m === undefined) {
-      throw new NonRetryableError(`unknown connector "${connector}"`);
-    }
-    if (m.manifest.transport !== 'acp') {
-      throw new NonRetryableError(
-        `connector "${connector}" is not an acp agent (transport ${m.manifest.transport})`,
-      );
-    }
+    this.agentOf(connector);
+    const { tools = [], ...session } = opts;
+    // A run resumed at a start opens its session while the connectors are still starting
+    // (#348): wait for those starts, within the run's signal and `startWaitMs`.
+    await Promise.all(
+      [connector, ...tools.map((g) => g.connector)].map((name) =>
+        this.untilStarted(name, null, opts.signal, this.startWaitMs),
+      ),
+    );
+    const m = this.agentOf(connector);
     const acp = m.launched?.acp;
     if (acp === undefined || m.state !== 'up') {
-      throw new ConnectorDownError(connector);
+      throw this.down(connector);
     }
-    const { tools = [], ...session } = opts;
     if (tools.length === 0) {
       return acp.openSession(session);
     }
@@ -389,15 +417,52 @@ export class ConnectorSupervisor implements ConnectorClients, AgentClients, Conn
     };
   }
 
-  /** Spawns every connector; a failed spawn is logged and retried with backoff. */
+  /** The `acp` connector named `connector`; throws `NonRetryableError` for another or none. */
+  private agentOf(connector: string): Managed {
+    const m = this.managed.get(connector);
+    if (m === undefined) {
+      throw new NonRetryableError(`unknown connector "${connector}"`);
+    }
+    if (m.manifest.transport !== 'acp') {
+      throw new NonRetryableError(
+        `connector "${connector}" is not an acp agent (transport ${m.manifest.transport})`,
+      );
+    }
+    return m;
+  }
+
+  /**
+   * Spawns every connector; a failed spawn is logged and retried with backoff. Each one is
+   * `starting` before this returns its promise, so an op issued right after waits for it.
+   */
   async start(): Promise<void> {
     this.stopping = false;
+    if (this.stopBegun.signal.aborted) {
+      this.stopBegun = new AbortController();
+    }
     await Promise.all([...this.managed.values()].map((m) => this.spawn(m)));
+  }
+
+  /**
+   * The daemon's stop has begun (`core.beginStop()`): from now on nothing is respawned, a
+   * pending restart or health check is cancelled, and a connector that exits stays
+   * `stopped`. The daemon's stop signal may reach the connectors too (#348). `start()`
+   * ends it; `stop()` implies it.
+   */
+  beginStop(): void {
+    this.stopping = true;
+    this.stopBegun.abort();
+    for (const m of this.managed.values()) {
+      m.restartTimer?.();
+      m.restartTimer = undefined;
+      m.healthTimer?.();
+      m.healthTimer = undefined;
+    }
   }
 
   /** Terminates every connector and waits for the processes to exit. */
   async stop(): Promise<void> {
-    this.stopping = true;
+    this.beginStop();
     await Promise.all([...this.managed.values()].map((m) => this.kill(m)));
     await this.netProxies.closeAll();
   }
@@ -519,15 +584,27 @@ export class ConnectorSupervisor implements ConnectorClients, AgentClients, Conn
     ) {
       throw new ConnectorOpError(connector, op, "not in the manifest's ops");
     }
+    const timeoutMs = opts.timeoutMs ?? this.callTimeoutMs;
+    const deadline = Date.now() + timeoutMs;
+    // At a start, a run resumes while its connector is still starting (#348): wait for that
+    // start, within the op's own timeout and `startWaitMs`, so a start that hangs does not
+    // hold a worker for the whole op timeout. Only then a turn of the event loop passes
+    // before the send, so an abort right after `callTool()` returns still finds the op sent.
+    if (this.startInFlight(connector) !== undefined) {
+      await this.untilStarted(connector, op, opts.signal, Math.min(timeoutMs, this.startWaitMs));
+    }
     const client = this.opsClient(connector, op);
     // Aborted before the call is sent: the op never ran, so this stays retryable.
     opts.signal.throwIfAborted();
-    const timeoutMs = opts.timeoutMs ?? this.callTimeoutMs;
+    const left = deadline - Date.now();
+    if (left <= 0) {
+      throw this.down(connector); // the wait took the whole timeout; never sent
+    }
     const startedAt = Date.now();
     try {
       const result = (await client.callTool({ name: op, arguments: args }, undefined, {
         signal: opts.signal,
-        timeout: timeoutMs,
+        timeout: left,
       })) as CallToolResult;
       this.metrics.connectorOps.inc({
         connector,
@@ -543,8 +620,20 @@ export class ConnectorSupervisor implements ConnectorClients, AgentClients, Conn
     }
   }
 
-  /** The connector's tools that its manifest's `ops` let the core call (all of them for `ops: []`). */
+  /**
+   * The connector's tools that its manifest's `ops` let the core call (all of them for `ops:
+   * []`). Waits for a start in flight like `callTool`: the tool bridge lists the tools before
+   * it calls an op of an `ops: []` grant.
+   */
   async listTools(connector: string, opts: { signal: AbortSignal }): Promise<Tool[]> {
+    if (this.startInFlight(connector) !== undefined) {
+      await this.untilStarted(
+        connector,
+        null,
+        opts.signal,
+        Math.min(this.callTimeoutMs, this.startWaitMs),
+      );
+    }
     const client = this.opsClient(connector);
     const ops = this.managed.get(connector)?.manifest.ops ?? [];
     const tools: Tool[] = [];
@@ -560,6 +649,48 @@ export class ConnectorSupervisor implements ConnectorClients, AgentClients, Conn
     return ops.length === 0 ? tools : tools.filter((t) => ops.includes(t.name));
   }
 
+  /**
+   * Returns once `connector` is not starting: at once when no start of it is in flight
+   * (`down` waiting out its backoff, `stopped`, `up`, unknown), else when that start settles
+   * (up or failed), `ms` pass or a stop begins; the caller then finds the connector as it is.
+   * Throws `signal`'s reason when it aborts first. Never waits once a stop has begun: a run
+   * that loses its connector then is given back (docs/internal/architecture.md). Logs
+   * `connector.waiting` once per call that waits: `op`, or `null` for an agent session or a
+   * tool list.
+   */
+  private async untilStarted(
+    connector: string,
+    op: string | null,
+    signal: AbortSignal,
+    ms: number,
+  ): Promise<void> {
+    const deadline = Date.now() + ms;
+    let logged = false;
+    for (;;) {
+      const start = this.startInFlight(connector);
+      const left = deadline - Date.now();
+      if (start === undefined || left <= 0) {
+        return;
+      }
+      signal.throwIfAborted();
+      if (!logged) {
+        logged = true;
+        this.log.child({ connector }).info('connector.waiting', { op });
+      }
+      await settledOrAborted(
+        start.done,
+        AbortSignal.any([signal, this.stopBegun.signal, AbortSignal.timeout(left)]),
+      );
+      signal.throwIfAborted();
+    }
+  }
+
+  /** The start of `connector` in flight, unless a stop has begun. */
+  private startInFlight(connector: string): Managed['starting'] {
+    const m = this.managed.get(connector);
+    return this.stopping || m?.state !== 'starting' ? undefined : m.starting;
+  }
+
   /** The MCP client of a `stdio` connector that is up; throws the errors `call` documents. */
   private opsClient(connector: string, op = '*'): Client {
     const m = this.managed.get(connector);
@@ -571,9 +702,14 @@ export class ConnectorSupervisor implements ConnectorClients, AgentClients, Conn
     }
     const client = m.launched?.client;
     if (client === undefined || m.state !== 'up') {
-      throw new ConnectorDownError(connector);
+      throw this.down(connector);
     }
     return client;
+  }
+
+  /** The `ConnectorDownError` for `connector`, which says whether a stop has begun. */
+  private down(connector: string): ConnectorDownError {
+    return new ConnectorDownError(connector, { stopping: this.stopping });
   }
 
   /** The child's environment, secrets rendered (docs/internal/connectors.md); see `connectorChildEnv`. */
@@ -754,7 +890,11 @@ export class ConnectorSupervisor implements ConnectorClients, AgentClients, Conn
 
   private exited(m: Managed, why: string, log: Logger): void {
     if (this.stopping) {
+      // Not killed by `kill()` (that one is not reported here): the stop's signal, most
+      // likely. Logged, so a run given back for it has its cause in the log; never respawned.
       m.state = 'stopped';
+      m.error = why;
+      log.warn('connector.exited', { reason: why, stopping: true });
       return;
     }
     if (Date.now() - m.upSince > STABLE_MS) {
@@ -803,6 +943,22 @@ export class ConnectorSupervisor implements ConnectorClients, AgentClients, Conn
     }
     await launched?.stop();
   }
+}
+
+/** Resolves once `p` settles or `signal` aborts, whichever comes first; never rejects. */
+function settledOrAborted(p: Promise<unknown>, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve) => {
+    const done = (): void => {
+      signal.removeEventListener('abort', done);
+      resolve();
+    };
+    if (signal.aborted) {
+      resolve();
+      return;
+    }
+    signal.addEventListener('abort', done, { once: true });
+    p.then(done, done);
+  });
 }
 
 function pidOf(m: Managed): number | null {
@@ -877,6 +1033,7 @@ function noAnswer(
   if (err instanceof McpError && err.message === CLOSED) {
     return new ConnectorNoAnswerError(connector, op, 'the connector exited before answering', {
       cause: err,
+      exited: true,
     });
   }
   return undefined;

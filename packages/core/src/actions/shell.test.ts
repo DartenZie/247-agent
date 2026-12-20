@@ -106,6 +106,38 @@ describe('runShell', () => {
     expect((err as ShellError).exitCode).toBe(2);
   });
 
+  describe('marks a death by a signal that stops the daemon as a lost process', () => {
+    const killedBy = (signal: string): Promise<ShellError> =>
+      run({ cmd: ['sh', '-c', `kill -${signal} $$`] }).then(
+        () => expect.fail('the command should have died'),
+        (e: unknown) => e as ShellError,
+      );
+
+    for (const signal of ['TERM', 'INT']) {
+      it(`SIG${signal}`, async () => {
+        const err = await killedBy(signal);
+        expect(err).toBeInstanceOf(ShellError);
+        expect(err.message).toBe(`killed by SIG${signal}`);
+        expect(err.processLost).toBe(`shell child killed by SIG${signal}`);
+      });
+    }
+
+    // SIGKILL is the OOM killer's, SIGSEGV a crash: neither is the stop's signal.
+    for (const signal of ['KILL', 'SEGV']) {
+      it(`but not SIG${signal}`, async () => {
+        const err = await killedBy(signal);
+        expect(err).toBeInstanceOf(ShellError);
+        expect(err.message).toBe(`killed by SIG${signal}`);
+        expect(err.processLost).toBeUndefined();
+      });
+    }
+
+    it('nor an exit code', async () => {
+      const err = await run({ cmd: ['sh', '-c', 'exit 143'] }).catch((e: unknown) => e);
+      expect((err as ShellError).processLost).toBeUndefined();
+    });
+  });
+
   describe('hands what the command printed to ctx.output', () => {
     function recording(signal?: AbortSignal): {
       c: ActionContext;

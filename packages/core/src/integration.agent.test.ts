@@ -24,6 +24,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { ApiClient } from './api/client.js';
 import { startDaemon, type Daemon } from './daemon.js';
 import { createLogger } from './log.js';
+import { openStore } from './store/store.js';
 
 const FIXTURES = new URL('../test/fixtures/', import.meta.url).pathname;
 
@@ -327,5 +328,184 @@ describe('agent task on the fake ACP connector', () => {
     expect((await api.getState('chat', 'sent'))?.value).toEqual([
       '[247-agent] task.change_site.failed: the agent refused the request',
     ]);
+  }, 30_000);
+});
+
+/**
+ * systemd's default `KillMode=control-group` signals the agent program and a gate's child
+ * at the moment it signals the daemon: `daemon.stop()` is the daemon's half, `process.kill`
+ * the rest. The run is given back, not failed (#348).
+ */
+describe('agent task during a stop whose signal also reaches the children (#348)', () => {
+  const pidsToKill: number[] = [];
+
+  afterEach(() => {
+    for (const pid of pidsToKill.splice(0)) {
+      try {
+        process.kill(pid, 'SIGKILL');
+      } catch {
+        // already gone
+      }
+    }
+  });
+
+  /** Adds an agent task whose prompt is the event's body and whose gate runs `gate`. */
+  async function addTask(gate: string[]): Promise<void> {
+    writeFileSync(
+      join(dir, 'tasks.yaml'),
+      TASKS +
+        `
+  - name: stopped_mid_run
+    trigger: { kind: manual }
+    timeout: 60s
+    action:
+      kind: agent
+      workspace: { kind: temp }
+      tools: [read]
+      prompt: "\${event.payload.body}"
+      post:
+        - shell: ${JSON.stringify(gate)}
+`,
+    );
+    expect(await daemon.reload()).toMatchObject({ ok: true });
+  }
+
+  /** What the store holds once the daemon has stopped: the run and the lifecycle events. */
+  function afterStop(runId: string) {
+    const store = openStore(join(dir, 'state.db'));
+    try {
+      return {
+        run: store.runs.getById(runId),
+        attempts: store.attempts.listByRun(runId),
+        failed: store.events
+          .listAfter(0, 1000)
+          .filter((e) => e.type.endsWith('.failed'))
+          .map((e) => e.type),
+      };
+    } finally {
+      store.close();
+    }
+  }
+
+  it('gives the run back when the agent program is killed mid-turn', async () => {
+    await addTask(['true']);
+    const { run } = await api.run('stopped_mid_run', {
+      payload: { body: '[[tools: 1]] [[slow: 30000]]' },
+    });
+    await until(() => lines.some((l) => l.msg === 'agent.tool_call' && l.run_id === run.id));
+    const agent = daemon.core.supervisor?.status().find((c) => c.name === 'coder')?.pid ?? 0;
+    pidsToKill.push(agent);
+
+    const stopped = daemon.stop();
+    process.kill(agent, 'SIGTERM');
+    await stopped;
+
+    expect(afterStop(run.id)).toMatchObject({
+      run: { status: 'running', attempt: 0 },
+      attempts: [{ attempt: 1, status: 'interrupted' }],
+      failed: [],
+    });
+    expect(lines.filter((l) => l.msg === 'run.abandoned')).toMatchObject([
+      { run_id: run.id, reason: 'agent "coder" exited' },
+    ]);
+  }, 30_000);
+
+  it('gives the run back when a post gate is killed', async () => {
+    const pidFile = join(dir, 'gate.pid');
+    await addTask(['sh', '-c', `echo $$ > ${pidFile}; exec sleep 30`]);
+    const { run } = await api.run('stopped_mid_run', {
+      payload: { body: '[[result: {"status":"done","summary":"ok"}]]' },
+    });
+    await until(() => existsSync(pidFile) && readFileSync(pidFile, 'utf8').trim() !== '');
+    const gate = Number(readFileSync(pidFile, 'utf8').trim());
+    pidsToKill.push(gate);
+
+    const stopped = daemon.stop();
+    process.kill(gate, 'SIGTERM');
+    await stopped;
+
+    expect(afterStop(run.id)).toMatchObject({
+      run: { status: 'running', attempt: 0 },
+      attempts: [{ attempt: 1, status: 'interrupted' }],
+      failed: [],
+    });
+    expect(lines.filter((l) => l.msg === 'run.abandoned')).toMatchObject([
+      { run_id: run.id, reason: 'shell child killed by SIGTERM' },
+    ]);
+  }, 30_000);
+
+  it('runs the given-back run again at the next start, though its agent is not up yet', async () => {
+    await daemon.stop();
+    // The agent answers `initialize` only once this file exists (`FAKE_START_GATE`).
+    const gate = join(dir, 'gate');
+    writeFileSync(
+      join(dir, 'agent.yaml'),
+      AGENT.replace(
+        'env: { FAKE_MODEL_KEY: "${secrets.model_key}" }',
+        `env: { FAKE_MODEL_KEY: "\${secrets.model_key}", FAKE_START_GATE: "${gate}" }`,
+      ),
+    );
+    const pidFile = join(dir, 'gate.pid');
+    const resumed = join(dir, 'resumed');
+    // The post gate passes once `resumed` exists; until then it waits to be killed.
+    const postGate = `[ -e ${resumed} ] && exit 0; echo $$ > ${pidFile}; exec sleep 30`;
+    writeFileSync(
+      join(dir, 'tasks.yaml'),
+      TASKS +
+        `
+  - name: stopped_mid_run
+    trigger: { kind: manual }
+    timeout: 60s
+    action:
+      kind: agent
+      workspace: { kind: temp }
+      tools: [read]
+      prompt: "\${event.payload.body}"
+      post:
+        - shell: ${JSON.stringify(['sh', '-c', postGate])}
+`,
+    );
+    const start = async (): Promise<void> => {
+      daemon = await startDaemon({
+        configFile: join(dir, 'agent.yaml'),
+        log: createLogger({
+          level: 'debug',
+          sink: (l) => lines.push(JSON.parse(l) as Record<string, unknown>),
+        }),
+      });
+      api = new ApiClient({ socketPath: daemon.config.socket });
+    };
+
+    writeFileSync(gate, '');
+    await start();
+    await until(() => daemon.core.supervisor?.status().every((s) => s.state === 'up') ?? false);
+    const { run } = await api.run('stopped_mid_run', {
+      payload: { body: '[[result: {"status":"done","summary":"ok"}]]' },
+    });
+    await until(() => existsSync(pidFile) && readFileSync(pidFile, 'utf8').trim() !== '');
+    const gatePid = Number(readFileSync(pidFile, 'utf8').trim());
+    pidsToKill.push(gatePid);
+    const stopped = daemon.stop();
+    process.kill(gatePid, 'SIGTERM');
+    await stopped;
+    expect(afterStop(run.id)).toMatchObject({ run: { status: 'running', attempt: 0 } });
+
+    // The next start: the run is resumed while its agent is still starting.
+    rmSync(gate);
+    writeFileSync(resumed, '');
+    lines = [];
+    await start();
+    await until(() => lines.some((l) => l.msg === 'run.started' && l.run_id === run.id));
+    expect(daemon.core.supervisor?.status().find((c) => c.name === 'coder')?.state).toBe(
+      'starting',
+    );
+    writeFileSync(gate, '');
+
+    expect(await settled(run.id)).toMatchObject({ status: 'succeeded', attempt: 1, error: null });
+    expect(lines.filter((l) => l.msg === 'run.failed')).toEqual([]);
+    expect(lines.filter((l) => l.msg === 'connector.waiting')).toMatchObject([
+      { connector: 'coder', op: null },
+    ]);
+    expect(afterStop(run.id).failed).toEqual([]);
   }, 30_000);
 });

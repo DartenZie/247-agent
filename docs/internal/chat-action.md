@@ -559,7 +559,7 @@ matches `chat.reply`. The conversation reads it as a person's answer
 `{message_id, text, options, tap_only, asked_at}`, the text the connector's or else the
 conversation's quote, capped at 2000 characters. When the connector has no `questions`
 op, is down or answers past `QUESTIONS_TIMEOUT_MS` (5s, no wait for a connector that is
-down), the hook adds nothing, so the built-in list from the window stays: the turn loses
+down; one still starting is waited for within the 5s), the hook adds nothing, so the built-in list from the window stays: the turn loses
 the authoritative list, not the turn. It logs `chat.questions_unavailable` each time,
 except for a connector that cannot list questions at all (`unsupported`, an older
 connector or a manifest without the op), which is logged once per connector and process.
@@ -728,8 +728,13 @@ data)` suspends the run through `ctx.suspend` with resume data `{chat: 'tool', c
 and keeps the hold; on resume the same call runs again with `ctx.resumed` = `{data,
 outcome, event}`. Only the call named in the resume data sees it, so a stale resume or a
 second park of another call is never read as an answer. `callConnector()` waits up to
-`CONNECTOR_UP_MS` (30s) while a connector is down: at a start the executor resumes turns
-before the supervisor has spawned the connectors.
+`CONNECTOR_UP_MS` (30s, `connectors/up.ts`) while a connector is down, as while it
+restarts; a connector that is still starting, as at a daemon start, the supervisor's
+`callTool()` waits for itself ([`actions.md`](actions.md#connector)). Once the daemon's
+stop has begun, nothing restarts a connector, so `callConnector()` (and the answer port's
+`call` with `waitUp`, which goes through it) throws the supervisor's `ConnectorDownError`
+(`stopping: true`) at once instead of holding the drain open; the error carries
+`processLost`, so the executor gives the run back ([`connectors.md`](connectors.md)).
 
 Once `max_tool_calls` calls ran, or the turn made `max_tool_calls + 1` responses (a model
 that repeats call ids), the next call is the closing one: a daemon `note` entry (ref
@@ -998,7 +1003,8 @@ step (the `onStep` hook), starts it again and checks the result, the chat, and t
 `calls`: each runner ref is sent once, and the tool's ref at most twice, only after a
 stop between its effect and its saved result. The steps the scenarios visit must be all
 of `CHAT_STEPS`, so a new step needs a scenario. A hard crash on the last attempt is
-emulated by a stop plus `runs.attempt` set to the last: that is the state a crash leaves,
+emulated by a stop plus `runs.attempt` set to the last: that is the state a process
+killed outright leaves (a crash the daemon handles gives the attempt back, as a stop does),
 and recovery then fails the run without the runner.
 
 `integration.chat-answer.test.ts` drives `answer_question` with the fake chat connector's

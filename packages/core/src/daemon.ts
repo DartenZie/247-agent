@@ -86,8 +86,9 @@ export interface Daemon {
    */
   reload(): Promise<ReloadReport>;
   /**
-   * Closes the socket, lets runs in flight finish within `shutdown.grace` (`grace: false`
-   * skips it), aborts the rest, closes the store. A second call returns the first stop.
+   * Marks the stop as begun before it returns (`Core.beginStop`), then closes the socket,
+   * lets runs in flight finish within `shutdown.grace` (`grace: false` skips it), aborts the
+   * rest, closes the store. A second call returns the first stop.
    */
   stop(opts?: { grace?: boolean }): Promise<void>;
 }
@@ -342,6 +343,9 @@ export async function startDaemon(opts: DaemonOptions): Promise<Daemon> {
     stop: (stopOpts) => {
       stopping ??= (async () => {
         log.info('daemon.stopping');
+        // Before anything is awaited: the signal that stops the daemon may reach its
+        // children too, and their deaths must already find the stop begun (#348).
+        core.beginStop();
         await metricsServer.close();
         await api.close();
         await core.stop(stopOpts);
