@@ -95,7 +95,9 @@ after rotating one, run `systemctl restart 247-agent-connector@<name>`. The conn
 `down` with the hint `is 247-agent-connector@<name> running?` until the unit is up.
 
 The unit is `PartOf=247-agent.service`: stopping or restarting the daemon does the same to
-its connectors.
+its connectors. systemd stops the connector's unit first, before the daemon gets its
+SIGTERM, so the connector does not wait for the daemon to let its runs finish: an
+operation in flight on it fails as if the connector had exited.
 
 ## Trying it by hand
 

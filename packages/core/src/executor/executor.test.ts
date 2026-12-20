@@ -1,3 +1,6 @@
+import { existsSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import { runConnector } from '../actions/connector.js';
@@ -6,8 +9,10 @@ import { createBus, type EventBus } from '../bus/bus.js';
 import { runTaskManually } from '../bus/manual.js';
 import { type CompiledConfig, taskSource } from '../bus/matcher.js';
 import { config, shell, testEnv, type TestEnv } from '../bus/testing.js';
+import { runSequence } from '../actions/sequence.js';
 import { runShell } from '../actions/shell.js';
 import { parseManifest } from '../config/connector.js';
+import { AgentGoneError } from '../connectors/acp.js';
 import { Metrics } from '../metrics.js';
 import { ConnectorSupervisor } from '../connectors/supervisor.js';
 import { createSecretsBackend, SecretsConfig, staticSecrets } from '../secrets/secrets.js';
@@ -1350,5 +1355,491 @@ describe('Executor retrying a connector op', () => {
       error: 'fake.die: the connector exited before answering; it may have taken effect',
       calls: 1,
     });
+  });
+});
+
+/**
+ * systemd's default `KillMode=control-group` signals every process of the unit at the
+ * moment it signals the daemon. Here `stop()` is the daemon's half and `process.kill` the
+ * rest: a real child, killed by a signal the daemon did not send, while the stop drains.
+ */
+describe('a stop whose signal also reaches the children (#348)', () => {
+  const pidsToKill: number[] = [];
+
+  afterEach(() => {
+    for (const pid of pidsToKill.splice(0)) {
+      try {
+        process.kill(pid, 'SIGKILL');
+      } catch {
+        // already gone
+      }
+    }
+  });
+
+  const pidPath = (name: string): string => join(env.dir, `${name}.pid`);
+
+  /** The pid a child wrote to `name.pid`, once it has; killed after the test either way. */
+  async function childPid(name: string): Promise<number> {
+    const file = pidPath(name);
+    await until(() => existsSync(file) && readFileSync(file, 'utf8').trim() !== '', 5000);
+    const pid = Number(readFileSync(file, 'utf8').trim());
+    pidsToKill.push(pid);
+    return pid;
+  }
+
+  /** A shell command that records its pid in `name.pid`, then sleeps as that same process. */
+  const sleeper = (name: string): string[] => [
+    'sh',
+    '-c',
+    `echo $$ > ${pidPath(name)}; exec sleep 30`,
+  ];
+
+  const attempts = (task: string, eventId: string) =>
+    env.store.attempts.listByRun(env.store.runs.getByTaskAndEvent(task, eventId)?.id ?? '');
+
+  function useTasks(list: unknown[]): void {
+    current = config(list);
+    bus.dispatcher.setConfig(current);
+  }
+
+  function shellExecutor(): Executor {
+    return make({ shell: runShell, sequence: runSequence }, 4, {
+      stopGrace: '5s',
+      childEnv: { PATH: process.env.PATH ?? '/usr/bin:/bin' },
+    });
+  }
+
+  describe('a shell child killed by that signal', () => {
+    for (const attemptsAllowed of [1, 2]) {
+      it(`gives the attempt back instead of failing the run (retry.attempts: ${String(attemptsAllowed)})`, async () => {
+        useTasks([
+          {
+            name: 'sleeper',
+            trigger: { kind: 'event', type: 'x.sleep' },
+            action: { kind: 'shell', cmd: sleeper('child') },
+            retry: { attempts: attemptsAllowed, backoff: 'fixed', base: '1h' },
+          },
+        ]);
+        const ex = shellExecutor();
+        ex.start();
+        const trigger = publish('x.sleep');
+        bus.dispatcher.drain();
+        const pid = await childPid('child');
+
+        const stopped = ex.stop();
+        process.kill(pid, 'SIGTERM');
+        await stopped;
+
+        expect(env.store.runs.getByTaskAndEvent('sleeper', trigger.id)).toMatchObject({
+          status: 'running',
+          attempt: 0,
+        });
+        expect(attempts('sleeper', trigger.id)).toMatchObject([
+          { attempt: 1, status: 'interrupted' },
+        ]);
+        expect(lifecycle()).toEqual([]);
+        expect(env.lines.filter((l) => l.msg === 'run.failed')).toEqual([]);
+        expect(env.lines.filter((l) => l.msg === 'run.abandoned')).toMatchObject([
+          { task: 'sleeper', attempt: 1, reason: 'shell child killed by SIGTERM' },
+        ]);
+      });
+    }
+
+    it('in a sequence step, gives the attempt back and keeps the steps before it', async () => {
+      useTasks([
+        {
+          name: 'steps',
+          trigger: { kind: 'event', type: 'x.steps' },
+          action: {
+            kind: 'sequence',
+            steps: [
+              { kind: 'shell', cmd: ['echo', 'one'] },
+              { kind: 'shell', cmd: sleeper('step') },
+            ],
+          },
+        },
+      ]);
+      const ex = shellExecutor();
+      ex.start();
+      const trigger = publish('x.steps');
+      bus.dispatcher.drain();
+      const pid = await childPid('step');
+
+      const stopped = ex.stop();
+      process.kill(pid, 'SIGINT');
+      await stopped;
+
+      const run = env.store.runs.getByTaskAndEvent('steps', trigger.id);
+      expect(run).toMatchObject({ status: 'running', attempt: 0 });
+      expect(env.store.runs.progress(run?.id ?? '')).toEqual({ step: 1, steps: ['one'] });
+      expect(lifecycle()).toEqual([]);
+    });
+
+    it('is still a failure when a signal the stop does not send kills the command', async () => {
+      useTasks([
+        {
+          name: 'pair',
+          trigger: { kind: 'event', type: 'x.pair' },
+          action: { kind: 'shell', cmd: sleeper('sig-${event.payload}') },
+          concurrency: 2,
+        },
+      ]);
+      const ex = shellExecutor();
+      ex.start();
+      const oom = publish('x.pair', 'kill');
+      const stop = publish('x.pair', 'term');
+      bus.dispatcher.drain();
+      const killed = await childPid('sig-kill');
+      const termed = await childPid('sig-term');
+
+      const stopped = ex.stop();
+      process.kill(killed, 'SIGKILL'); // the OOM killer's signal, not the stop's
+      process.kill(termed, 'SIGTERM');
+      await stopped;
+
+      expect(env.store.runs.getByTaskAndEvent('pair', oom.id)).toMatchObject({
+        status: 'failed',
+        attempt: 1,
+        error: 'killed by SIGKILL',
+      });
+      expect(env.store.runs.getByTaskAndEvent('pair', stop.id)).toMatchObject({
+        status: 'running',
+        attempt: 0,
+      });
+      expect(lifecycle().map((e) => e.type)).toEqual(['task.pair.failed']);
+      expect(env.lines.filter((l) => l.msg === 'run.abandoned')).toMatchObject([
+        { task: 'pair', attempt: 1, reason: 'shell child killed by SIGTERM' },
+      ]);
+      expect(env.lines.filter((l) => l.msg === 'executor.children_killed')).toMatchObject([
+        { runs: 1 },
+      ]);
+    });
+
+    it('is still a failure when the command exits non-zero on its own during the window', async () => {
+      useTasks([
+        {
+          name: 'quits',
+          trigger: { kind: 'event', type: 'x.quits' },
+          action: {
+            kind: 'shell',
+            // The trap runs once the current short `sleep` returns; no grandchild outlives it.
+            cmd: [
+              'sh',
+              '-c',
+              `echo $$ > ${pidPath('quits')}; trap 'exit 3' TERM; while :; do sleep 0.05; done`,
+            ],
+          },
+        },
+      ]);
+      const ex = shellExecutor();
+      ex.start();
+      const trigger = publish('x.quits');
+      bus.dispatcher.drain();
+      const pid = await childPid('quits');
+
+      const stopped = ex.stop();
+      process.kill(pid, 'SIGTERM'); // the command handles it and exits 3: an answer, not a casualty
+      await stopped;
+
+      expect(env.store.runs.getByTaskAndEvent('quits', trigger.id)).toMatchObject({
+        status: 'failed',
+        attempt: 1,
+        error: 'exit code 3',
+      });
+      expect(lifecycle().map((e) => e.type)).toEqual(['task.quits.failed']);
+    });
+
+    it('warns once per stop, with how many runs it gave back and what to change', async () => {
+      useTasks([
+        {
+          name: 'pair',
+          trigger: { kind: 'event', type: 'x.pair' },
+          action: { kind: 'shell', cmd: sleeper('pair-${event.payload}') },
+          concurrency: 2,
+        },
+      ]);
+      const ex = shellExecutor();
+      ex.start();
+      publish('x.pair', 'a');
+      publish('x.pair', 'b');
+      bus.dispatcher.drain();
+      const pids = [await childPid('pair-a'), await childPid('pair-b')];
+
+      const stopped = ex.stop();
+      for (const pid of pids) {
+        process.kill(pid, 'SIGTERM');
+      }
+      await stopped;
+
+      expect(env.lines.filter((l) => l.msg === 'run.abandoned')).toHaveLength(2);
+      expect(env.lines.filter((l) => l.msg === 'executor.children_killed')).toEqual([
+        expect.objectContaining({
+          level: 'warn',
+          runs: 2,
+          hint: expect.stringContaining('check that the unit sets KillMode=mixed') as string,
+        }),
+      ]);
+
+      // The next start runs both again; a stop that aborts them itself gives them back
+      // without a warning.
+      expect(ex.start()).toMatchObject({ resumed: 2 });
+      await ex.stop({ grace: false });
+      expect(env.store.runs.listByStatus('running').map((r) => r.attempt)).toEqual([0, 0]);
+      expect(env.lines.filter((l) => l.msg === 'executor.children_killed')).toHaveLength(1);
+    });
+
+    it('outside a stop is a failure, as any other signal death', async () => {
+      useTasks([
+        {
+          name: 'sleeper',
+          trigger: { kind: 'event', type: 'x.sleep' },
+          action: { kind: 'shell', cmd: sleeper('alone') },
+        },
+      ]);
+      const ex = shellExecutor();
+      ex.start();
+      const trigger = publish('x.sleep');
+      bus.dispatcher.drain();
+      process.kill(await childPid('alone'), 'SIGTERM');
+      await ex.idle();
+
+      expect(env.store.runs.getByTaskAndEvent('sleeper', trigger.id)).toMatchObject({
+        status: 'failed',
+        attempt: 1,
+        error: 'killed by SIGTERM',
+      });
+      expect(lifecycle().map((e) => e.type)).toEqual(['task.sleeper.failed']);
+    });
+  });
+  describe('a connector killed by that signal', () => {
+    const FIXTURES = new URL('../../test/fixtures/', import.meta.url).pathname;
+    let sup: ConnectorSupervisor;
+
+    beforeEach(async () => {
+      const m = parseManifest(
+        { name: 'fake', exec: ['node', `${FIXTURES}fake-mcp.ts`] },
+        '/x/connectors.d/fake.yaml',
+      );
+      if (!m.ok) {
+        throw new Error(JSON.stringify(m.issues));
+      }
+      sup = new ConnectorSupervisor({
+        manifests: [m.config],
+        socketPath: '/tmp/oa-test.sock',
+        secrets: staticSecrets({}),
+        log: env.log,
+        env: { PATH: process.env.PATH ?? '' },
+        // No respawn while a test runs: what the run meets is the connector the signal killed.
+        setTimer: () => () => undefined,
+      });
+      await sup.start();
+    });
+    afterEach(async () => {
+      await executor?.stop({ grace: false });
+      executor = undefined;
+      await sup.stop();
+    });
+
+    function connectorExecutor(): Executor {
+      return make({ connector: runConnector, sequence: runSequence }, 4, {
+        stopGrace: '5s',
+        connectors: sup,
+        childEnv: { PATH: process.env.PATH ?? '/usr/bin:/bin' },
+      });
+    }
+
+    /** A first step that ends with exit 0 on SIGTERM: done, not a casualty, so the next step runs. */
+    const quitsCleanly = (name: string) => ({
+      kind: 'shell',
+      cmd: [
+        'sh',
+        '-c',
+        `echo $$ > ${pidPath(name)}; trap 'exit 0' TERM; while :; do sleep 0.05; done`,
+      ],
+    });
+
+    it('under an op, gives the attempt back instead of failing the run', async () => {
+      useTasks([
+        {
+          name: 'fetch',
+          trigger: { kind: 'event', type: 'c.fetch' },
+          action: {
+            kind: 'connector',
+            connector: 'fake',
+            op: 'slow',
+            args: { ms: 30_000, mark: pidPath('op') },
+          },
+        },
+      ]);
+      const ex = connectorExecutor();
+      ex.start();
+      const trigger = publish('c.fetch');
+      bus.dispatcher.drain();
+      const pid = await childPid('op'); // the op is in the connector's handler
+
+      const stopped = ex.stop();
+      process.kill(pid, 'SIGTERM');
+      await stopped;
+
+      expect(env.store.runs.getByTaskAndEvent('fetch', trigger.id)).toMatchObject({
+        status: 'running',
+        attempt: 0,
+      });
+      expect(attempts('fetch', trigger.id)).toMatchObject([{ attempt: 1, status: 'interrupted' }]);
+      expect(lifecycle()).toEqual([]);
+      expect(env.lines.filter((l) => l.msg === 'run.abandoned')).toMatchObject([
+        { task: 'fetch', attempt: 1, reason: 'connector "fake" exited' },
+      ]);
+    });
+
+    it('before an op, gives the attempt back instead of failing the run', async () => {
+      useTasks([
+        {
+          name: 'later',
+          trigger: { kind: 'event', type: 'c.later' },
+          action: {
+            kind: 'sequence',
+            steps: [quitsCleanly('first'), { kind: 'connector', connector: 'fake', op: 'echo' }],
+          },
+        },
+      ]);
+      const ex = connectorExecutor();
+      ex.start();
+      const trigger = publish('c.later');
+      bus.dispatcher.drain();
+      const first = await childPid('first');
+      const connector = sup.status()[0]?.pid ?? 0;
+      pidsToKill.push(connector);
+
+      const stopped = ex.stop();
+      process.kill(connector, 'SIGTERM');
+      await until(() => sup.status()[0]?.state !== 'up', 5000);
+      process.kill(first, 'SIGTERM'); // the step ends, and the op finds the connector gone
+      await stopped;
+
+      expect(env.store.runs.getByTaskAndEvent('later', trigger.id)).toMatchObject({
+        status: 'running',
+        attempt: 0,
+      });
+      expect(lifecycle()).toEqual([]);
+      expect(env.lines.filter((l) => l.msg === 'run.abandoned')).toMatchObject([
+        { task: 'later', attempt: 1, reason: 'connector "fake" is not running' },
+      ]);
+    });
+
+    it('leaves an op that timed out or answered with an error a failure during the window', async () => {
+      useTasks([
+        {
+          name: 'answered',
+          trigger: { kind: 'event', type: 'c.answered' },
+          action: {
+            kind: 'sequence',
+            steps: [
+              quitsCleanly('answered'),
+              { kind: 'connector', connector: 'fake', op: 'fail', args: { message: 'bad args' } },
+            ],
+          },
+        },
+        {
+          name: 'timed_out',
+          trigger: { kind: 'event', type: 'c.timed_out' },
+          action: {
+            kind: 'sequence',
+            steps: [
+              quitsCleanly('timed_out'),
+              {
+                kind: 'connector',
+                connector: 'fake',
+                op: 'slow',
+                args: { ms: 30_000 },
+                timeout: '100ms',
+              },
+            ],
+          },
+        },
+      ]);
+      const ex = connectorExecutor();
+      ex.start();
+      const answered = publish('c.answered');
+      const timedOut = publish('c.timed_out');
+      bus.dispatcher.drain();
+      const pids = [await childPid('answered'), await childPid('timed_out')];
+
+      const stopped = ex.stop();
+      for (const pid of pids) {
+        process.kill(pid, 'SIGTERM');
+      }
+      await stopped;
+
+      expect(env.store.runs.getByTaskAndEvent('answered', answered.id)).toMatchObject({
+        status: 'failed',
+        error: 'fake.fail: bad args',
+      });
+      expect(env.store.runs.getByTaskAndEvent('timed_out', timedOut.id)).toMatchObject({
+        status: 'failed',
+        error: 'fake.slow: timed out after 100 ms; it may have taken effect',
+      });
+      expect(
+        lifecycle()
+          .map((e) => e.type)
+          .sort(),
+      ).toEqual(['task.answered.failed', 'task.timed_out.failed']);
+    });
+  });
+
+  it('fails a run whose error says never retry, even when a lost process is its cause', async () => {
+    // The shape of `agent.ts` for an agent that reported its cost only in another currency
+    // and then exited: a retry could not be budgeted, so giving the attempt back is wrong.
+    let release!: () => void;
+    const released = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let started = 0;
+    const gone = (): AgentGoneError => new AgentGoneError('a', new Error('connection closed'));
+    const runner: ActionRunner = async (_action, ctx) => {
+      started++;
+      await released;
+      if ((ctx.scope.event as { payload: string }).payload === 'unbudgeted') {
+        throw new NonRetryableError(
+          'agent "a" reported its cost only in EUR and the turn ended without a stop (connection closed), so a retry could not be budgeted',
+          { cause: gone() },
+        );
+      }
+      throw gone();
+    };
+    useTasks([
+      {
+        name: 'agentish',
+        trigger: { kind: 'event', type: 'x.agent' },
+        action: { kind: 'shell', cmd: ['true'] },
+        concurrency: 2,
+        retry: { attempts: 2, backoff: 'fixed', base: '1h' },
+      },
+    ]);
+    const ex = make({ shell: runner }, 4, { stopGrace: '5s' });
+    ex.start();
+    const unbudgeted = publish('x.agent', 'unbudgeted');
+    const plain = publish('x.agent', 'plain');
+    bus.dispatcher.drain();
+    await until(() => started === 2);
+
+    const stopped = ex.stop();
+    release();
+    await stopped;
+
+    expect(env.store.runs.getByTaskAndEvent('agentish', unbudgeted.id)).toMatchObject({
+      status: 'failed',
+      attempt: 1,
+      error: expect.stringContaining('so a retry could not be budgeted') as string,
+    });
+    // The control: the same lost process, not wrapped, is given back.
+    expect(env.store.runs.getByTaskAndEvent('agentish', plain.id)).toMatchObject({
+      status: 'running',
+      attempt: 0,
+    });
+    expect(lifecycle().map((e) => e.type)).toEqual(['task.agentish.failed']);
+    expect(env.lines.filter((l) => l.msg === 'run.abandoned')).toMatchObject([
+      { attempt: 1, reason: 'agent "a" exited' },
+    ]);
   });
 });

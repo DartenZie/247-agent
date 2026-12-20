@@ -89,8 +89,16 @@ trips with `RestartSec=5`, so a crash loop would restart forever and never show 
 `failed` (issue #108). Every start counts, manual ones too, so `postinstall.sh` and
 `install.sh` run `systemctl reset-failed 247-agent` before they start or restart the
 unit; a retry after a crash-looping upgrade would otherwise be refused.
-`docs/operations/production.md` shows the unit and must match it;
-`systemd-unit.test.ts` checks both, and the reset before each start.
+`KillMode=mixed`: a stop sends SIGTERM to the daemon alone, so the shell children and
+connector processes of runs in flight live through the drain (`shutdown.grace`); once the
+daemon exits, or at `TimeoutStopSec=`, systemd SIGKILLs what is left. systemd's default,
+`control-group`, signals every process at once, and the runs in flight lose their
+processes before the drain can wait for them (issue #348); the daemon gives those runs
+back and logs `executor.children_killed` (`architecture.md`). Connectors in their own unit are outside this: their
+units stop before the daemon. A full copy of the unit under `/etc/systemd/system` shadows
+the packaged one and never gets the change, so `check-service.sh` warns about
+`control-group`. `docs/operations/production.md` shows the unit and must match it;
+`systemd-unit.test.ts` checks both, `KillMode`, and the reset before each start.
 
 ## The packages
 
@@ -162,7 +170,8 @@ build that dies a moment later. So the script waits `--settle` seconds (default 
 requires three things: the unit is active, its `NRestarts` did not change, and
 `oa health` answers with neither the dispatcher nor the database `failing`. A
 `degraded` status, or a `failing` one that comes only from the connectors, passes with
-a warning. A connector whose server is unreachable is not a failed upgrade. It asks
+a warning, and so does a unit whose `KillMode` is `control-group` (the units, above). A
+connector whose server is unreachable is not a failed upgrade. It asks
 `oa health` up to `--tries` times, one second apart, on the `socket:` that `--config`
 (default `/etc/247-agent/agent.yaml`) names, resolved against the file's directory as
 the daemon does. Exit 0 when the daemon is up, 1 when it is not, with the reason and
@@ -181,8 +190,10 @@ the root `package.json`. Bump both together. `oa --version` and `247-agent-core
 `.github/workflows/ci.yml` on every push to `main` and every pull request: `npm ci`,
 build, lint, test, `oa validate` on the examples, the docs checker, a release tarball
 (`--skip-build`), the packages, and an install of the `.deb` on the runner that checks
-the unit is active, `oa health` exits 0, a stopped daemon is restarted by the watchdog
-and `sudo oa run hello --wait` succeeds, then purges it.
+the unit is active, `oa health` exits 0, a stopped daemon is restarted by the watchdog,
+`sudo oa run hello --wait` succeeds, a `shell` run in flight finishes while a restart
+drains it, and, under a drop-in `KillMode=control-group`, a `shell` run whose `sleep` the
+restart kills is given back and finishes after the start; then it purges the package.
 
 `.github/workflows/release.yml` on a `v*` tag: a matrix of `linux-x64` and
 `linux-arm64` runners checks the tag against `package.json`, builds, tests, builds the
@@ -192,7 +203,14 @@ tarball and the packages for the target, and attaches the tarballs, packages, th
 `scripts/linux-test.sh` (`npm run test:linux`) is the local counterpart for a Mac:
 lint on the host, then `npm ci`, build, test with `OA_REQUIRE_BWRAP=1` and validate in a
 Debian 13 container with bubblewrap; `--systemd=always` also installs the `.deb` and
-runs the starter task (`testing.md`). It then installs the same `.deb` again, which
+runs the starter task (`testing.md`). It restarts the unit with a `shell` run in flight
+and requires the run to finish in the drain, then checks that `check-service.sh` warns
+about a drop-in `KillMode=control-group`. Under that drop-in it restarts the unit with a
+`shell` run and a `connector` op in flight (`fake-mcp.ts` from the tree, as a manifest in
+`connectors.d/`) and requires the old daemon to give both back (`run.abandoned` with a
+`reason`, one `executor.children_killed`, no `run.failed`, no
+`connector.restart_scheduled`) and the new one to finish them, without a
+`task.<name>.failed`. It then installs the same `.deb` again, which
 takes the upgrade path: once with a good config, once with a config the build rejects,
 and once with a drop-in `RuntimeMaxSec=2` that stops the daemon after it is ready. The
 last two must fail the upgrade. Then it purges the package and checks `install.sh` with

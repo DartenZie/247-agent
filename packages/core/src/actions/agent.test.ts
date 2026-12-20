@@ -26,6 +26,7 @@ import type {
   PermissionHandler,
 } from '../connectors/acp-types.js';
 import { createBus } from '../bus/bus.js';
+import { AgentGoneError } from '../connectors/acp.js';
 import { testEnv, type TestEnv } from '../bus/testing.js';
 import { BudgetExceededError, UnpricedModelError } from '../llm/errors.js';
 import { resolvePricing } from '../llm/pricing.js';
@@ -40,6 +41,7 @@ import { testContext } from './testing.js';
 import {
   isRetryable,
   NonRetryableError,
+  processLost,
   type ActionContext,
   type AgentClients,
   type AgentOpenOptions,
@@ -484,6 +486,23 @@ describe('runAgent', () => {
     await expect(runAgent({ ...action, effort: 'low' }, ctx(agents))).rejects.toThrow(
       /left effort at "medium" after it was set to "low"/,
     );
+  });
+
+  it('passes on an agent that exited while a config option was set, not as a refusal', async () => {
+    const agents = fakeAgents(async function* () {
+      return stop();
+    }, workDir);
+    const gone = new AgentGoneError('claude', new Error('ACP connection closed'));
+    const open = agents.open.bind(agents);
+    agents.open = async (connector, opts) => {
+      const session = await open(connector, opts);
+      return Object.assign(session, { setConfigOption: () => Promise.reject(gone) });
+    };
+    const err = await runAgent({ ...action, effort: 'high' }, ctx(agents)).catch((e: unknown) => e);
+    expect(err).toBe(gone);
+    expect(processLost(err)).toBe('agent "claude" exited');
+    expect(isRetryable(err)).toBe(true);
+    expect(agents.prompts).toEqual([]);
   });
 
   it('nudges once for a missing RESULT.json, then fails and removes the workspace', async () => {

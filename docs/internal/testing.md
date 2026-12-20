@@ -75,10 +75,15 @@ source, so a manifest can say `exec: [node, packages/core/test/fixtures/fake-ema
 | `fake-ftp.ts` | the ftp connector: the seven ops over an in-memory tree from `config.files` |
 | `fake-chat.ts` | the chat connector: `send` records to state, `ask` answers itself after `delay_ms` with a `chat.reply`, `typing` does nothing; `emit_sent: true` adds `chat.sent`, `split_at: <n>` splits with the real splitter, `auto_reply: false` leaves questions open, `fail_send_after_parts: <n>` posts the first n parts of a `send` and then throws, `allowed_chat_ids` and `ref` behave as on the real connector; every call is logged in the `calls` state key (read the file) |
 | `fake-stag.ts` | the stag connector: the seven read ops over IS/STAG beans in `config` (`user`, `terms`, `subjects`, `schedule`, `grades`, `works`, `subject_info` by `KIV/SU`, `period`, `now`), flattened by the real `connectors/stag/src/normalize.ts`; a `terms`, `grades` or `works` state key replaces the configured list while the daemon runs; every call is logged in the `calls` state key |
-| `fake-mcp.ts` | a generic MCP server with scripted tools |
+| `fake-mcp.ts` | a generic MCP server with scripted tools (`slow` writes its pid to `mark` once the call is in its handler) |
 | `fake-plain.ts` | a connector that only emits |
 | `fake-acp.ts` | an ACP agent scripted by markers in the prompt (`[[run: …]]`, `[[edit: …]]`, `[[write: path "text"]]`, `[[result: {…}]]`, `[[cost: …]]`, `[[tools: N]]`, `[[slow: ms]]`, `[[refuse]]`, `[[crash]]`, `[[mcp: …]]` and more; read the file) |
 | `fake-bwrap.ts` | a stand-in `bwrap` that records its argv, for sandbox tests on macOS |
+
+With `FAKE_START_GATE=<file>` in a manifest's `env`, `fake-mcp.ts` and `fake-acp.ts` answer
+`initialize` only once that file exists, so a test holds the connector in `starting`
+without sleeping, as the daemon-level tests of a run resumed before its connector is up
+do.
 
 A fake keeps the real connector's op and event shapes, so a task file tried against
 fakes runs unchanged against the real thing. Add a fake next to a new connector
@@ -91,8 +96,10 @@ the working tree (tracked and untracked, minus `.gitignore`) into a privileged D
 container with the `.node-version` Node and bubblewrap, and runs `npm ci`, build, test
 with `OA_REQUIRE_BWRAP=1` and validate. `--systemd=always` boots systemd in the
 container and repeats CI's last steps: the release tree, the `.deb`, install, unit
-active, `oa run hello --wait`, purge. Downloads are cached in a volume; `--keep` leaves
-the container to look inside. On Apple Silicon it tests linux-arm64. Exit 3 is the
+active, `oa run hello --wait`, a restart that drains a run in flight, a restart under
+`KillMode=control-group` that gives a `shell` run and a `connector` op back for the next
+start to finish, purge. Downloads
+are cached in a volume; `--keep` leaves the container to look inside. On Apple Silicon it tests linux-arm64. Exit 3 is the
 environment (no engine, image or container could not be set up); the usual suspects are
 `podman machine start` and disk space.
 

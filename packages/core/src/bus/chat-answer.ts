@@ -251,8 +251,8 @@ export function bindChatAnswer(
   };
 
   /**
-   * One op of the action's connector. `waitUp`: wait for a connector that is down, as at a
-   * start, where the executor resumes a turn before the supervisor has spawned it.
+   * One op of the action's connector. `waitUp`: wait for a connector that is down, as while
+   * it restarts (the supervisor makes every op wait for a connector that is starting).
    */
   const call = async (
     op: string,
@@ -392,6 +392,7 @@ export function bindChatAnswer(
 
   return {
     // The tail's list never waits for a connector that is down: the window's stays then.
+    // One still starting it waits for, within `QUESTIONS_TIMEOUT_MS` (the supervisor's wait).
     openQuestions: async (chat, signal) => {
       try {
         return await listQuestions(chat, signal, false);

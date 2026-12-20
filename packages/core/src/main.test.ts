@@ -1,12 +1,25 @@
 import { spawn } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  appendFileSync,
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { request } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { afterEach, describe, expect, it } from 'vitest';
 
+import { ApiClient } from './api/client.js';
+import { openStore } from './store/store.js';
+
 const MAIN = new URL('../dist/main.js', import.meta.url).pathname;
+const FIXTURES = new URL('../test/fixtures/', import.meta.url).pathname;
 
 const until = async (pred: () => boolean, what: string, ms = 10_000): Promise<void> => {
   const end = Date.now() + ms;
@@ -146,5 +159,123 @@ describe('247-agent-core', () => {
         child.kill('SIGKILL');
       }
     }
+  }, 30_000);
+});
+
+describe('247-agent-core on SIGTERM (#348)', () => {
+  const pidsToKill: number[] = [];
+
+  afterEach(() => {
+    for (const pid of pidsToKill.splice(0)) {
+      try {
+        process.kill(pid, 'SIGKILL');
+      } catch {
+        // already gone
+      }
+    }
+  });
+
+  const alive = (pid: number): boolean => {
+    try {
+      process.kill(pid, 0);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
+  const CONNECTOR = `connectors:\n  - { name: fake, exec: [node, "${FIXTURES}fake-mcp.ts"] }\n`;
+
+  /**
+   * Starts the real binary on `agent.yaml` (plus a connector when `connector`) with a task
+   * `work` that runs `cmd`, and returns the process with its output.
+   */
+  function start(d: string, cmd: string, connector: boolean) {
+    writeFileSync(
+      join(d, 'agent.yaml'),
+      `db: s.db\nsocket: s\ntasks: tasks.yaml\n${connector ? CONNECTOR : ''}`,
+    );
+    writeFileSync(
+      join(d, 'tasks.yaml'),
+      `tasks:\n  - { name: work, trigger: { kind: manual }, action: { kind: shell, cmd: [sh, -c, ${JSON.stringify(cmd)}] } }\n`,
+    );
+    const out: string[] = [];
+    const child = spawn(process.execPath, [MAIN, '--config', join(d, 'agent.yaml')], {
+      env: { ...process.env, OA_HOME: d, NOTIFY_SOCKET: '' },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    child.stdout.on('data', (b: Buffer) => out.push(b.toString()));
+    child.stderr.on('data', (b: Buffer) => out.push(b.toString()));
+    const state: { exited?: { code: number | null; signal: NodeJS.Signals | null } } = {};
+    child.on('exit', (code, signal) => {
+      state.exited = { code, signal };
+    });
+    if (child.pid !== undefined) {
+      pidsToKill.push(child.pid);
+    }
+    return { child, out, state, log: () => out.join('') };
+  }
+
+  async function pidIn(file: string): Promise<number> {
+    await until(() => existsSync(file) && readFileSync(file, 'utf8').trim() !== '', file);
+    const pid = Number(readFileSync(file, 'utf8').trim());
+    pidsToKill.push(pid);
+    return pid;
+  }
+
+  it('drains on one SIGTERM, also when the first connector came with a reload', async () => {
+    dir = mkdtempSync(join(tmpdir(), 'oa-'));
+    const d = dir;
+    const pidFile = join(d, 'work.pid');
+    const daemon = start(d, `echo $$ > ${pidFile}; sleep 1`, false);
+    await until(
+      () => daemon.log().includes('daemon.home') || daemon.state.exited !== undefined,
+      'the daemon to start',
+    );
+    expect(daemon.state.exited, daemon.log()).toBeUndefined();
+    // The first connector spawned after main.ts listened for SIGTERM: its process-group
+    // hook (signal-exit) now listens after main.ts.
+    appendFileSync(join(d, 'agent.yaml'), CONNECTOR);
+    const api = new ApiClient({ socketPath: join(d, 's') });
+    expect(await api.reload()).toMatchObject({ ok: true });
+    await until(() => daemon.log().includes('"connector.up"'), 'the connector');
+    const { run } = await api.run('work');
+    await pidIn(pidFile);
+
+    daemon.child.kill('SIGTERM');
+    await until(() => daemon.state.exited !== undefined, 'the daemon to stop');
+
+    expect(daemon.state.exited, daemon.log()).toEqual({ code: 0, signal: null });
+    expect(daemon.log()).toContain('"executor.draining"');
+    expect(daemon.log()).toContain('"daemon.stopped"');
+    const store = openStore(join(d, 's.db'));
+    try {
+      expect(store.runs.getById(run.id)).toMatchObject({ status: 'succeeded', attempt: 1 });
+    } finally {
+      store.close();
+    }
+  }, 30_000);
+
+  it('exits at once on a second SIGTERM, killing the connectors it still runs', async () => {
+    dir = mkdtempSync(join(tmpdir(), 'oa-'));
+    const d = dir;
+    const pidFile = join(d, 'work.pid');
+    const daemon = start(d, `echo $$ > ${pidFile}; exec sleep 30`, true);
+    await until(() => daemon.log().includes('"connector.up"'), 'the connector');
+    const api = new ApiClient({ socketPath: join(d, 's') });
+    const connector = (await api.listConnectors())[0]?.pid ?? 0;
+    pidsToKill.push(connector);
+    await api.run('work');
+    await pidIn(pidFile);
+
+    daemon.child.kill('SIGTERM');
+    await until(() => daemon.log().includes('"executor.draining"'), 'the drain');
+    daemon.child.kill('SIGTERM');
+    await until(() => daemon.state.exited !== undefined, 'the daemon to exit', 5000);
+
+    expect(daemon.state.exited, daemon.log()).toEqual({ code: 143, signal: null });
+    expect(daemon.log()).toContain('"daemon.stop_forced"');
+    expect(daemon.log()).not.toContain('"daemon.stopped"');
+    await until(() => !alive(connector), 'the connector to be killed', 5000);
   }, 30_000);
 });

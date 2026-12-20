@@ -7,7 +7,7 @@
 import type { AgentConfigOption, AgentSession } from '../connectors/acp-types.js';
 import { errorMessage } from '../errors.js';
 import type { Logger } from '../log.js';
-import { NonRetryableError } from './types.js';
+import { NonRetryableError, processLost } from './types.js';
 
 export interface SessionSettings {
   model?: string | undefined;
@@ -35,7 +35,8 @@ function describe(options: readonly AgentConfigOption[]): string {
 
 /**
  * Sets each given setting on the session. Fails non-retryably when the agent offers no
- * option of that category or refuses the value (the message lists what it offers). The
+ * option of that category or refuses the value (the message lists what it offers); an
+ * error that says the agent program went away (`processLost`) passes on as it is. The
  * model may be an alias the agent resolves (claude-agent-acp maps `claude-opus-5` to its
  * picker entry); the effort must come back as sent. Logs `agent.config` with the session's
  * model and effort as they end up, set or not.
@@ -61,6 +62,9 @@ export async function applySessionSettings(
     try {
       options = await session.setConfigOption(option.id, value);
     } catch (err) {
+      if (processLost(err) !== undefined) {
+        throw err; // the agent program exited under the call: it refused nothing
+      }
       throw new NonRetryableError(
         `agent "${connector}" refused ${field} "${value}" (${errorMessage(err)}); it offers ${option.values.join(', ')}`,
         { cause: err },

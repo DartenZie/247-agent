@@ -50,7 +50,11 @@ the connector (`AgentClients.restart`): sessions of other runs on the same agent
 with it. The turn fails with the error of the cancel's reason, which ends in "the agent
 did not stop within 15000ms of cancel, so it was restarted".
 Once `ctx.signal` aborts (timeout, daemon stop), pending permission requests are
-answered `cancelled`. The agent runs the model with its own key from the manifest's
+answered `cancelled`. A request or turn that fails because the connection to the agent
+program closed (it exited, or was stopped) throws `AgentGoneError` (`connectors/acp.ts`),
+which keeps the message of the error it wraps and carries `processLost`: during a stop the
+executor gives the attempt back instead of failing it, as for a killed `post` gate
+([`architecture.md`](architecture.md)). The agent runs the model with its own key from the manifest's
 `env`; the core never talks to a provider for an `agent` action.
 
 ## Model and effort
@@ -62,7 +66,9 @@ category `model`, then `effort` the one of category `thought_level` (model first
 since a model switch changes the efforts on offer). The model value may be an alias
 the agent resolves; the effort must read back as sent. No option of that category, a
 refused value, or an effort that does not stick fails the run non-retryably before
-the prompt, listing what the agent offers. Unset fields keep the agent's own default.
+the prompt, listing what the agent offers. An agent program that exits while an option
+is set refused nothing: its `AgentGoneError` passes on unwrapped, so during a stop the
+executor gives the attempt back. Unset fields keep the agent's own default.
 `agent.config {model, effort}` logs the final values. `mode` is deliberately not
 exposed: a mode such as `bypassPermissions` would remove the requests the policy
 relies on.
@@ -122,9 +128,11 @@ step outside the policy, prevention is the program's sandbox.
 ops the connector lists with `_meta["oa/explicit_grant"]: true`, `EXPLICIT_GRANT_META_KEY`,
 which only a grant naming them gets; `oa validate` warns about such a grant for the
 bundled connectors' marked ops, `EXPLICIT_GRANT_OPS`) or `{connector, ops}`; a connector listed twice is refused, and `oa validate` checks each
-op is in the manifest. At session open the supervisor checks each grant with
-`opsClient`: unknown or non-`stdio` → `NonRetryableError`, not up →
-`ConnectorDownError`. Then `mcp-bridge.ts` listens on `<work_dir>/.mcp/<6 random bytes
+op is in the manifest. At session open the supervisor first waits for the agent and
+every granted connector that is still starting, as when a run resumes at a daemon start
+(up to `CONNECTOR_UP_MS`, 30 s, or the run's abort; [`connectors.md`](connectors.md)),
+then checks the agent (not up → `ConnectorDownError`) and each grant with `opsClient`:
+unknown or non-`stdio` → `NonRetryableError`, not up → `ConnectorDownError`. Then `mcp-bridge.ts` listens on `<work_dir>/.mcp/<6 random bytes
 hex>.sock` (directory 0700, socket 0600, inside `work_dir` so a sandboxed agent sees it;
 a path over `MAX_SOCKET_PATH`, 107 bytes on Linux and 103 on macOS, is refused) and `session/new` offers one stdio MCP server per
 grant, named after the connector, whose command is the daemon's own Node running an
@@ -175,7 +183,9 @@ agent never holds the connector's secrets, only a per-run socket and token.
   turn that then ends without a stop writes a row with no tokens (`table` at $0, or
   `unpriced`, whose `UnpricedModelError` is only logged as `agent.record_failed`), and
   the turn's error becomes a `NonRetryableError`: the spend is unknown, so a retry could
-  not be budgeted. A task `timeout` is the exception: the executor retries every attempt
+  not be budgeted. That holds during a stop too: the `AgentGoneError` it wraps does not
+  make the executor give the attempt back (`processLost` stops at a non-retryable error,
+  [`architecture.md`](architecture.md)). A task `timeout` is the exception: the executor retries every attempt
   it aborted, so that retry starts without the spend. Consequence: without
   `action.model`, an agent that reports tokens but no cost fails `UnpricedModelError`
   unless `pricing:` names what it reports. A turn reporting neither usage nor cost

@@ -67,6 +67,7 @@ Restart=always
 RestartSec=5
 TimeoutStartSec=300
 TimeoutStopSec=90
+KillMode=mixed
 WatchdogSec=60
 RuntimeDirectory=247-agent
 StateDirectory=247-agent
@@ -90,6 +91,7 @@ WantedBy=multi-user.target
 | `Restart=always`, `RestartSec=5` | a crash restarts the daemon after five seconds; runs that were in flight are recovered (below) |
 | `TimeoutStartSec=300` | a start may take five minutes, which leaves time for a database migration after an upgrade |
 | `TimeoutStopSec=90` | systemd kills the daemon if a stop takes longer than 90 seconds; keep it above `shutdown.grace` plus 10 seconds (below) |
+| `KillMode=mixed` | a stop sends SIGTERM to the daemon alone, so the connectors and the commands of runs in flight keep working while the daemon lets those runs finish ([below](#stop-crash-restart)); once the daemon has exited, or after `TimeoutStopSec=`, systemd kills whatever is left. Without it, systemd sends SIGTERM to every process of the service at once: the runs in flight lose their commands and connectors and cannot finish, so the daemon gives them back to run again after the next start and logs `executor.children_killed` ([below](#stop-crash-restart)) |
 | `WatchdogSec=60` | the daemon reports that it is alive every 20 seconds; if it stops for a minute, systemd kills it and `Restart=always` starts it again |
 | `RuntimeDirectory=` | creates `/run/247-agent` for the socket at start |
 | `StateDirectory=` | creates `/var/lib/247-agent`, owned by the service user |
@@ -254,8 +256,25 @@ Runs already in flight keep the value they resolved at start.
 ## Upgrading and rolling back
 
 Choose a quiet moment: `oa runs ls --status running` shows what is in flight. The
-restart gives those runs `shutdown.grace` to finish; an agent run that does not finish
-in time runs again from a fresh workspace after the restart.
+restart gives those runs `shutdown.grace` to finish ([stop, crash,
+restart](#stop-crash-restart)); an agent run that does not finish in time runs again
+from a fresh workspace after the restart.
+
+> [!WARNING]
+> An upgrade replaces the shipped unit file, but not a unit file of your own: a full
+> copy made with `systemctl edit --full 247-agent` next to the package's unit, or a
+> copy of `share/systemd/247-agent.service` that you installed by hand. Such a file
+> needs `KillMode=mixed` under `[Service]`, in the file itself or in a drop-in.
+> Without it, a restart ends the commands and connectors of runs in flight at once, and
+> those runs cannot finish: they run again after the restart, and the daemon logs
+> `executor.children_killed`. Check what systemd uses:
+>
+> ```sh
+> systemctl show -p KillMode --value 247-agent
+> ```
+>
+> It must print `mixed`. The check after an upgrade (`check-service.sh`, below) warns
+> when it prints `control-group`.
 
 An upgrade can migrate `state.db` to a newer schema. Before it does, the daemon copies
 the database to `/var/lib/247-agent/state.db.schema-<n>.bak`, where `<n>` is the old schema
@@ -420,17 +439,47 @@ searching for.
 
 ## Stop, crash, restart
 
-`systemctl stop` sends SIGTERM. The daemon stops accepting, starts no new runs and
+`systemctl stop`, `systemctl restart` and a reboot of the server send SIGTERM to the
+daemon alone (`KillMode=mixed` in the unit). The connectors and the shell commands of
+the runs in flight keep running. The daemon stops accepting, starts no new runs and
 gives the runs in flight `shutdown.grace` in `agent.yaml` (30 seconds by default) to
-finish. Then it aborts the rest and exits 0. An aborted attempt does not count against
-the run's retry policy: the next start runs it again. If the stop is still not done 10
+finish. Then it aborts the rest and exits 0. systemd then kills whatever is still left
+of the service, and it kills everything, the daemon included, when the stop takes
+longer than `TimeoutStopSec=`. An aborted attempt does not count against the run's
+retry policy: the next start runs it again. If the stop is still not done 10
 seconds after the grace window, the daemon logs `daemon.stop_timeout` and exits 1. After
-an uncaught error it aborts the runs in flight at once and exits 1, and after 10 seconds
-it exits 1 even if the stop has not finished. On the next start:
+an uncaught error it aborts the runs in flight at once, which, as on a stop, does not
+count against their retry policy, and exits 1; after 10 seconds it exits 1 even if the
+stop has not finished.
 
-- a run aborted by a stop runs its attempt again;
-- a run that was `running` when the daemon died without a clean stop (a crash, a kill,
-  a power cut) is retried if its retry policy has attempts left, otherwise it is failed
+A connector in [its own unit](../connectors/own-unit.md) is not one of the daemon's
+processes: systemd stops its unit before it signals the daemon, so an operation in
+flight on it fails as if the connector had exited. `systemctl kill 247-agent` sends its
+signal to every process of the service, as if the unit had no `KillMode=mixed`; add
+`--kill-whom=main` to signal the daemon alone.
+
+When the stop signal reaches the commands, connectors and agent programs too (a unit
+without `KillMode=mixed`, or `systemctl kill` without `--kill-whom=main`), the runs that
+lose them are not failed. The daemon gives them back like a run aborted after the grace
+window: it logs `run.abandoned` with a `reason`, such as `shell child killed by SIGTERM`,
+for each run, and one `executor.children_killed` warning for the stop. Each of those runs
+runs its attempt again after the next start, so work it did before the signal may be
+done twice. Set `KillMode=mixed` to let them finish instead. Only `SIGTERM` and `SIGINT`
+count for a command: one killed by another signal during the stop, such as `SIGKILL`
+from the out-of-memory killer, fails as at any other time. A connector that exits during
+the stop counts whatever its exit code, so `executor.children_killed` can also appear
+under `KillMode=mixed` when a connector quits on its own during the stop.
+
+On the next start:
+
+- a run aborted by a stop, or by the stop after an uncaught error, runs its attempt
+  again. A connector or an agent program takes a moment to start; an operation or agent
+  session of such a run waits for it to come up, within the action's `timeout` and for
+  30 seconds at most, instead of failing;
+- a run that was `running` when the daemon died without finishing its stop (`SIGKILL`,
+  the out-of-memory killer, a power cut, a second stop signal, or a stop after an uncaught
+  error that took longer than 10 seconds) is retried if its retry policy has attempts
+  left, otherwise it is failed
   with `interrupted: the daemon restarted while the run was in progress` and
   `task.<name>.failed` is published;
 - a `waiting` run keeps waiting, and one whose event arrived or whose timeout passed in

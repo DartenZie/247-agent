@@ -30,6 +30,7 @@ import {
   ConnectorOpError,
   ConnectorSupervisor,
   toolResultToJson,
+  type SupervisorOptions,
 } from './supervisor.js';
 
 const FIXTURES = new URL('../../test/fixtures/', import.meta.url).pathname;
@@ -98,9 +99,12 @@ function make(
   manifests: ConnectorConfig[],
   secrets: Record<string, string> = {},
   setTimer?: (fn: () => void, ms: number) => () => void,
+  metrics?: Metrics,
+  over: Partial<SupervisorOptions> = {},
 ): ConnectorSupervisor {
   lines = [];
   sup = new ConnectorSupervisor({
+    ...over,
     manifests,
     socketPath: '/tmp/oa-test.sock',
     secrets: staticSecrets(secrets),
@@ -111,6 +115,7 @@ function make(
     env: { PATH: process.env.PATH ?? '', FAKE_EXTRA: 'from-base' },
     agents: { defaults: AgentDefaults.parse({}), workDir: agentWork },
     ...(setTimer === undefined ? {} : { setTimer }),
+    ...(metrics === undefined ? {} : { metrics }),
   });
   return sup;
 }
@@ -166,6 +171,32 @@ const until = async (pred: () => boolean, ms = 5000): Promise<void> => {
     await new Promise((r) => setTimeout(r, 10));
   }
 };
+
+/**
+ * A file that the fixtures wait for before they answer `initialize` (`FAKE_START_GATE`), so
+ * a connector stays `starting` until the test calls `open()`.
+ */
+function startGate(): { dir: string; file: string; open: () => void } {
+  const dir = tempDir('oa-sup-gate-');
+  const file = join(dir, 'open');
+  return {
+    dir,
+    file,
+    open: () => {
+      writeFileSync(file, '');
+    },
+  };
+}
+
+/** `promise`, and whether it has settled yet. */
+function settles<T>(promise: Promise<T>): { promise: Promise<T>; settled: () => boolean } {
+  let done = false;
+  const tracked = promise.finally(() => {
+    done = true;
+  });
+  tracked.catch(() => undefined);
+  return { promise: tracked, settled: () => done };
+}
 
 /**
  * `program` run by an `sh` wrapper that does not replace itself, so the program is a
@@ -348,6 +379,9 @@ describe('ConnectorSupervisor', () => {
       error: expect.stringMatching(/missing/) as string,
     });
     await until(() => (s.status()[0]?.restarts ?? 0) >= 2);
+    // `make` replaces the supervisor afterEach stops: this one would retry, and log into
+    // later tests' lines, for the rest of the file.
+    await s.stop();
     const bad = make([manifest({ name: 'nope', exec: ['/nonexistent/binary'] })]);
     await bad.start();
     expect(bad.status()[0]).toMatchObject({ name: 'nope', state: 'down' });
@@ -473,6 +507,254 @@ describe('ConnectorSupervisor', () => {
     timer.advance(1);
     await until(() => s.status()[0]?.state === 'up');
     expect(lines.filter((l) => l.msg === 'connector.up')).toHaveLength(2);
+  });
+
+  describe('once a stop has begun (#348)', () => {
+    // The daemon's stop signal can reach the connectors too (a unit with
+    // KillMode=control-group); the supervisor must not respawn what the stop killed.
+    it('does not restart a connector that exits, and says so once', async () => {
+      const timer = manualTimer();
+      const metrics = new Metrics();
+      const s = make([manifest()], {}, timer.setTimer, metrics);
+      await s.start();
+      const pid = s.status()[0]?.pid ?? 0;
+
+      s.beginStop();
+      process.kill(pid, 'SIGTERM');
+      await until(() => s.status()[0]?.state !== 'up');
+      await until(() => !alive(pid));
+
+      expect(s.status()[0]).toMatchObject({ state: 'stopped', restarts: 0 });
+      expect(timer.pending()).toEqual([]);
+      const own = lines.filter((l) => /^connector\.(?!output)/.test(String(l.msg)));
+      expect(own).toMatchObject([
+        { msg: 'connector.up' },
+        { msg: 'connector.exited', level: 'warn', reason: 'process exited', stopping: true },
+      ]);
+      expect(metrics.render()).not.toContain('oa_connector_restarts_total{connector="fake"}');
+    });
+
+    it('cancels a restart scheduled before it', async () => {
+      const timer = manualTimer();
+      const s = make([manifest()], {}, timer.setTimer);
+      await s.start();
+      await s.call('fake', 'crash', {}, { signal: signal() });
+      await until(() => timer.pending().length === 1);
+
+      s.beginStop();
+      expect(timer.pending()).toEqual([]);
+      timer.advance(1000);
+      expect(s.status()[0]?.state).not.toBe('starting');
+      expect(lines.filter((l) => l.msg === 'connector.up')).toHaveLength(1);
+    });
+
+    it('is over once start() runs again', async () => {
+      const s = make([manifest()]);
+      await s.start();
+      s.beginStop();
+      await s.stop();
+      await s.start();
+      await s.call('fake', 'crash', {}, { signal: signal() });
+      await until(() => s.status()[0]?.state === 'up' && s.status()[0]?.restarts === 1);
+    });
+
+    it('fails an op on a connector still starting at once, without waiting', async () => {
+      const gate = startGate();
+      const s = make([manifest({ env: { FAKE_START_GATE: gate.file } })]);
+      void s.start();
+      s.beginStop();
+      await expect(s.call('fake', 'echo', { value: 1 }, { signal: signal() })).rejects.toThrow(
+        ConnectorDownError,
+      );
+      expect(lines.filter((l) => l.msg === 'connector.waiting')).toEqual([]);
+    });
+
+    it('says in its ConnectorDownError that it is stopping, so a poller ends at once', async () => {
+      const agent = manifest({
+        name: 'claude',
+        transport: 'acp',
+        exec: ['node', `${FIXTURES}fake-acp.ts`],
+      });
+      const s = make([manifest(), agent]);
+      const down = (): Promise<unknown> =>
+        s.call('fake', 'echo', { value: 1 }, { signal: signal() }).catch((e: unknown) => e);
+      // Never started: down, and it may come up yet.
+      const before = await down();
+      expect(before).toBeInstanceOf(ConnectorDownError);
+      expect(before).toMatchObject({ stopping: false });
+      s.beginStop();
+      const after = await down();
+      expect(after).toBeInstanceOf(ConnectorDownError);
+      // Still a lost process, so the executor gives the run back.
+      expect(after).toMatchObject({
+        stopping: true,
+        processLost: 'connector "fake" is not running',
+      });
+      const opening = s
+        .open('claude', {
+          cwd: '/tmp',
+          signal: signal(),
+          log: createLogger({ sink: () => undefined }),
+          onPermission: () => 'cancelled' as const,
+        })
+        .catch((e: unknown) => e);
+      expect(await opening).toMatchObject({ name: 'ConnectorDownError', stopping: true });
+    });
+  });
+
+  // At a daemon start the executor resumes runs while the connectors are still starting
+  // (#348): an op waits for the start instead of failing the run.
+  describe('an op on a connector that is still starting', () => {
+    it('waits for the start and is sent once the connector is up, counted once', async () => {
+      const metrics = new Metrics();
+      const gate = startGate();
+      const s = make([manifest({ env: { FAKE_START_GATE: gate.file } })], {}, undefined, metrics);
+      void s.start();
+      expect(s.status()[0]?.state).toBe('starting');
+      const call = s.call('fake', 'echo', { value: 1 }, { signal: signal() });
+      gate.open();
+      await expect(call).resolves.toEqual({ echoed: 1 });
+      expect(lines.filter((l) => l.msg === 'connector.waiting')).toMatchObject([
+        { level: 'info', connector: 'fake', op: 'echo' },
+      ]);
+      expect(
+        metrics.registry.value('oa_connector_ops_total', {
+          connector: 'fake',
+          op: 'echo',
+          result: 'ok',
+        }),
+      ).toBe(1);
+    });
+
+    it('waits for the start before it lists the tools, as the tool bridge does before a call', async () => {
+      const gate = startGate();
+      const s = make([manifest({ env: { FAKE_START_GATE: gate.file }, ops: ['echo'] })]);
+      void s.start();
+      const listing = s.listTools('fake', { signal: signal() });
+      gate.open();
+      expect((await listing).map((t) => t.name)).toEqual(['echo']);
+      expect(lines.filter((l) => l.msg === 'connector.waiting')).toMatchObject([
+        { connector: 'fake', op: null },
+      ]);
+    });
+
+    it("gives up with ConnectorDownError once the op's timeout has passed, never sending it", async () => {
+      const gate = startGate();
+      const s = make([manifest({ env: { FAKE_START_GATE: gate.file } })]);
+      void s.start();
+      const startedAt = Date.now();
+      const err: unknown = await s
+        .call('fake', 'echo', { value: 1 }, { signal: signal(), timeoutMs: 300 })
+        .catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(ConnectorDownError);
+      expect(isRetryable(err)).toBe(true);
+      expect(Date.now() - startedAt).toBeGreaterThanOrEqual(290);
+      expect(s.status()[0]?.state).toBe('starting');
+    });
+
+    it('gives up after the start wait (CONNECTOR_UP_MS) when the op timeout is longer', async () => {
+      // A worker is not tied up for the whole op timeout (60 s by default); the start wait
+      // is shortened here so the test does not take its 30 s.
+      const gate = startGate();
+      const s = make(
+        [manifest({ env: { FAKE_START_GATE: gate.file } })],
+        {},
+        undefined,
+        undefined,
+        {
+          startWaitMs: 300,
+        },
+      );
+      void s.start();
+      const startedAt = Date.now();
+      const err: unknown = await s
+        .call('fake', 'echo', { value: 1 }, { signal: signal(), timeoutMs: 3000 })
+        .catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(ConnectorDownError);
+      expect(Date.now() - startedAt).toBeGreaterThanOrEqual(290);
+      expect(Date.now() - startedAt).toBeLessThan(2000);
+      expect(s.status()[0]?.state).toBe('starting');
+      // The same bound for a tool list, which waits under the default op timeout.
+      const listedAt = Date.now();
+      await expect(s.listTools('fake', { signal: signal() })).rejects.toThrow(ConnectorDownError);
+      expect(Date.now() - listedAt).toBeLessThan(2000);
+    });
+
+    it("counts the time waited against the op's timeout", async () => {
+      // Real time is what is measured: the op alone fits its 2 s timeout, the wait and the
+      // op together do not. The fixture has loaded while it waited for the gate, so it is up
+      // a few milliseconds after the gate opens and the op is sent with what is left.
+      const gate = startGate();
+      const s = make([manifest({ env: { FAKE_START_GATE: gate.file } })]);
+      void s.start();
+      const startedAt = Date.now();
+      const call = s
+        .call('fake', 'slow', { ms: 1500 }, { signal: signal(), timeoutMs: 2000 })
+        .catch((e: unknown) => e);
+      await until(() => Date.now() - startedAt >= 1200);
+      gate.open();
+      const err = await call;
+      expect(err).toBeInstanceOf(ConnectorNoAnswerError);
+      expect(String(err)).toMatch(/fake\.slow: timed out after 2000 ms/);
+      expect(Date.now() - startedAt).toBeLessThan(2500);
+    });
+
+    it('ends the wait with the abort reason when the signal aborts, never sending the op', async () => {
+      const gate = startGate();
+      const s = make([manifest({ env: { FAKE_START_GATE: gate.file } })]);
+      void s.start();
+      const controller = new AbortController();
+      const call = s.call('fake', 'echo', { value: 1 }, { signal: controller.signal });
+      controller.abort(new Error('cancelled'));
+      await expect(call).rejects.toThrow(/^cancelled$/);
+      expect(s.status()[0]?.state).toBe('starting');
+    });
+
+    it('fails with ConnectorDownError once the start fails', async () => {
+      const timer = manualTimer();
+      const gate = startGate();
+      const pidFile = join(gate.dir, 'pids');
+      // Records its pid, then exits without answering `initialize` once the gate opens.
+      const failsToStart = [
+        'node',
+        '-e',
+        "const fs = require('fs'); fs.appendFileSync(process.env.PID_FILE, process.pid + '\\n'); setInterval(() => { if (fs.existsSync(process.env.FAKE_START_GATE)) process.exit(1); }, 10);",
+      ];
+      const s = make(
+        [manifest({ exec: failsToStart, env: { FAKE_START_GATE: gate.file, PID_FILE: pidFile } })],
+        {},
+        timer.setTimer,
+      );
+      void s.start();
+      const call = settles(s.call('fake', 'echo', { value: 1 }, { signal: signal() }));
+      await until(() => pidsIn(pidFile).length === 1);
+      expect(call.settled()).toBe(false);
+      gate.open();
+      await expect(call.promise).rejects.toThrow(ConnectorDownError);
+      expect(s.status()[0]?.state).toBe('down');
+    });
+
+    it('ends the wait when the supervisor stops meanwhile', async () => {
+      const gate = startGate();
+      const s = make([manifest({ env: { FAKE_START_GATE: gate.file } })]);
+      void s.start();
+      const call = settles(s.call('fake', 'echo', { value: 1 }, { signal: signal() }));
+      await until(() => lines.some((l) => l.msg === 'connector.output'));
+      expect(call.settled()).toBe(false);
+      await s.stop();
+      await expect(call.promise).rejects.toThrow(ConnectorDownError);
+    });
+
+    it('ends the wait when a reload removes the connector meanwhile', async () => {
+      const gate = startGate();
+      const s = make([manifest({ env: { FAKE_START_GATE: gate.file } })]);
+      void s.start();
+      const call = settles(s.call('fake', 'echo', { value: 1 }, { signal: signal() }));
+      await until(() => lines.some((l) => l.msg === 'connector.output'));
+      expect(call.settled()).toBe(false);
+      await s.apply([]);
+      await expect(call.promise).rejects.toThrow('unknown connector "fake"');
+    });
   });
 
   it('restart() of a plain process does not double-spawn it', async () => {
@@ -759,6 +1041,55 @@ describe('ConnectorSupervisor with an acp connector', () => {
         agent: 'fake-acp',
       }),
     );
+  });
+
+  describe('a session on an agent that is still starting (#348)', () => {
+    const opts = (over: {
+      signal?: AbortSignal;
+      tools?: { connector: string; ops: string[] }[];
+    }) => ({
+      cwd: '/tmp',
+      signal: over.signal ?? signal(),
+      log: createLogger({ sink: () => undefined }),
+      onPermission: () => 'cancelled' as const,
+      ...(over.tools === undefined ? {} : { tools: over.tools }),
+    });
+
+    it('waits for the start and opens the session once the agent is up', async () => {
+      const gate = startGate();
+      const s = make([acp({ env: { FAKE_START_GATE: gate.file } })]);
+      void s.start();
+      expect(s.status()[0]?.state).toBe('starting');
+      const opening = s.open('claude', opts({}));
+      gate.open();
+      const session = await opening;
+      session.close();
+      expect(lines.filter((l) => l.msg === 'connector.waiting')).toMatchObject([
+        { connector: 'claude', op: null },
+      ]);
+    });
+
+    it('waits for a granted tool connector that is still starting', async () => {
+      const gate = startGate();
+      const s = make([acp(), manifest({ env: { FAKE_START_GATE: gate.file } })]);
+      void s.start();
+      await until(() => s.status()[0]?.state === 'up');
+      expect(s.status()[1]?.state).toBe('starting');
+      const opening = s.open('claude', opts({ tools: [{ connector: 'fake', ops: [] }] }));
+      gate.open();
+      const session = await opening;
+      session.close();
+    });
+
+    it('ends the wait with the abort reason when the run is aborted', async () => {
+      const gate = startGate();
+      const s = make([acp({ env: { FAKE_START_GATE: gate.file } })]);
+      void s.start();
+      const controller = new AbortController();
+      const opening = s.open('claude', opts({ signal: controller.signal }));
+      controller.abort(new Error('stopped'));
+      await expect(opening).rejects.toThrow(/^stopped$/);
+    });
   });
 
   it('coalesces concurrent restarts into one new agent process', async () => {

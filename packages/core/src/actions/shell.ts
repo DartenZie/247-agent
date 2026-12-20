@@ -5,7 +5,7 @@ import { errorMessage } from '../errors.js';
 import { killGroup } from '../process-group.js';
 import type { JsonValue } from '../store/types.js';
 import { buildSandboxArgv, Sandbox } from './sandbox.js';
-import type { ActionContext } from './types.js';
+import type { ActionContext, ProcessLost } from './types.js';
 
 /**
  * docs/internal/actions.md. `cmd`, `cwd`, `env` and `stdin` take `${…}` templates; `cmd`, `cwd`
@@ -35,14 +35,31 @@ const ERROR_TAIL = 1024;
 /** After SIGTERM on abort, SIGKILL if the process group is still around. */
 const FORCE_KILL_AFTER_MS = 5000;
 
-export class ShellError extends Error {
+/**
+ * The signals that stop the daemon (`main.ts`), so the only ones a stop may have sent the
+ * child too. Another signal (SIGKILL from the OOM killer, SIGSEGV) is the child's own end.
+ */
+const STOP_SIGNALS: ReadonlySet<string> = new Set(['SIGTERM', 'SIGINT']);
+
+export class ShellError extends Error implements ProcessLost {
+  /**
+   * Set when a stop signal the daemon did not send ended the child (`STOP_SIGNALS`;
+   * `types.ts`, `ProcessLost`).
+   */
+  readonly processLost: string | undefined;
   constructor(
     message: string,
     readonly exitCode: number | undefined,
     readonly stderr: string,
+    /** The signal that ended the child, when the daemon did not send it. */
+    readonly signal?: NodeJS.Signals,
   ) {
     super(message);
     this.name = 'ShellError';
+    this.processLost =
+      signal !== undefined && STOP_SIGNALS.has(signal)
+        ? `shell child killed by ${signal}`
+        : undefined;
   }
 }
 
@@ -176,7 +193,7 @@ export async function runShell(action: unknown, ctx: ActionContext): Promise<Jso
       proc.signal === undefined
         ? (proc.originalMessage ?? proc.shortMessage ?? 'process failed to start')
         : `killed by ${proc.signal}`;
-    throw new ShellError(withTail(why, proc.stderr), undefined, proc.stderr);
+    throw new ShellError(withTail(why, proc.stderr), undefined, proc.stderr, proc.signal);
   }
   if (cfg.result === 'exit_code') {
     return proc.exitCode;

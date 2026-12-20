@@ -28,9 +28,12 @@
  * `thought_level`: `low`, `medium`, plus `high` on `claude-opus-5`; switching the model
  * resets it to `medium` when the level is gone). An unknown value is an error.
  *
+ * With `FAKE_START_GATE=<file>` in its environment it answers `initialize` only once that file
+ * exists, so a test holds the connector in `starting` for as long as it needs.
+ *
  * Run with `node fake-acp.ts` (Node strips the types).
  */
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { request as httpRequest } from 'node:http';
 import { dirname, resolve } from 'node:path';
 import { Readable, Writable } from 'node:stream';
@@ -412,6 +415,10 @@ const app = agent({ name: 'fake-acp' })
     return stop(flag(prompt, 'refuse') ? 'refusal' : 'end_turn');
   });
 
+const gate = process.env.FAKE_START_GATE;
+while (gate !== undefined && !existsSync(gate)) {
+  await sleep(10);
+}
 app.connect(
   ndJsonStream(
     Writable.toWeb(process.stdout),

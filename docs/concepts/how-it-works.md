@@ -101,7 +101,9 @@ Every event and run is committed to the database before anything acts on it. If 
 daemon crashes or restarts, it loses no event and never runs a finished job again:
 dispatch is at-least-once, and the dedup key plus one run per task and event make it
 effectively once. When the daemon starts, runs that were mid-flight are retried if
-their policy allows and failed as interrupted otherwise; waiting runs keep waiting.
+their policy allows and failed as interrupted otherwise; waiting runs keep waiting. A
+run that a stop interrupted, because `shutdown.grace` ended or because the stop signal
+killed a process the run had started, runs the same attempt again instead.
 
 An operating-system crash or a power loss is different. The database reports a commit
 as done before the operating system has written it to disk, so the most recent events,

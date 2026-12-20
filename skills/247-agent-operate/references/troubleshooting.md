@@ -13,7 +13,7 @@
 | `secret "x" is not set` | Backend has no value | `env` backend: `<prefix><X>` upper-cased; `file`: key in the YAML/JSON map; systemd: `LoadCredential=x:…` |
 | `cannot run decide actions` / `decide needs an openrouter provider` | A `decide` task points at a non-OpenRouter provider | Only OpenRouter serves the Decisions API; set `provider:` or `defaults.decide.provider` to an `openrouter` one |
 | `op … not allowed` | Op missing from the manifest's `ops` | Add it or use `ops: []`; with `[]`, an agent granted the connector without its own `ops` can call every tool, and `oa validate` warns |
-| connector … is down (retried) | Process crashed or never started | Read `connector.output` lines; run the connector by hand with the `OA_*` env |
+| `connector … is not running` (retried) | Process crashed, never started, or was still starting when the action's `timeout` (or 30 s) ran out | Read `connector.output` lines; run the connector by hand with the `OA_*` env |
 | a `builtin: poller` never emits | Target down, op error, or result shape | Look for `poller.failed` lines (the `error` field says which); `poller.polled` with `new: 0` means nothing changed; `first_run: skip` seeds silently. Seen keys: `GET /v1/state/<poller>/seen` |
 | `wait` resumed with the wrong event | `for.filter` too loose | Match on `payload.correlation_id == '${event.correlation_id}'` |
 | `wait` timed out immediately after restart | The timeout passed while the daemon was down | Expected; the run failed without retry, `task.<name>.failed` fired |

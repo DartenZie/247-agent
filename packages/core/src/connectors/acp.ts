@@ -27,6 +27,8 @@ import {
 } from '@agentclientprotocol/sdk';
 import { execa } from 'execa';
 
+import type { ProcessLost } from '../actions/types.js';
+import { errorMessage } from '../errors.js';
 import type { Logger } from '../log.js';
 import { type OutputLimiter, pipeLines } from './output.js';
 import { exitOf, killGroup, releasePipes, sweepGroupAfter } from '../process-group.js';
@@ -45,6 +47,8 @@ import {
 } from './acp-types.js';
 
 export interface AcpSpawnOptions {
+  /** The connector's name, for errors; defaults to the program. */
+  name?: string | undefined;
   /** argv of the agent program. */
   exec: readonly string[];
   cwd?: string | undefined;
@@ -199,6 +203,30 @@ export function normaliseConfigOptions(
 
 const CANCELLED: RequestPermissionResponse = { outcome: { outcome: 'cancelled' } };
 
+/**
+ * A request or a turn failed because the connection to the agent program closed under it:
+ * the program exited, or the core stopped it. Keeps the message of the error it wraps
+ * (`actions/types.ts`, `ProcessLost`).
+ */
+export class AgentGoneError extends Error implements ProcessLost {
+  readonly processLost: string;
+  constructor(
+    readonly connector: string,
+    cause: unknown,
+  ) {
+    super(errorMessage(cause), { cause });
+    this.name = 'AgentGoneError';
+    this.processLost = `agent "${connector}" exited`;
+  }
+}
+
+/** `err` as an `AgentGoneError` when the connection has closed, else as it is. */
+function goneOr(conn: ClientConnection, connector: string, err: unknown): unknown {
+  return conn.signal.aborted && !(err instanceof AgentGoneError)
+    ? new AgentGoneError(connector, err)
+    : err;
+}
+
 class AcpSession implements AgentSession {
   readonly sessionId: string;
   configOptions: readonly AgentConfigOption[];
@@ -208,6 +236,7 @@ class AcpSession implements AgentSession {
     private readonly conn: ClientConnection,
     private readonly active: ActiveSession,
     private readonly unregister: () => void,
+    private readonly connector: string,
   ) {
     this.sessionId = active.sessionId;
     this.configOptions = normaliseConfigOptions(active.newSessionResponse.configOptions);
@@ -217,13 +246,23 @@ class AcpSession implements AgentSession {
     if (this.closed) {
       throw new Error('session is closed');
     }
-    const res = await this.conn.agent.request(methods.agent.session.setConfigOption, {
-      sessionId: this.sessionId,
-      configId: id,
-      value,
-    });
+    const res = await this.conn.agent
+      .request(methods.agent.session.setConfigOption, {
+        sessionId: this.sessionId,
+        configId: id,
+        value,
+      })
+      .catch((err: unknown) => {
+        throw goneOr(this.conn, this.connector, err);
+      });
     this.configOptions = normaliseConfigOptions(res.configOptions);
     return this.configOptions;
+  }
+
+  /** Why the update queue failed: as it is for a session we closed, else `goneOr`. */
+  private failure(err: unknown): unknown {
+    // Not a session we closed: that disposes the queue, which ends the generator.
+    return this.closed ? err : goneOr(this.conn, this.connector, err);
   }
 
   async *prompt(text: string): AsyncGenerator<AgentUpdate, AgentStop, undefined> {
@@ -233,7 +272,14 @@ class AcpSession implements AgentSession {
     // A rejected prompt also fails the update queue, which is where it surfaces.
     this.active.prompt(text).catch(() => undefined);
     for (;;) {
-      const message = await this.active.nextUpdate();
+      let message: Awaited<ReturnType<ActiveSession['nextUpdate']>>;
+      try {
+        // Awaited as it is, not through `.catch()`: each extra promise hop lets a permission
+        // request that arrived right after an update be recorded before it.
+        message = await this.active.nextUpdate();
+      } catch (err) {
+        throw this.failure(err);
+      }
       if (message.kind === 'stop') {
         const usage = message.response.usage;
         return {
@@ -276,6 +322,7 @@ export class AcpAgent {
     private readonly conn: ClientConnection,
     private readonly sessions: Map<string, Registered>,
     private readonly terminate: (signal: NodeJS.Signals) => void,
+    private readonly name: string,
   ) {}
 
   static async spawn(opts: AcpSpawnOptions): Promise<AcpAgent> {
@@ -371,7 +418,7 @@ export class AcpAgent {
         agent_version: info.version ?? null,
         auth_methods: (init.authMethods ?? []).map((m) => m.id).join(','),
       });
-      return new AcpAgent(child.pid, exited, info, conn, sessions, kill);
+      return new AcpAgent(child.pid, exited, info, conn, sessions, kill, opts.name ?? command);
     } catch (err) {
       conn.close(err);
       kill('SIGKILL');
@@ -417,7 +464,12 @@ export class AcpAgent {
       args: m.args,
       env: Object.entries(m.env).map(([name, value]) => ({ name, value })),
     }));
-    const active = await this.conn.agent.buildSession({ cwd: opts.cwd, mcpServers }).start();
+    const active = await this.conn.agent
+      .buildSession({ cwd: opts.cwd, mcpServers })
+      .start()
+      .catch((err: unknown) => {
+        throw goneOr(this.conn, this.name, err);
+      });
     const id = active.sessionId;
     this.sessions.set(id, { onPermission: opts.onPermission, signal: opts.signal });
     opts.log.info('agent.session_opened', {
@@ -425,8 +477,13 @@ export class AcpAgent {
       agent: this.info.name,
       mcp_servers: mcpServers.length === 0 ? null : mcpServers.map((m) => m.name).join(','),
     });
-    return new AcpSession(this.conn, active, () => {
-      this.sessions.delete(id);
-    });
+    return new AcpSession(
+      this.conn,
+      active,
+      () => {
+        this.sessions.delete(id);
+      },
+      this.name,
+    );
   }
 }

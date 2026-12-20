@@ -120,10 +120,12 @@ example of both and is the pattern for a new integration test.
 |---|---|
 | `SIGHUP` (`systemctl reload 247-agent`) or `oa reload` | Re-reads agent.yaml, the manifests and the tasks files and applies them together; running runs finish under the old config; if any file is invalid nothing changes (one error line per issue with `file`, `path`, `issue`, plus `task` and `line` in a tasks file: `daemon.reload_invalid` for agent.yaml or a manifest, `core.config_invalid` for the tasks files and cross-checks; `oa reload` prints the same issues). Connectors whose manifest changed are respawned. `db`, `socket`, `secrets` still need a restart (`daemon.reload_needs_restart`). |
 | `oa connector restart <name>` | Respawns one connector with freshly resolved secrets; the daemon and the other connectors keep running. Refused (409) for a built-in poller. |
-| `SIGTERM`/`SIGINT` | Stops the daemon; runs in flight are aborted. |
+| `SIGTERM`/`SIGINT` (`systemctl stop`/`restart`) | Stops the daemon: no new run starts, runs in flight get `shutdown.grace` (30 s) to finish, the rest are aborted and given back (`run.abandoned`): they run the same attempt again on the next start. The unit's `KillMode=mixed` keeps their commands and connectors alive meanwhile; `systemctl kill` without `--kill-whom=main` signals every process, which cuts those runs off: they are given back too, with one `executor.children_killed` warning (a command counts only when SIGTERM or SIGINT killed it; a connector that exits during the stop always counts, so the warning can also come under `KillMode=mixed`). A second signal forces the exit (`daemon.stop_forced`, exit 143 for SIGTERM, 130 for SIGINT); its runs in flight keep their attempt counted, as when the daemon is killed outright. |
 
-On the next start a `running` run is re-queued if `retry.attempts` allows, else failed
-as interrupted; `waiting` runs stay waiting and resume when their event arrives. A
+After an internal error (`daemon.crashed`) the daemon aborts the runs in flight at once
+and gives them back as a stop does, unless that stop takes over 10 s. After the daemon is
+killed outright (SIGKILL, the OOM killer, a power cut) or that stop runs out, a run that
+was `running` is re-queued if `retry.attempts` allows, else failed as interrupted; `waiting` runs stay waiting and resume when their event arrives. A
 stale socket file from a dead daemon is replaced; a live one refuses the start.
 
 ## After a change

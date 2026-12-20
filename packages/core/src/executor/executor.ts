@@ -6,6 +6,7 @@ import {
   isRetryable,
   NonRetryableError,
   OutcomeUnknownError,
+  processLost,
   withScope,
   type ActionContext,
   type ActionRunners,
@@ -181,7 +182,27 @@ export class RunSuspendedError extends Error {
 
 type Outcome = { ok: true; result: JsonValue } | { ok: false; error: string; retryable: boolean };
 
+/**
+ * An attempt that failed during a stop because a process it depended on went away
+ * (`processLost`): handled like one the stop aborted. `casualty` names the process.
+ */
+interface StopCasualty {
+  casualty: string;
+}
+
+type Performed = Outcome | StopCasualty | 'stopped' | 'cancelled' | 'suspended';
+
+function isCasualty(p: Performed): p is StopCasualty {
+  return typeof p === 'object' && 'casualty' in p;
+}
+
 const INTERRUPTED = 'interrupted: the daemon restarted while the run was in progress';
+/**
+ * What `executor.children_killed` tells the operator: what was seen and what to check. Not
+ * that `KillMode=mixed` is missing: a connector may also exit on its own during a stop.
+ */
+const KILL_MODE_HINT =
+  'processes these runs depended on ended during the stop, as if the stop signal had reached them too; under systemd, check that the unit sets KillMode=mixed, so that a stop signals the daemon alone';
 const CANCELLED = 'cancelled on request';
 /** How long `cancel()` waits for an aborted attempt to settle before it answers. */
 const CANCEL_SETTLE_MS = 5000;
@@ -379,6 +400,8 @@ export class Executor {
   private readonly adoptIntervalMs: number;
   private adoptTimer: NodeJS.Timeout | undefined;
   private stopping = false;
+  /** Attempts given back as stop casualties since `start()`; reported once by `stop()`. */
+  private casualties = 0;
   /** Open `hold()`s; while any is open, `pump` starts nothing. */
   private holds = 0;
 
@@ -436,6 +459,7 @@ export class Executor {
   /** Subscribes to the dispatcher, recovers store state, starts running. Idempotent. */
   start(): RecoveryResult {
     this.stopping = false;
+    this.casualties = 0;
     this.unsubscribe ??= this.bus.onQueued((runs) => {
       this.enqueue(runs);
     });
@@ -553,13 +577,12 @@ export class Executor {
   }
 
   /**
-   * Stops taking runs, gives the ones in flight the stop grace window to finish, then aborts
-   * the rest and waits for them to settle (#39). An aborted attempt is not spent: the run
-   * stays `running` with its attempt given back, and the next `start()` runs that attempt
-   * again. Runs waiting out a retry backoff are abandoned at once, and runs still `queued`
-   * are left for the next start. `grace: false` aborts at once (the crash path).
+   * The synchronous start of `stop()`, for the moment the stop signal arrives (#348): takes
+   * no more runs (runs still `queued` are left for the next start), abandons the runs
+   * waiting out a retry backoff, and from now on gives back an attempt whose process was
+   * lost (`processLost`) instead of failing it. Idempotent; `start()` ends it.
    */
-  async stop(opts: { grace?: boolean } = {}): Promise<void> {
+  beginStop(): void {
     this.stopping = true;
     clearInterval(this.adoptTimer);
     this.adoptTimer = undefined;
@@ -571,6 +594,16 @@ export class Executor {
     for (const id of this.backingOff) {
       this.inFlight.get(id)?.stop.abort(new RunStoppedError());
     }
+  }
+
+  /**
+   * `beginStop()`, then gives the runs in flight the stop grace window to finish, aborts
+   * the rest and waits for them to settle (#39). An aborted attempt is not spent: the run
+   * stays `running` with its attempt given back, and the next `start()` runs that attempt
+   * again. `grace: false` aborts at once (the crash path).
+   */
+  async stop(opts: { grace?: boolean } = {}): Promise<void> {
+    this.beginStop();
     const grace = opts.grace === false ? 0 : parseDuration(this.stopGrace);
     if (grace > 0 && this.inFlight.size > 0) {
       this.log.info('executor.draining', { in_flight: this.inFlight.size, grace_ms: grace });
@@ -587,6 +620,11 @@ export class Executor {
       slot.stop.abort(new RunStoppedError());
     }
     await this.idle();
+    if (this.casualties > 0) {
+      // One line per stop, not per run: the cause is the unit, not the runs.
+      this.log.warn('executor.children_killed', { runs: this.casualties, hint: KILL_MODE_HINT });
+      this.casualties = 0;
+    }
   }
 
   /** Resolves once nothing is pending or in flight. Mainly for tests. */
@@ -794,12 +832,18 @@ export class Executor {
           this.finishCancelled(current, log);
           return;
         }
-        if (performed === 'stopped') {
+        if (performed === 'stopped' || isCasualty(performed)) {
           // Give the attempt back: the next start runs it again instead of failing the run
-          // as interrupted (#39).
+          // as interrupted (#39), also when the stop's signal killed what it ran (#348).
           this.store.runs.setStatus(run.id, 'running', { attempt: attempt - 1 });
           this.endAttempt(run.id, attempt, 'interrupted', null);
-          log.warn('run.abandoned', { attempt });
+          if (isCasualty(performed)) {
+            this.casualties++;
+          }
+          log.warn(
+            'run.abandoned',
+            isCasualty(performed) ? { attempt, reason: performed.casualty } : { attempt },
+          );
           return;
         }
         if (performed === 'suspended') {
@@ -896,7 +940,7 @@ export class Executor {
 
   /**
    * Never throws: any failure is an outcome. `stopped` = aborted by `stop()`, `cancelled` =
-   * aborted by `cancel()`.
+   * aborted by `cancel()`, a `StopCasualty` = lost its process during a stop.
    */
   private async perform(
     run: RunRecord,
@@ -906,7 +950,7 @@ export class Executor {
     log: Logger,
     output: OutputTail,
     attempts: number,
-  ): Promise<Outcome | 'stopped' | 'cancelled' | 'suspended'> {
+  ): Promise<Performed> {
     if (task === undefined) {
       return fatal(`task "${run.task}" is no longer configured`);
     }
@@ -1010,6 +1054,12 @@ export class Executor {
       }
       if (slot.stop.signal.aborted) {
         return cancelRequested(slot) ? 'cancelled' : 'stopped';
+      }
+      // Not the daemon's abort, but during a stop: the signal that stops the daemon may
+      // have reached the child or connector too (#348).
+      const lost = this.stopping ? processLost(err) : undefined;
+      if (lost !== undefined) {
+        return { casualty: lost };
       }
       if (attemptController.signal.aborted && !(err instanceof OutcomeUnknownError)) {
         return {

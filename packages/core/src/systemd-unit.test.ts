@@ -58,9 +58,22 @@ describe('packaging/247-agent.service', () => {
     expect(Number(burst) * restartSec).toBeLessThan(seconds(interval));
   });
 
-  it('matches the unit shown in docs/operations/production.md', () => {
-    const doc = repo('docs/operations/production.md');
-    const block = /## The unit\n[\s\S]*?```ini\n([\s\S]*?)```/.exec(doc)?.[1] ?? '';
+  it('signals the daemon alone on a stop, so runs in flight can drain (#348)', () => {
+    // systemd's default, control-group, sends SIGTERM to the shell commands and the
+    // connectors at the same moment as the daemon, and the runs in flight are cut off (the
+    // daemon gives them back, to run again after the next start). mixed
+    // sends it to the main process only; the SIGKILL afterwards still reaches every
+    // process left in the unit.
+    expect(section(unit, 'Service').get('KillMode')).toBe('mixed');
+  });
+
+  it.each([
+    ['docs/operations/production.md', 'The unit'],
+    ['skills/247-agent-config/references/systemd.md', 'Unit'],
+  ])('matches the unit shown in %s', (path, heading) => {
+    const doc = repo(path);
+    const block =
+      new RegExp(`## ${heading}\\n[\\s\\S]*?\`\`\`ini\\n([\\s\\S]*?)\`\`\``).exec(doc)?.[1] ?? '';
     expect(block).toContain('[Service]');
     for (const name of ['Unit', 'Service', 'Install']) {
       expect(section(block, name), name).toEqual(section(unit, name));
