@@ -60,7 +60,8 @@ describe('packaging/247-agent.service', () => {
 
   it('signals the daemon alone on a stop, so runs in flight can drain (#348)', () => {
     // systemd's default, control-group, sends SIGTERM to the shell commands and the
-    // connectors at the same moment as the daemon, and the runs in flight fail. mixed
+    // connectors at the same moment as the daemon, and the runs in flight are cut off (the
+    // daemon gives them back, to run again after the next start). mixed
     // sends it to the main process only; the SIGKILL afterwards still reaches every
     // process left in the unit.
     expect(section(unit, 'Service').get('KillMode')).toBe('mixed');

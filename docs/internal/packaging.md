@@ -92,8 +92,9 @@ unit; a retry after a crash-looping upgrade would otherwise be refused.
 `KillMode=mixed`: a stop sends SIGTERM to the daemon alone, so the shell children and
 connector processes of runs in flight live through the drain (`shutdown.grace`); once the
 daemon exits, or at `TimeoutStopSec=`, systemd SIGKILLs what is left. systemd's default,
-`control-group`, signals every process at once, and the runs in flight fail before the
-drain can wait for them (issue #348). Connectors in their own unit are outside this: their
+`control-group`, signals every process at once, and the runs in flight lose their
+processes before the drain can wait for them (issue #348); the daemon gives those runs
+back and logs `executor.children_killed` (`architecture.md`). Connectors in their own unit are outside this: their
 units stop before the daemon. A full copy of the unit under `/etc/systemd/system` shadows
 the packaged one and never gets the change, so `check-service.sh` warns about
 `control-group`. `docs/operations/production.md` shows the unit and must match it;
@@ -190,8 +191,9 @@ the root `package.json`. Bump both together. `oa --version` and `247-agent-core
 build, lint, test, `oa validate` on the examples, the docs checker, a release tarball
 (`--skip-build`), the packages, and an install of the `.deb` on the runner that checks
 the unit is active, `oa health` exits 0, a stopped daemon is restarted by the watchdog,
-`sudo oa run hello --wait` succeeds and a `shell` run in flight finishes while a restart
-drains it, then purges it.
+`sudo oa run hello --wait` succeeds, a `shell` run in flight finishes while a restart
+drains it, and, under a drop-in `KillMode=control-group`, a `shell` run whose `sleep` the
+restart kills is given back and finishes after the start; then it purges the package.
 
 `.github/workflows/release.yml` on a `v*` tag: a matrix of `linux-x64` and
 `linux-arm64` runners checks the tag against `package.json`, builds, tests, builds the
@@ -203,7 +205,12 @@ lint on the host, then `npm ci`, build, test with `OA_REQUIRE_BWRAP=1` and valid
 Debian 13 container with bubblewrap; `--systemd=always` also installs the `.deb` and
 runs the starter task (`testing.md`). It restarts the unit with a `shell` run in flight
 and requires the run to finish in the drain, then checks that `check-service.sh` warns
-about a drop-in `KillMode=control-group`. It then installs the same `.deb` again, which
+about a drop-in `KillMode=control-group`. Under that drop-in it restarts the unit with a
+`shell` run and a `connector` op in flight (`fake-mcp.ts` from the tree, as a manifest in
+`connectors.d/`) and requires the old daemon to give both back (`run.abandoned` with a
+`reason`, one `executor.children_killed`, no `run.failed`, no
+`connector.restart_scheduled`) and the new one to finish them, without a
+`task.<name>.failed`. It then installs the same `.deb` again, which
 takes the upgrade path: once with a good config, once with a config the build rejects,
 and once with a drop-in `RuntimeMaxSec=2` that stops the daemon after it is ready. The
 last two must fail the upgrade. Then it purges the package and checks `install.sh` with

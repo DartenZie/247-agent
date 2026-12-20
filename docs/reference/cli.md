@@ -700,7 +700,8 @@ removed with a `api.stale_socket_removed` warning. The socket is created with mo
 | Signal | Effect |
 |---|---|
 | `SIGHUP` | reload: the same as `oa reload`, outcome in the log (`daemon.reloaded`, `daemon.reload_invalid`, `core.config_invalid`, `daemon.reload_needs_restart`). A `SIGHUP` that arrives while the daemon is still starting is logged as `daemon.signal` with `deferred: true` and applied once, as soon as the daemon is up |
-| `SIGTERM`, `SIGINT` | stop: no new runs start, runs in flight get `shutdown.grace` to finish, the rest are aborted and run again on the next start; exit 0, or 1 if the stop is not done 10 s after the grace window |
+| `SIGTERM`, `SIGINT` | stop: no new runs start, runs in flight get `shutdown.grace` to finish, the rest are aborted and run again on the next start; exit 0, or 1 if the stop is not done 10 s after the grace window. A run whose command, connector or agent program the same signal kills also runs again on the next start, instead of failing (`executor.children_killed`) |
+| a second `SIGTERM` or `SIGINT` during the stop | exit at once with 143 (`SIGTERM`) or 130 (`SIGINT`), logged as `daemon.stop_forced`: the connectors are killed, and runs still in flight stay `running` with their attempt counted, for the next start to retry or fail |
 
 Under a systemd unit with `Type=notify` (`NOTIFY_SOCKET` set), the daemon reports
 `READY=1` once it has loaded its configuration, opened the database and bound the
@@ -711,7 +712,7 @@ event loop runs, and `STOPPING=1` on SIGTERM or SIGINT. It sends each one with
 
 The daemon sets `OA_HOME` to its install root and puts `<root>/bin` and its own Node
 first on `PATH` for everything it spawns. Exit codes: 0 after a clean stop, 1 on a
-start-up failure or a crash, 2 on a usage error.
+start-up failure or a crash, 2 on a usage error, 143 or 130 after a second stop signal.
 
 ## `247-agent-connector-host`
 

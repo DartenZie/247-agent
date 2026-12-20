@@ -1,9 +1,13 @@
+import { setTimeout as sleep } from 'node:timers/promises';
+
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
 
+import { ConnectorDownError } from '../connectors/supervisor.js';
 import type { JsonValue } from '../store/types.js';
 import { testContext } from './testing.js';
 import {
+  callConnector,
   capText,
   ChatToolError,
   defineChatTool,
@@ -11,6 +15,9 @@ import {
   toolDefinition,
   type ChatToolContext,
 } from './chat-tools.js';
+import { processLost, type ConnectorClients } from './types.js';
+
+const signal = (): AbortSignal => new AbortController().signal;
 
 const lookup = defineChatTool({
   name: 'lookup',
@@ -119,5 +126,63 @@ describe('chat tools', () => {
   it('cuts text with a note of how much is gone', () => {
     expect(capText('abc', 5)).toBe('abc');
     expect(capText('abcdef', 2)).toBe('ab\n[cut: 4 more characters]');
+  });
+});
+
+/** Connector clients whose `call` answers from `script` in order, counting the calls. */
+function scripted(script: (() => Promise<JsonValue>)[]): ConnectorClients & { calls: number } {
+  const clients = {
+    calls: 0,
+    names: () => ['chat'],
+    call: () => {
+      const next = script[clients.calls] ?? script.at(-1);
+      clients.calls++;
+      return next === undefined ? Promise.resolve(null) : next();
+    },
+  };
+  return clients;
+}
+
+/** `p`, or `'still waiting'` once `ms` have passed. */
+const within = <T>(p: Promise<T>, ms: number): Promise<T | 'still waiting'> =>
+  Promise.race([p, sleep(ms).then(() => 'still waiting' as const)]);
+
+describe('callConnector', () => {
+  it('waits while the connector is down, as while it restarts', async () => {
+    const clients = scripted([
+      () => Promise.reject(new ConnectorDownError('chat')),
+      () => Promise.resolve({ ok: true }),
+    ]);
+    const out = await callConnector(clients, 'chat', 'send', {}, { signal: signal() });
+    expect(out).toEqual({ ok: true });
+    expect(clients.calls).toBe(2);
+  });
+
+  it('ends at once when the supervisor is stopping: nothing will bring the connector back', async () => {
+    const clients = scripted([
+      () => Promise.reject(new ConnectorDownError('chat', { stopping: true })),
+    ]);
+    const controller = new AbortController();
+    const call = callConnector(clients, 'chat', 'send', {}, { signal: controller.signal });
+    const err = await within(
+      call.then(
+        () => 'resolved',
+        (e: unknown) => e,
+      ),
+      1000,
+    );
+    controller.abort(); // ends a poll that went on, so a failing run does not leave it behind
+    expect(err).toBeInstanceOf(ConnectorDownError);
+    // The executor gives a chat run that meets it during a stop back.
+    expect(processLost(err)).toBe('connector "chat" is not running');
+    expect(clients.calls).toBe(1);
+  });
+
+  it('passes any other error through at once', async () => {
+    const clients = scripted([() => Promise.reject(new Error('bad args'))]);
+    await expect(callConnector(clients, 'chat', 'send', {}, { signal: signal() })).rejects.toThrow(
+      'bad args',
+    );
+    expect(clients.calls).toBe(1);
   });
 });

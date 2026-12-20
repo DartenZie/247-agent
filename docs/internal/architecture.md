@@ -344,7 +344,8 @@ one fsync per commit. The effect per source is stated once, in
 [How it works](../concepts/how-it-works.md#what-survives-and-what-does-not); keep that
 page in step with `store/db.ts`.
 
-On `core.start()` (`core.ts`, `executor.start()` runs before the backlog drain):
+On `core.start()` (`core.ts`: `supervisor.start()`, not awaited, then `executor.start()`
+before the backlog drain):
 
 1. Every `running` run whose task is still configured and whose `attempt <
    retry.attempts` (of its pinned definition) is re-enqueued (`run.recovered`) and runs as the next attempt;
@@ -357,6 +358,12 @@ On `core.start()` (`core.ts`, `executor.start()` runs before the backlog drain):
 When the store fails to commit a run's finish during these steps, the run keeps its
 status for the next start (`run.bookkeeping_failed`) and `start()` goes on.
 
+These runs, the backlog's and the missed cron runs start within milliseconds, while the
+connectors are still starting. Every connector is `starting` before `executor.start()`,
+and an op or agent session on a connector that is starting waits for it
+([`connectors.md`](connectors.md), waiting for a start), so a run resumed at a start does
+not fail with `ConnectorDownError` before its connector is up.
+
 Step 3 also runs every 10 s while the executor is started (#104): the sweep enqueues the
 oldest 1000 `queued` runs that the executor does not hold, and logs `run.adopted` for
 each (`oa_runs_adopted_total`). The hand-off from the dispatcher happens after its
@@ -368,20 +375,76 @@ backlog drains below it. A run whose start fails in the store every time is adop
 fails again on every sweep. The sweep stops with `executor.stop()`. A sweep that fails
 to read the store logs `executor.adopt_failed`, and the next sweep tries again.
 
-`executor.stop()` stops taking runs (`pump` is a no-op, the `onQueued` subscription is
-dropped, pending runs are forgotten and stay `queued`) and abandons runs in a retry
-backoff at once. It then waits up to `shutdown.grace` (`executor.draining`) for the runs
-in flight to settle, and aborts the rest with `RunStoppedError` (`run.abandoned`). An
-aborted attempt is given back: the run stays `running` with `attempt − 1`, so step 1
-above reruns that attempt instead of failing the run as interrupted (#39); a resumed
-attempt resumes again because its resolved `waits` row is kept. A retryable failure
-during the window keeps the run `running` with its error for step 1 to retry. A run
-that parks in a wait during the window and is matched at once stays `queued` for the
-next start instead of being re-enqueued, so `idle()` can resolve. A crash leaves the
-attempt counted; the crash path in `main.ts` stops with `{ grace: false }`, which
-aborts at once. `main.ts` exits 1 (`daemon.stop_timeout`) when a
-stop outlasts the grace window by 10 s; the unit's `TimeoutStopSec=90` is the outer
-bound. An `agent` run recovered this way starts in a fresh workspace.
+A stop begins at the signal: `main.ts` calls `daemon.stop()` from its signal listener,
+and `daemon.stop()` calls `core.beginStop()` before it awaits anything (#348). That stops
+the scheduler and the dispatcher, calls `supervisor.beginStop()` (nothing is respawned,
+[`connectors.md`](connectors.md)) and `executor.beginStop()`: the executor stops taking
+runs (`pump` is a no-op, the `onQueued` subscription is dropped, pending runs are
+forgotten and stay `queued`) and abandons runs in a retry backoff at once.
+`executor.stop()` begins the same way, then waits up to `shutdown.grace`
+(`executor.draining`) for the runs in flight to settle, and aborts the rest with
+`RunStoppedError`. An aborted attempt is given back: the run stays `running` with
+`attempt − 1`, its attempt row ends `interrupted` and `run.abandoned` is logged, so
+step 1 above reruns that attempt instead of failing the run as interrupted (#39); a
+resumed attempt resumes again because its resolved `waits` row is kept. When that attempt
+calls a connector or opens an agent session, it waits there for the connector's start
+(above), which the next start has begun before it reruns the attempt.
+
+The stop signal can reach the daemon's children too: systemd's default
+`KillMode=control-group` sends it to every process of the unit at once. So, while the
+executor is stopping, an attempt that fails with an error carrying `processLost`
+(`actions/types.ts`, looked up along `cause`) is given back exactly like an aborted one,
+whatever `retry.attempts` is, and `run.abandoned` gets a `reason`. The mark says that a
+process the action depended on went away under it: a `shell` child (a step, an agent
+`post` gate) ended by SIGTERM or SIGINT, the signals that stop the daemon
+(`ShellError.signal`), a connector that exited under an op (`ConnectorNoAnswerError` from
+a closed connection) or was not running (`ConnectorDownError`), an agent program whose
+connection closed (`AgentGoneError`, `connectors/acp.ts`). A `shell` child ended by any
+other signal (SIGKILL from the OOM killer, SIGSEGV) died of its own cause and fails as
+outside a stop. A connector's exit counts whatever its code, since a third-party MCP
+server may trap SIGTERM and exit with its own. The walk along `cause` stops at an error
+that is not retryable (`isRetryable`) and carries no mark itself: a deliberate "never
+retry", such as an agent run whose retry could not be budgeted (`actions/agent.ts`), wins
+over the lost process under it, since a given-back attempt is retried. The daemon's own
+kills go through `ctx.signal`, which the executor checks first. Every other failure in the
+window is an answer and keeps its outcome: a non-zero exit, an op that timed out or
+returned `isError`, a model error. Giving back an op the connector may have done is the
+trade the abort above already makes for an op cut off mid-call. `executor.stop()` then
+logs one `executor.children_killed` warning per stop with the count and a `hint`
+(`KILL_MODE_HINT`) that says what was seen and names `KillMode=mixed` as the thing to
+check, without asserting that the unit lacks it: a connector can also exit on its own
+during a stop. The signal listener marks the stop
+synchronously, and a child's death reaches the executor only after its pipes have
+closed, a turn or more of the event loop after Node sees the exit; a failure that
+reaches the executor before the daemon's own signal is handled still fails as any other.
+
+Any other failure during the window, with attempts left, keeps the run `running` with
+its error and the attempt spent, for step 1 to retry; with none left the run fails. A
+run that parks in a wait during the window and is matched at once stays `queued` for the
+next start instead of being re-enqueued, so `idle()` can resolve. The crash path in
+`main.ts` (an uncaught exception or unhandled rejection, `daemon.crashed`) stops with
+`{ grace: false }`: it aborts the runs in flight at once, and their attempts are given
+back as on any stop, unless the stop outlasts `CRASH_STOP_DEADLINE_MS` (10 s) and the
+process exits with those runs still `running`. Only a process that ends without its stop
+settling (that deadline, `daemon.stop_timeout` below, a second stop signal, SIGKILL, the
+OOM killer, a power loss) leaves the attempt counted, for step 1 above to retry or fail.
+`main.ts` exits 1 (`daemon.stop_timeout`) when a stop outlasts the grace window by 10 s; the unit's `TimeoutStopSec=90` is the outer
+bound. The drain relies on the unit's `KillMode=mixed` (`packaging/247-agent.service`):
+systemd signals the daemon alone and kills what is left of the unit once the daemon has
+exited. A unit without it (systemd's default `control-group`, as in a hand-made copy)
+signals every process at once; the daemon then gives back the runs whose processes died,
+as above, logs `executor.children_killed` once, and `scripts/check-service.sh` warns
+about the unit after an install or upgrade. An `agent` run recovered this way starts in a fresh workspace.
+
+`main.ts` keeps its `SIGTERM` and `SIGINT` listeners for the life of the process, so
+one signal drains whatever the order in which listeners were added. `signal-exit`
+(`process-group.ts`, and execa while it runs a non-detached child) re-raises a signal
+when it finds itself the only listener left, after its exit hook has SIGKILLed every
+connector group: a one-shot listener added before it, as when a reload spawns the first
+connector, would leave it alone at the first signal and end the daemon mid-stop. A
+second stop signal logs `daemon.stop_forced` and exits with 128 plus the signal's
+number; the exit hook still kills the connector groups, and runs in flight are left
+`running` with their attempts counted, as after a process killed outright.
 
 ## Health and liveness
 
@@ -419,7 +482,7 @@ packages/core/src/
   executor/          executor.ts: the worker pool and run lifecycle
   actions/           one runner per kind, agent-*.ts helpers, sandbox.ts, sandbox-net.ts, types.ts (ActionContext, the ports)
   llm/               service.ts (the ctx.llm port), config.ts, pricing.ts, models.ts, batches.ts, errors.ts, one adapter per provider type
-  connectors/        supervisor.ts, launchers/ (stdio, socket, acp, process), acp.ts, acp-types.ts, mcp-bridge.ts, net-proxy.ts, poller.ts, host.ts, socket-transport.ts, stdio-transport.ts, child-env.ts
+  connectors/        supervisor.ts, launchers/ (stdio, socket, acp, process), acp.ts, acp-types.ts, mcp-bridge.ts, net-proxy.ts, poller.ts, host.ts, socket-transport.ts, stdio-transport.ts, child-env.ts, up.ts
   secrets/           env, file, systemd-credentials
   skills/            the ctx.skills port: SKILL.md parsing, skills.ts, and read.ts (files read on real paths, by identity)
   api/               routes.ts (transport-free handlers), server.ts, metrics-server.ts, client.ts, socket-path.ts

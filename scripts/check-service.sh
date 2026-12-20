@@ -9,8 +9,9 @@
 # restart it in the meantime (a build that crashes a moment after it reported ready) and
 # that `oa health` answers with the dispatcher and the database not failing. Connectors
 # that are down only warn. So does a unit whose KillMode is control-group (systemd's
-# default): a stop then signals every process of the unit at once, and runs in flight fail
-# instead of draining; KillMode=mixed in the unit or a drop-in fixes it. Exit 0 when it is
+# default): a stop then signals every process of the unit at once, and runs in flight are
+# cut off (and run again after the next start) instead of draining; KillMode=mixed in the
+# unit or a drop-in fixes it. Exit 0 when it is
 # up, 1 when it is not.
 #
 # Options:
@@ -77,7 +78,7 @@ if [ -n "$before" ] && [ -n "$after" ] && [ "$after" != "$before" ]; then
 fi
 # A unit file of its own (a full copy under /etc/systemd/system) may lack KillMode=mixed.
 if [ "$(systemctl show -p KillMode --value "$unit" 2> /dev/null || true)" = control-group ]; then
-  printf 'warning: %s has KillMode=control-group: a stop signals every process of the unit, so runs in flight fail instead of draining; set KillMode=mixed in the unit or a drop-in (systemctl edit %s)\n' "$unit" "$unit" >&2
+  printf 'warning: %s has KillMode=control-group: a stop signals every process of the unit, so runs in flight are cut off and run again after the next start instead of draining; set KillMode=mixed in the unit or a drop-in (systemctl edit %s)\n' "$unit" "$unit" >&2
 fi
 
 out=

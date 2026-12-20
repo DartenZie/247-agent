@@ -109,6 +109,8 @@ class Rig {
   model: FakeProvider;
   lines: string[] = [];
   private next = 100;
+  /** The ids of the events `say()` emitted, in order: what breaks a `created_at` tie in `runs()`. */
+  private readonly emitted: string[] = [];
 
   constructor(readonly o: RigOptions) {
     writeFileSync(join(this.dir, 'agent.yaml'), agentYaml(o));
@@ -177,12 +179,20 @@ class Rig {
     if (res.status !== 'inserted') {
       throw new Error('duplicate message');
     }
+    this.emitted.push(res.event.id);
     return res.event.id;
   }
 
+  /**
+   * The assistant's runs, oldest first. Two runs created in the same millisecond tie on
+   * `created_at`, and the API lists a tie by id, whose part after the time is random: the
+   * order the triggers were emitted in decides then.
+   */
   async runs(): Promise<RunRecord[]> {
-    return (await this.api.listRuns({ task: 'assistant', limit: 100 })).sort((a, b) =>
-      a.created_at.localeCompare(b.created_at),
+    return (await this.api.listRuns({ task: 'assistant', limit: 100 })).sort(
+      (a, b) =>
+        a.created_at.localeCompare(b.created_at) ||
+        this.emitted.indexOf(a.event_id) - this.emitted.indexOf(b.event_id),
     );
   }
 

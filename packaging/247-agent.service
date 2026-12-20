@@ -14,7 +14,8 @@
 # commands and connectors of the runs in flight keep working while it drains them; what is
 # left in the unit once the daemon has exited, or at TimeoutStopSec=, gets SIGKILL.
 # systemd's default, control-group, sends SIGTERM to every process of the unit at once,
-# and the runs in flight fail. Type=notify: `systemctl start` returns once the daemon has
+# and the runs in flight cannot finish: the daemon gives them back, to run again after the
+# next start, and logs executor.children_killed. Type=notify: `systemctl start` returns once the daemon has
 # loaded its config, opened the database and bound its socket. It sends each notification
 # through a systemd-notify child, hence NotifyAccess=all. WatchdogSec=: a daemon whose
 # event loop stops answering for a minute is killed and restarted. TimeoutStartSec= leaves

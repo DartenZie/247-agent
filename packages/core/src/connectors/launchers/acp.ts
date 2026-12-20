@@ -46,6 +46,7 @@ export class AcpLauncher implements Launcher {
         return undefined;
       }
       agent = await AcpAgent.spawn({
+        name: req.manifest.name,
         exec: spawn.exec,
         cwd: spawn.cwd,
         env: spawn.env,

@@ -71,7 +71,8 @@ loop stops for a minute is killed (`Watchdog timeout` in the journal) and restar
 or restart sends SIGTERM to the daemon alone, so the shell commands and connectors of
 runs in flight keep working while it drains; systemd SIGKILLs what is left once the
 daemon has exited. Without it (systemd's default `control-group`) every process gets
-SIGTERM at once and the runs in flight fail; `systemctl show -p KillMode --value
+SIGTERM at once and the runs in flight are cut off (given back, to run again after the
+next start, with an `executor.children_killed` warning); `systemctl show -p KillMode --value
 247-agent` must print `mixed`, and `share/check-service.sh` warns otherwise.
 `systemctl kill 247-agent` signals every process unless given `--kill-whom=main`.
 `StartLimitIntervalSec=600` and `StartLimitBurst=5`: a sixth start within ten minutes

@@ -44,7 +44,8 @@ string otherwise.
 
 | What happened | Outcome |
 |---|---|
-| the connector is down (crashed, restarting, not yet up) | the attempt fails and is retried under the task's `retry` policy |
+| the connector is still starting, as just after the daemon starts | the operation waits for it, within `timeout` and for 30 seconds at most, and runs once the connector is up |
+| the connector is down (crashed and waiting to restart, or it cannot start), or it was still starting when `timeout` or the 30 seconds ran out | the attempt fails with `connector "<name>" is not running`, before anything is sent, and is retried under the task's `retry` policy |
 | the operation reported a transient error (it did not take effect and can succeed later, or it is safe to repeat) | the attempt fails with the connector's error text and is retried under the task's `retry` policy |
 | the operation reported any other error (a bad path, a rejected request, an API error) | the run fails with the connector's error text, without retry |
 | `op` is not in the manifest's `ops` list | the run fails without retry |
@@ -79,6 +80,11 @@ A call that got no answer is not retried for the same reason as a write that tim
 The connector may have finished the operation, or may still be running it, so a second
 call could send the mail twice or run two syncs on the same folder. The error ends with `it may have taken
 effect`. Check the remote side, then replay the event if the operation did not happen.
+
+A stop of the daemon is the exception. When `shutdown.grace` ends before the call does,
+or the connector exits or is already gone while the daemon stops (the stop signal can
+reach the connectors too), the run does not fail: it runs the same attempt again after
+the restart, so the operation can run a second time.
 
 > [!TIP]
 > The manifest's `ops` list is a boundary, not just documentation. Give an agent a copy

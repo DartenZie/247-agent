@@ -180,7 +180,9 @@ describe.skipIf(process.platform === 'win32')('check-service.sh', () => {
     const warnings = run.stderr.split('\n').filter((line) => line !== '');
     expect(warnings).toHaveLength(1);
     expect(warnings[0]).toMatch(/^warning: 247-agent has KillMode=control-group: /);
-    expect(warnings[0]).toContain('runs in flight fail instead of draining');
+    expect(warnings[0]).toContain(
+      'runs in flight are cut off and run again after the next start instead of draining',
+    );
     expect(warnings[0]).toContain('KillMode=mixed');
     expect(warnings[0]).toContain('systemctl edit 247-agent');
   });

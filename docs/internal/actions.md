@@ -91,7 +91,12 @@ and `cmd` render to strings; `stdin` is sent verbatim when a string, else as JSO
 failure for a non-zero exit). In the first two modes a non-zero exit is `ShellError`
 with the last 1024 characters of stderr; the executor replaces the run's secret values
 in every failure message before it stores one. A spawn failure or a signal fails in every
-mode. Each of stdout and stderr is kept up to 8 MiB. Whatever the outcome (success, a
+mode. A signal the daemon did not send (its own kills follow `ctx.signal` and throw the
+abort's reason) is kept on the error as `ShellError.signal`. When it is SIGTERM or SIGINT,
+a signal that also stops the daemon, `processLost` is set: during a stop the executor
+then gives the attempt back instead of failing it ([`architecture.md`](architecture.md)).
+Any other signal (SIGKILL from the OOM killer, SIGSEGV) is the child's own end and fails
+the attempt, during a stop as at any other time. Each of stdout and stderr is kept up to 8 MiB. Whatever the outcome (success, a
 failed exit, an abort), the runner hands both to `ctx.output` before it returns or
 throws; the executor keeps the last 4096 characters of each on the attempt's
 `run_attempts` row, secrets redacted as `[secret:<name>]` (docs/internal/store.md). Inside a `sequence` every
@@ -139,12 +144,23 @@ values) and calls `ctx.connectors.call(name, op, args, {signal, timeoutMs})`, de
 timeout 60 s. The supervisor (`connectors/supervisor.ts`, `callTool()`) refuses an op
 outside the manifest's `ops` before any call (`ops: []` allows all), an unknown name
 (`NonRetryableError`), a non-`stdio` connector (`ConnectorOpError`), and a connector
-that is not up (`ConnectorDownError`, retryable: the op was never sent). A call that
+that is not up (`ConnectorDownError`, retryable: the op was never sent). A connector
+that is still starting, as when a run resumes at a daemon start, is waited for first,
+within `timeoutMs`, which the wait counts against, and at most `CONNECTOR_UP_MS` (30 s)
+([`connectors.md`](connectors.md),
+waiting for a start); it is `ConnectorDownError` only when the start fails or the
+timeout passes first. A call that
 was sent and got no answer (the MCP client's own `RequestTimeout` after `timeoutMs`,
 an abort of `ctx.signal`, or its `ConnectionClosed` when the connector exits mid-call;
 the same codes in a server's answer do not count) becomes
 `ConnectorNoAnswerError`, an `OutcomeUnknownError` (`actions/types.ts`): the op may
-have run or may still be running, so it is never retried. The MCP client sends
+have run or may still be running, so it is never retried. A stop is the exception, which
+gives the attempt back so that the next start runs it again: an op the stop's abort cuts
+off after `shutdown.grace`, and, while the stop is under way, an op whose connector exits
+under it (the `ConnectionClosed` case sets `processLost`) or a connector already gone
+(`ConnectorDownError` carries `processLost` too). The stop's signal may have killed the
+connector ([`architecture.md`](architecture.md)); a timeout or an `isError` answer during
+a stop still fails. The MCP client sends
 `notifications/cancelled` on a timeout or abort; a handler that ignores it keeps
 running. A signal already aborted before the call throws its own reason, so the
 executor's attempt-timeout rule applies. The MCP result maps through
@@ -316,7 +332,11 @@ attempt is re-queued (a sequence continues after its last finished step), otherw
 it is failed as `interrupted: the daemon restarted while the run was in progress`;
 `run.recovered` is logged. `waiting` runs stay waiting; one whose timeout already
 passed ends immediately. A daemon stop during a backoff sleep leaves the run `running`
-for the next start to handle. SIGTERM aborts attempts in flight through `ctx.signal`.
+for the next start to handle. SIGTERM lets attempts in flight finish within
+`shutdown.grace`, then aborts them through `ctx.signal`; an aborted attempt, and one whose
+child (by SIGTERM or SIGINT) or connector the stop's signal killed, is given back and rerun
+on the next start
+([`architecture.md`](architecture.md)).
 
 ## Invariants a change must keep
 

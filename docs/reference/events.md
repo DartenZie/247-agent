@@ -255,7 +255,8 @@ The names worth searching for:
 | `run.retry` | warn | an attempt failed and a retry is scheduled (`attempt`, `attempts`, `delay_ms`, `error`) |
 | `run.waiting` | info | the run parked on a wait (`wait_type`, `expires_at`) |
 | `run.cancelled` | warn | `oa runs cancel` ended the run (`previous_status`: `queued`, `running` or `waiting`; `attempt`) |
-| `run.recovered`, `run.abandoned` | warn | a run re-queued after a restart; a run left `running` by a stop, to run again on the next start |
+| `run.recovered`, `run.abandoned` | warn | a run re-queued after a restart; a run left `running` by a stop, to run again on the next start (`attempt`). `reason` is set when what the run depended on ended during the stop, not by the daemon's hand: `shell child killed by SIGTERM` (or `SIGINT`; a command killed by another signal fails the run instead), `connector "<name>" exited`, `connector "<name>" is not running`, `agent "<name>" exited` |
+| `executor.children_killed` | warn | once per stop that gave back runs whose command, connector or agent program ended during the stop, most likely of the stop's signal (`runs`, `hint`). The `hint` asks you to check that the [service unit](../operations/production.md) sets `KillMode=mixed`, so that only the daemon receives the stop signal. A connector that exits on its own during the stop also counts, so the line can appear under `KillMode=mixed` too |
 | `run.adopted` | warn | a `queued` run that the executor did not receive, found in the store and run without a restart |
 | `wait.matched`, `wait.timeout` | info | a wait ended (`run_id`, `wait_type`, `event_id`) |
 | `wait.filter_error` | warn | a wait's filter threw on an event; no match |
@@ -272,8 +273,9 @@ The names worth searching for:
 | `event.chain_runs_exceeded` | warn | an event whose chain reached `limits.max_runs_per_chain` started no run (`event_id`, `root_event_id`, `limit`) |
 | `loop.detected` | warn | the first event of a chain was dropped and `loop.detected` was published (`reason`, `root_event_id`, `event_id`) |
 | `connector.up` | info | a connector is up (`pid`, `restarts`, `sandbox`, `network`) |
-| `connector.exited`, `connector.failed` | warn, error | a connector stopped or could not start; a restart is scheduled |
+| `connector.exited`, `connector.failed` | warn, error | a connector stopped or could not start; a restart is scheduled. During a stop, `connector.exited` has `stopping: true` and nothing is restarted |
 | `connector.restart_scheduled` | info | the backoff before the next spawn (`delay_ms`, `restarts`) |
+| `connector.waiting` | info | an operation (`op`), or an agent session or a tool list (`op: null`), waits for the connector to finish starting, as when a run resumes just after the daemon starts |
 | `connector.output` | info | one line of a connector's stderr, or of its stdout for `transport: none` (`stream`, `line`); a line over 2000 characters is cut and has `truncated: true` and its full length in `chars` |
 | `connector.output_dropped` | warn | a connector process wrote more than 100 lines in 10 seconds; the rest were not logged (`lines`, `limit`, `window_ms`) |
 | `connector.unhealthy`, `connector.health_failed` | warn, error | a health ping failed; the limit was reached and the connector is respawned |
@@ -304,5 +306,7 @@ The names worth searching for:
 | `core.reload_failed` | error | a valid config could not be applied because switching the connector set threw (`error`); the previous connectors are put back and the previous config stays. A connector that only fails to start logs `connector.failed` instead and does not fail the reload |
 | `core.reload_undo_failed` | error | after `core.reload_failed`, putting the previous connectors back failed too (`error`); check `oa connector list` and restart the daemon |
 | `daemon.signal`, `daemon.stopped`, `daemon.crashed` | info, info, error | a signal arrived; the daemon stopped; an uncaught error stopped it |
+| `executor.draining` | info | a stop waits up to `shutdown.grace` for the runs in flight (`in_flight`, `grace_ms`) |
+| `daemon.stop_forced` | warn | a second `SIGTERM` or `SIGINT` arrived during a stop (`signal`, `first`); the daemon exits at once with 128 plus the signal's number, after killing its connectors |
 | `daemon.stop_timeout` | error | a stop took longer than `after_ms`: `shutdown.grace` plus 10 s after a signal, 10 s after an uncaught error; the daemon exits 1 without waiting for it |
 | `api.stale_socket_removed` | warn | a dead daemon's socket file was removed at start |

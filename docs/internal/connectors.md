@@ -92,7 +92,8 @@ connector would stay `up` with nothing behind it. A helper that left the group, 
 one started with `setsid`, survives the SIGKILL, so the pipes get one second to drain
 and then the core destroys its ends of them (`releasePipes`). If the daemon exits
 without stopping a connector, such as a crash stop past its deadline or a second
-SIGTERM, `signal-exit` SIGKILLs every group still running. Stderr lines
+SIGTERM or SIGINT (`daemon.stop_forced`), `signal-exit` SIGKILLs every group still
+running. Stderr lines
 (and stdout of a `none` process) are logged as `connector.output` by `pipeLines`
 (`connectors/output.ts`), bounded so that a chatty or broken connector cannot flood the
 log or the core's memory (#91): a line keeps its first 2000 characters, and a longer one
@@ -105,7 +106,32 @@ that fits, at the end of the window, or when the stream ends. The lines carry th
 connector's name and no run id: a connector process is not part of a run. Spawn happens at start, after a crash, on `oa connector restart`, and on a
 reload that changed the manifest. `core.start()` does not wait for the spawns: a
 connector that hangs in setup shows as `starting` while the API, pollers, retention and
-batch polling run (#195).
+batch polling run (#195). It calls `supervisor.start()` before `executor.start()`, and
+`start()` has marked every connector `starting` by the time it returns its promise, so
+no run is resumed or started before its connector's start is in flight.
+
+**Waiting for a start** (`untilStarted`). A call that reaches a connector whose start is
+in flight (`starting`, with `Managed.starting` set) waits for that start to settle, then
+finds the connector as it is: up, and the call goes ahead; anything else, and
+`ConnectorDownError` as before, the op never sent. This covers an op (`callTool`, which
+serves `call` and the tool bridge, bounded by the op's timeout, which the time waited
+counts against), a tool list (`listTools`, bounded by the call timeout: the bridge lists
+the tools before it calls an op of an `ops: []` grant) and an agent session (`open`, for
+the agent and every granted connector). Every wait is also bounded by `CONNECTOR_UP_MS`,
+30 s (`connectors/up.ts`, the supervisor's `startWaitMs`), so a start that hangs holds a
+worker for 30 s at most, not for a 60 s op timeout. The caller's
+signal ends the wait with its abort reason, the op never sent. A wait logs
+`connector.waiting` once (`op`, `null` for a session or a tool list); the op metrics count
+the call once, after the wait, and the duration histogram measures the call alone. A
+connector that is `down` waiting out its backoff, or `stopped`, is not waited for, and
+nothing waits once a stop has begun (`beginStop()` ends every wait): the call fails at
+once with `ConnectorDownError`, which the executor gives back during a stop
+([`architecture.md`](architecture.md)). From then on that error has `stopping: true`, which
+tells a caller that polls a connector that is down (`callConnector`,
+[`chat-action.md`](chat-action.md)) that nothing will bring it back, so it stops polling. A kill (stop, restart, reload) aborts the start
+in flight, which ends the wait; a reload that removed the connector leaves the call
+`unknown connector`. With no op waiting, `callTool` sends in the same turn of the event
+loop, so an abort right after it returns finds the op sent.
 
 **Environment** (`connectors/child-env.ts`, `connectorChildEnv`). The base
 (`connectorBaseEnv`) is picked from the daemon's scrubbed environment (`ctx.childEnv`):
@@ -131,6 +157,16 @@ Secrets are rendered into that environment at spawn and nowhere else; the SDK de
 × 2^restarts, restart.max)` (defaults 1s and 60s); the counter resets after 30 s of
 uptime (`STABLE_MS`). `connector.failed`, `connector.exited`, `connector.restart_scheduled`,
 `connector.up` tell the story; `oa_connector_restarts_total{connector}` counts it.
+
+**During a stop.** `supervisor.beginStop()` runs at the stop signal (`core.beginStop()`),
+long before `supervisor.stop()` kills the connectors after the executor's drain: the
+signal may have reached the connectors too (#348). From then on nothing is spawned,
+pending restarts and health checks are cancelled, and a connector that exits stays
+`stopped`: it logs `connector.exited` with `stopping: true` (an exit `kill()` caused is
+not reported) and schedules no restart, so no `connector.restart_scheduled` and no
+`oa_connector_restarts_total`. No call waits for a start any more, a wait in
+progress ends, and `ConnectorDownError` says `stopping: true`. A run that loses its op to such an exit is given back
+([`architecture.md`](architecture.md)). `start()` ends it, and `stop()` begins with it.
 
 **Health.** A `stdio` manifest with `health: {interval, timeout, failures}` gets an MCP
 `ping` every `interval`; `failures` consecutive misses (no answer within `timeout`, or

@@ -240,3 +240,36 @@ export class OutcomeUnknownError extends NonRetryableError {
 export function isRetryable(err: unknown): boolean {
   return !(err instanceof Error && 'retryable' in err && err.retryable === false);
 }
+
+/**
+ * Carried by an error that says a process the action depended on went away under it: a
+ * `shell` child killed by a signal, a connector or agent program that exited mid-call or
+ * was not running. The value names which, for the log. Outside a stop such an error is an
+ * ordinary failure; during one the stop's own signal may have reached that process (a
+ * systemd unit with `KillMode=control-group`), so the executor gives the attempt back
+ * (docs/internal/architecture.md).
+ */
+export interface ProcessLost {
+  readonly processLost: string | undefined;
+}
+
+/**
+ * The first `processLost` on `err` or along its `cause` chain (an agent `post` gate wraps its
+ * `ShellError`). The walk stops at an error that is not retryable (`isRetryable`) and carries
+ * no mark itself: a deliberate "never retry" (an agent whose retry could not be budgeted) wins
+ * over the lost process under it, since giving the attempt back would retry it.
+ */
+export function processLost(err: unknown): string | undefined {
+  let e: unknown = err;
+  for (let depth = 0; depth < 10 && e instanceof Error; depth++) {
+    const mark: unknown = (e as Partial<ProcessLost>).processLost;
+    if (typeof mark === 'string') {
+      return mark;
+    }
+    if (!isRetryable(e)) {
+      return undefined;
+    }
+    e = e.cause;
+  }
+  return undefined;
+}
