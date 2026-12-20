@@ -1,7 +1,7 @@
 # Connectors
 
 A connector is a separate program the daemon runs so your tasks can talk to the outside
-world: a mailbox, a chat, a file server, GitHub, Jira. This page explains what a connector
+world: a mailbox, a chat, a file server, GitHub, Jira, a university's IS/STAG. This page explains what a connector
 is, how you declare one, and how the daemon looks after it. Each bundled connector has its
 own page, linked at the end.
 
@@ -165,6 +165,7 @@ even less; see [Agent programs](agents.md).
 | [`webhook`](webhook.md) | HTTP in: verified requests become events | one per request, named by route | none |
 | [`github`](github.md) | GitHub's REST API, confined to listed repositories | none; pair with the poller | pull requests, issues, comments, commits, workflow runs, labels |
 | [`jira`](jira.md) | Jira Cloud or Data Center, confined to listed projects | none; pair with the poller | search, issues, comments, transitions |
+| [`stag`](stag.md) | a student's IS/STAG (ZČU and other Czech universities), read-only | none; pair with the poller | `whoami`, `list_exam_terms`, `list_subjects`, `get_schedule`, `list_grades`, `list_semester_works`, `get_subject_info` |
 | [`poller`](poller.md) | built in, no process: any list op as an event source | one per new item | none |
 
 Example manifests for all of them are in

@@ -1,0 +1,11 @@
+{
+  "source": "captured anonymously from stag-ws.zcu.cz on 2026-12-19, no credentials sent",
+  "service": "podporaVyuky/getStavSP",
+  "query": {
+    "rokVarianty": "2026",
+    "semestr": "ZS"
+  },
+  "status": 500,
+  "content_type": "text/plain;charset=UTF-8",
+  "body": "Mandatory parametr was not specified: lang"
+}

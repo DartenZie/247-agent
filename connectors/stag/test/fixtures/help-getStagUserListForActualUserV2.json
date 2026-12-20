@@ -1,0 +1,27 @@
+{
+  "source": "synthesized: shape from the IS/STAG OpenAPI schema (stag-ws.zcu.cz/ws/services/rest2/openapi.json, WSStagUserListV2) and the service documentation; invented data, no real person",
+  "service": "help/getStagUserListForActualUserV2",
+  "query": {},
+  "status": 200,
+  "content_type": "application/json;charset=UTF-8",
+  "body": {
+    "jmeno": "Jana",
+    "prijmeni": "Testovací",
+    "titulPred": null,
+    "titulZa": null,
+    "email": "jana.testovaci@example.invalid",
+    "stagUserInfo": [
+      {
+        "userName": "A99B0001P",
+        "role": "ST",
+        "roleNazev": "Student",
+        "fakulta": "FAV",
+        "katedra": null,
+        "ucitIdno": null,
+        "osCislo": "A99B0001P",
+        "email": "jana.testovaci@example.invalid",
+        "aktivni": "A"
+      }
+    ]
+  }
+}

@@ -1,0 +1,22 @@
+# Every new or changed semester work from the stag_semester_works poller
+# (docs/examples/connectors.d/stag-semester-works.yaml) as one chat message.
+#
+# Needs the stag connector, the poller and a chat connector (docs/connectors/chat.md):
+#
+#   node packages/cli/dist/main.js validate connectors/stag/examples/semester-works-to-chat.yaml
+
+tasks:
+  - name: notify_semester_work
+    trigger: { kind: event, type: stag.semester_work_changed }
+    retry: { attempts: 3, backoff: exponential, base: 30s }
+    action:
+      kind: connector
+      connector: chat
+      op: send
+      args:
+        ref: 'stag:${event.payload.key}'
+        text: |
+          ${event.payload.subject}: ${event.payload.block || 'semester work'}${event.payload.topic && join('', [' - ', event.payload.topic]) || ''}
+          State: ${event.payload.state_text || event.payload.state || '-'}
+          Hand in by: ${event.payload.submit_until || '-'}${event.payload.submit_late_until && join('', [' (late until ', event.payload.submit_late_until, ')']) || ''}
+          Points: ${event.payload.points && to_string(event.payload.points) || '-'}/${event.payload.max_points && to_string(event.payload.max_points) || '?'}

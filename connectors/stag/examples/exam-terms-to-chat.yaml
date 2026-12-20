@@ -1,0 +1,24 @@
+# Every new, moved or cancelled exam term from the stag_exam_terms poller
+# (docs/examples/connectors.d/stag-exam-terms.yaml) as one chat message.
+#
+# Needs the stag connector, the poller and a chat connector (docs/connectors/chat.md):
+#
+#   node packages/cli/dist/main.js validate connectors/stag/examples/exam-terms-to-chat.yaml
+
+tasks:
+  - name: notify_exam_term
+    trigger: { kind: event, type: stag.exam_term_changed }
+    retry: { attempts: 3, backoff: exponential, base: 30s }
+    action:
+      kind: connector
+      connector: chat
+      op: send
+      args:
+        # One message per term version: a retried run posts it once.
+        ref: 'stag:${event.payload.key}'
+        text: |
+          ${event.payload.cancelled && 'CANCELLED: ' || ''}${event.payload.subject} ${event.payload.kind || 'term'}${event.payload.retake && ' (retake)' || ''}
+          When: ${event.payload.start || event.payload.date}, ${event.payload.location || 'room not set'}
+          Places: ${event.payload.occupied || `0`}/${event.payload.capacity || '?'}
+          Registration: ${event.payload.registration}, opens ${event.payload.registration_opens || '-'}, closes ${event.payload.registration_closes || '-'}
+          Registered: ${event.payload.registered && 'yes' || 'no'}

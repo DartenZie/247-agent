@@ -3,7 +3,7 @@
 Any op that lists things can become an event source without writing code. A manifest
 with `builtin: poller` instead of `exec` runs inside the daemon, calls the op on a
 schedule, remembers what it has seen, and emits one event per new item. It is how the
-github and jira connectors, and any existing MCP server, become triggers.
+github, jira and stag connectors, and any existing MCP server, become triggers.
 
 ## When to use it
 

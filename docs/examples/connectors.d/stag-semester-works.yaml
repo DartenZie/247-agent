@@ -1,0 +1,19 @@
+# The built-in poller over the stag connector (stag.yaml): every hour it reads the
+# semester works of the current semester (IS/STAG's Podpora výuky: groups, blocks, topics)
+# and emits `stag.semester_work_changed` for every block it has not seen in this form. The
+# key is `<group>/<block>/<topic>@<hash>`, where the hash covers the names, the
+# registration and hand-in deadlines, the state and the evaluation, so a new assignment, a
+# moved deadline, a hand-in accepted or a work graded is news; another submission is not.
+# Seen keys: GET /v1/state/stag_semester_works/seen.
+name: stag_semester_works
+builtin: poller
+config:
+  schedule: "0 * * * *"
+  tz: Europe/Prague
+  connector: stag
+  op: list_semester_works
+  items: "works"
+  item_key: "key"
+  event: stag.semester_work_changed
+  first_run: skip          # works that exist at install time are not news
+  keep: 2000

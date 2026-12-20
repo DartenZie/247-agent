@@ -1,0 +1,16 @@
+# IS/STAG connector manifest (docs/connectors/index.md): a student's exam terms, enrolled
+# subjects, timetable, grades and semester works from the IS/STAG web services, read-only.
+# The pollers in stag-exam-terms.yaml, stag-grades.yaml and stag-semester-works.yaml turn
+# them into events. Full reference: docs/connectors/stag.md.
+name: stag
+exec: ["247-agent-connector-stag"]
+transport: stdio
+ops: [whoami, list_exam_terms, list_subjects, get_schedule, list_grades, list_semester_works, get_subject_info]
+config:
+  base_url: https://stag-ws.zcu.cz/ws/services/rest2   # your university's IS/STAG web services
+  username: "${secrets.stag_username}"                 # the university login (ZČU: Orion)
+  password: "${secrets.stag_password}"
+  # ticket: "${secrets.stag_ticket}"                   # instead of username + password
+  # os_cislo: A21B0123P                                # only when the account has several studies
+  lang: cs                                             # cs | en
+restart: { base: 10s, max: 30m }                       # bad credentials: retry slowly

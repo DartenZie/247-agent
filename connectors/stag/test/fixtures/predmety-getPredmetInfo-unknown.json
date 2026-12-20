@@ -1,0 +1,12 @@
+{
+  "source": "captured anonymously from stag-ws.zcu.cz on 2026-12-19, no credentials sent",
+  "service": "predmety/getPredmetInfo",
+  "query": {
+    "katedra": "KIV",
+    "zkratka": "NEEXISTUJE9",
+    "rok": "2026"
+  },
+  "status": 204,
+  "content_type": null,
+  "body": null
+}

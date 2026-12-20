@@ -20,6 +20,7 @@ to run it by hand. The user documentation for each is under `docs/connectors/`.
 | `webhook` | [`docs/connectors/webhook.md`](../docs/connectors/webhook.md) | one per verified request, per route: `<event>` or `<event>.<type header>` | none (`transport: none`) |
 | `github` | [`docs/connectors/github.md`](../docs/connectors/github.md) | via the poller | pull requests, issues, comments, commits, workflow runs, search, labels; confined to `repos` |
 | `jira` | [`docs/connectors/jira.md`](../docs/connectors/jira.md) | via the poller | `search` (JQL), issues, comments, transitions; confined to `projects` |
+| `stag` | [`docs/connectors/stag.md`](../docs/connectors/stag.md) | via the poller (`stag.exam_term_changed`, `stag.grade_changed`, `stag.semester_work_changed` in the examples) | `whoami`, `list_exam_terms`, `list_subjects`, `get_schedule`, `list_grades`, `list_semester_works`, `get_subject_info`; read-only, one student |
 | `poller` | [`docs/connectors/poller.md`](../docs/connectors/poller.md) | one event per new item of any op | none; built into the core |
 
 Any of them can run in its own systemd unit instead of as the daemon's child

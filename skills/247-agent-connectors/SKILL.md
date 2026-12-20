@@ -1,6 +1,6 @@
 ---
 name: 247-agent-connectors
-description: "Build, configure and debug 247-agent connectors, the sub-programs the daemon spawns to emit events (email, chat, webhooks, pollers) and to expose operations as MCP tools. Use it whenever the user wants to connect the daemon to an external system (IMAP, SMTP, Telegram, Matrix, GitHub, Jira, a webhook, any existing MCP server), write or edit a manifest under `connectors.d/` or the `connectors:` list of `agent.yaml`, use `@247-agent/connector-sdk` (`runConnector`, `defineTool`, `CoreClient`), write a fake connector for tests, or asks why a `connector` action fails, an op is \"not allowed\", or a connector keeps restarting."
+description: "Build, configure and debug 247-agent connectors, the sub-programs the daemon spawns to emit events (email, chat, webhooks, pollers) and to expose operations as MCP tools. Use it whenever the user wants to connect the daemon to an external system (IMAP, SMTP, Telegram, Matrix, GitHub, Jira, IS/STAG, a webhook, any existing MCP server), write or edit a manifest under `connectors.d/` or the `connectors:` list of `agent.yaml`, use `@247-agent/connector-sdk` (`runConnector`, `defineTool`, `CoreClient`), write a fake connector for tests, or asks why a `connector` action fails, an op is \"not allowed\", or a connector keeps restarting."
 ---
 
 # 247-agent connectors
