@@ -1,6 +1,6 @@
 import { existsSync, mkdirSync, rmdirSync } from 'node:fs';
 
-import { netProxySocket } from '../../actions/sandbox-net.js';
+import { netProxySocket, type SandboxNetworkConfig } from '../../actions/sandbox-net.js';
 import type { Logger } from '../../log.js';
 import type { Metrics } from '../../metrics.js';
 import { openNetProxy, type NetProxy } from '../net-proxy.js';
@@ -24,14 +24,15 @@ export class NetProxyPool {
     this.metrics = opts.metrics;
   }
 
-  /** A proxy for `connector`'s `allow` list; the caller closes it when the program is gone. */
-  async openFor(connector: string, allow: readonly string[], log: Logger): Promise<NetProxy> {
+  /** A proxy for `connector`'s `network` lists; the caller closes it when the program is gone. */
+  async openFor(connector: string, network: SandboxNetworkConfig, log: Logger): Promise<NetProxy> {
     if (!existsSync(this.dir)) {
       // Not recursive: the runtime directory is the operator's to make, with its own mode.
       mkdirSync(this.dir, { mode: 0o700 });
     }
     const proxy = await openNetProxy({
-      allow,
+      allow: network.allow,
+      allowPrivate: network.allow_private,
       socket: netProxySocket(this.dir, process.pid, ++this.seq),
       log,
       onRequest: (result) => {

@@ -108,11 +108,10 @@ export function parseNetRule(entry: string): NetRule {
 }
 
 /**
- * The rule that lets `host:port` through, if any. A rule that names the host wins over a
- * wildcard that covers it, because the proxy trusts the two differently (a wildcard never
- * reaches a private address); for the same reason a wildcard covers names only, never an
- * address, which is connected to without a lookup to check, and only what is spelled like
- * a hostname (`evil.test/x.example.com` ends like one and is not). `host` is normalised here.
+ * The rule that lets `host:port` through, if any; a rule that names the host wins over a
+ * wildcard that covers it. A wildcard covers names only, never an address, which is
+ * connected to without a lookup to check, and only what is spelled like a hostname
+ * (`evil.test/x.example.com` ends like one and is not). `host` is normalised here.
  */
 export function matchNetRule(
   rules: readonly NetRule[],
@@ -129,28 +128,50 @@ export function matchNetRule(
   );
 }
 
+/** A list of `host[:port]` entries; `names` refuses an address, which needs no lookup to reach. */
+const netEntries = (names: boolean) =>
+  z
+    .array(z.string().min(1))
+    .default([])
+    .superRefine((entries, ctx) => {
+      entries.forEach((entry, i) => {
+        let message: string | undefined;
+        try {
+          const rule = parseNetRule(entry);
+          if (names && isIP(rule.host) !== 0) {
+            message = `"${entry}" is an address: allow_private takes names, and an address under network.allow is reached whatever its range, so put it in network.allow`;
+          }
+        } catch (err) {
+          message = errorMessage(err);
+        }
+        if (message !== undefined) {
+          ctx.addIssue({ code: 'custom', path: [i], message });
+        }
+      });
+    });
+
 /**
- * `network` of an agent sandbox. `allow` lists what the program may reach, through the
- * daemon's proxy and nothing else; `allow: []` is no network at all. Without `network`
- * the sandbox shares the host's network, as before.
+ * `network` of an agent sandbox: what the program may reach, through the daemon's proxy
+ * and nothing else. A name under `allow` reaches public addresses only; a name under
+ * `allow_private` may also resolve to a loopback or private one (`connectors/net-proxy.ts`
+ * has the classes). An address under `allow` is reached as it is; `allow_private` takes
+ * names only. Both lists empty is no network at all. Without `network` the sandbox shares
+ * the host's network.
  */
 export const SandboxNetwork = z.strictObject({
-  allow: z.array(z.string().min(1)).superRefine((entries, ctx) => {
-    entries.forEach((entry, i) => {
-      try {
-        parseNetRule(entry);
-      } catch (err) {
-        ctx.addIssue({
-          code: 'custom',
-          path: [i],
-          message: errorMessage(err),
-        });
-      }
-    });
-  }),
+  allow: netEntries(false),
+  allow_private: netEntries(true),
 });
 
 export type SandboxNetworkConfig = z.infer<typeof SandboxNetwork>;
+
+/** Whether `network` lets anything through, so the sandbox needs a proxy. */
+export function netReachesAny(network: {
+  allow: readonly string[];
+  allow_private?: readonly string[] | undefined;
+}): boolean {
+  return network.allow.length + (network.allow_private?.length ?? 0) > 0;
+}
 
 /**
  * Where the daemon's proxies listen on the host: `<core socket>.net/`, so in the runtime

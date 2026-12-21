@@ -9,3 +9,4 @@ sandbox:
   ro_binds: [/etc/ssl]
   network:
     allow: [api.anthropic.com]
+    allow_private: ['gitea.internal:*']

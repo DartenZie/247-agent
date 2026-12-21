@@ -874,6 +874,42 @@ describe('oa diff: levels of what was not judged safe', () => {
     ]);
   });
 
+  it('widens a network allowlist that lets a name reach private addresses', async () => {
+    const net = (lists: string): Record<string, string> => ({
+      'connectors.d/claude.yaml': `${BASE['connectors.d/claude.yaml'] ?? ''}sandbox: { backend: bwrap, network: { ${lists} } }\n`,
+    });
+    expect(
+      await between(
+        net('allow: [api.anthropic.com]'),
+        net('allow: [api.anthropic.com], allow_private: ["gitea.internal:*"]'),
+      ),
+    ).toEqual([
+      'widened   connector "claude": sandbox: network reaches private addresses through "gitea.internal:*" now',
+    ]);
+    expect(
+      await between(
+        net('allow: [api.anthropic.com], allow_private: ["gitea.internal:*"]'),
+        net('allow: [api.anthropic.com, "gitea.internal:*"]'),
+      ),
+    ).toEqual([
+      'narrowed  connector "claude": sandbox: network no longer reaches private addresses through "gitea.internal:*"',
+    ]);
+    expect(
+      await between(
+        net('allow: [api.anthropic.com, "gitea.internal:*"]'),
+        net('allow: [api.anthropic.com], allow_private: ["gitea.internal:*"]'),
+      ),
+    ).toEqual([
+      'widened   connector "claude": sandbox: network reaches private addresses through "gitea.internal:*" now',
+    ]);
+    const hostNet = {
+      'connectors.d/claude.yaml': `${BASE['connectors.d/claude.yaml'] ?? ''}sandbox: { backend: bwrap }\n`,
+    };
+    expect(await between(hostNet, net('allow_private: [cache.internal]'))).toEqual([
+      'narrowed  connector "claude": sandbox: network limited to [] and private addresses through ["cache.internal"]',
+    ]);
+  });
+
   it('widens approvers removed or extended and more allowed chats', async () => {
     const access = (cfg: string): Record<string, string> => ({
       'connectors.d/chat.yaml': edit(
