@@ -468,14 +468,17 @@ describe.skipIf(process.platform === 'win32')('install.sh', { timeout: 30_000 },
     function pathWithoutOpenssl(): string {
       const farm = join(root, 'no-openssl');
       mkdirSync(farm);
+      // By name, not existsSync: that follows links, and a host's /usr/bin can hold dangling ones.
+      const linked = new Set(['openssl']);
       for (const dir of ['/bin', '/usr/bin', '/sbin', '/usr/sbin']) {
         if (!existsSync(dir)) {
           continue;
         }
         for (const name of readdirSync(dir)) {
-          if (name === 'openssl' || existsSync(join(farm, name))) {
+          if (linked.has(name)) {
             continue;
           }
+          linked.add(name);
           symlinkSync(join(dir, name), join(farm, name));
         }
       }
