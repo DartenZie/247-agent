@@ -1,5 +1,5 @@
 {
-  "source": "synthesized: shape from the IS/STAG OpenAPI schema (stag-ws.zcu.cz/ws/services/rest2/openapi.json, WSRozvrhBean) and the service documentation; invented data, no real person",
+  "source": "synthesized: shape from the IS/STAG OpenAPI schema (stag-ws.zcu.cz/ws/services/rest2/openapi.json, WSRozvrhBean) in the value forms ZČU returned to a student login on 2026-12-21 (times as {\"value\": \"HH:MM\"}, dates as {\"value\": \"d.m.yyyy\"}, nekonaSe as dated notes, an exam without roakIdno); invented data, no real person",
   "service": "rozvrhy/getRozvrhByStudent",
   "query": {
     "stagUser": "A99B0001P",
@@ -31,7 +31,7 @@
         },
         "rok": "2026",
         "budova": "UL",
-        "mistnost": "UL407",
+        "mistnost": "407",
         "kapacitaMistnosti": 40,
         "planObsazeni": 36,
         "obsazeni": 30,
@@ -41,7 +41,7 @@
         "platnost": "A",
         "den": "Čtvrtek",
         "denZkr": "Čt",
-        "vyucJazyk": "Čeština",
+        "vyucJazyk": null,
         "hodinaOd": 3,
         "hodinaDo": 4,
         "pocetVyucHodin": 2,
@@ -76,7 +76,6 @@
         "referencedIdno": null,
         "poznamkaRozvrhare": null,
         "nekonaSe": null,
-        "casoprostorovaUdalostNekonaSe": [],
         "owner": null,
         "zakazaneAkce": null
       },
@@ -99,7 +98,7 @@
         },
         "rok": "2026",
         "budova": "UU",
-        "mistnost": "UU303",
+        "mistnost": "303",
         "kapacitaMistnosti": 40,
         "planObsazeni": 36,
         "obsazeni": 30,
@@ -109,7 +108,7 @@
         "platnost": "A",
         "den": "Úterý",
         "denZkr": "Út",
-        "vyucJazyk": "Čeština",
+        "vyucJazyk": null,
         "hodinaOd": 3,
         "hodinaDo": 4,
         "pocetVyucHodin": 2,
@@ -143,17 +142,16 @@
         "vsichniUcitelePrijmeni": "Testovací",
         "referencedIdno": null,
         "poznamkaRozvrhare": null,
-        "nekonaSe": null,
-        "casoprostorovaUdalostNekonaSe": [],
+        "nekonaSe": "3.11.2026: Koná se",
         "owner": null,
         "zakazaneAkce": null
       },
       {
-        "roakIdno": 500003,
+        "roakIdno": null,
         "nazev": "Matematická analýza 2",
         "katedra": "KMA",
         "predmet": "MA2",
-        "statut": "A",
+        "statut": null,
         "ucitIdno": 90001,
         "ucitel": {
           "ucitIdno": 90001,
@@ -167,20 +165,20 @@
         },
         "rok": "2026",
         "budova": "UL",
-        "mistnost": "UL408",
+        "mistnost": "408",
         "kapacitaMistnosti": 40,
         "planObsazeni": 36,
         "obsazeni": 30,
         "typAkce": "Zkouška",
-        "typAkceZkr": "Zk",
+        "typAkceZkr": "Zkouška",
         "semestr": "ZS",
         "platnost": "A",
-        "den": null,
-        "denZkr": null,
-        "vyucJazyk": "Čeština",
-        "hodinaOd": 3,
-        "hodinaDo": 4,
-        "pocetVyucHodin": 2,
+        "den": "Středa",
+        "denZkr": "St",
+        "vyucJazyk": null,
+        "hodinaOd": null,
+        "hodinaDo": null,
+        "pocetVyucHodin": null,
         "hodinaSkutOd": {
           "value": "10:00"
         },
@@ -192,13 +190,13 @@
         "tyden": "Jiný",
         "tydenZkr": "J",
         "grupIdno": null,
-        "jeNadrazena": "N",
-        "maNadrazenou": "N",
+        "jeNadrazena": null,
+        "maNadrazenou": null,
         "kontakt": null,
         "krouzky": null,
         "casovaRada": null,
         "datum": {
-          "value": "20.1.2027"
+          "value": "10.2.2027"
         },
         "datumOd": null,
         "datumDo": null,
@@ -207,14 +205,12 @@
         "vsichniUciteleJmenaTituly": "Ing. Učitel Testovací, Ph.D.",
         "vsichniUciteleJmenaTitulySPodily": "Ing. Učitel Testovací, Ph.D. (100)",
         "vsichniUcitelePrijmeni": "Testovací",
-        "referencedIdno": null,
+        "referencedIdno": 9000199,
         "poznamkaRozvrhare": "Termín zrušen",
-        "nekonaSe": "A",
-        "casoprostorovaUdalostNekonaSe": [],
+        "nekonaSe": "10.2.2027: Nekoná se",
         "owner": null,
         "zakazaneAkce": null
       }
-    ],
-    "rozvrhInputParam": {}
+    ]
   }
 }

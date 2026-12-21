@@ -27,3 +27,8 @@ dist-release/
 
 # git worktrees Claude Code creates for isolated agents
 /.claude/worktrees/
+
+# answers the stag capture script records with a student login: they hold that student's
+# record and data about teachers, so they stay local (connectors/stag/test/fixtures/README.md)
+/connectors/stag/test/fixtures/captured/*
+!/connectors/stag/test/fixtures/captured/.gitkeep

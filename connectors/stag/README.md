@@ -24,7 +24,9 @@ connectors/stag/
   src/tools.ts       the op definitions (zod inputs) over StagOps
   src/main.ts        runConnector: the identity call at start, then tools.ts
   scripts/capture-fixtures.mjs   records real responses with your login, anonymized (below)
-  test/fixtures/     response envelopes: anonymous captures and synthesized ones; README.md says which is which
+  scripts/anonymize.mjs          the script's anonymizer: personal keys replaced by stand-ins, then learned names and numbers in every text
+  test/fixtures/     response envelopes: real captures without personal data and synthesized ones; README.md says which is which
+  test/fixtures/captured/        the capture script's output, git-ignored
 ```
 
 `normalize.ts` imports nothing local, so `packages/core/test/fixtures/fake-stag.ts` runs
@@ -40,8 +42,13 @@ term's, a grade's and a semester work's key, and every error: a wrong password a
 ticket (final, the cause named, no credential in any form), `403`, IS/STAG's `500` for a
 missing parameter (final), `429`/`5xx`/refused connection/timeout (transient), a non-JSON
 page. It also runs over `test/fixtures/captured/` when that holds files, checking only
-that each real bean parses. `normalize.test.ts` covers the loose value forms;
-`tools.test.ts` checks the registered tools against the `ops` of the example manifest.
+that each real bean parses; a file the login method does not record (a wrong password,
+after `--login` or with `STAG_TICKET`) skips its check. `normalize.test.ts` covers the
+loose value forms; `tools.test.ts` checks the registered tools against the `ops` of the
+example manifest. `anonymize.test.ts` runs the anonymizer over invented answers, and
+`capture-fixtures.test.ts` runs the capture script against a fake IS/STAG on the loopback,
+with a password and with a ticket, and checks that neither, nor any invented personal
+value, reaches its output or its files.
 
 There is no smoke rig: IS/STAG cannot run in a container, and a live run needs a student
 login. The capture script below is the bridge to the real service.
@@ -54,10 +61,10 @@ node packages/cli/dist/main.js validate docs/examples/connectors.d/stag*.yaml co
 
 ## Capturing real responses
 
-The synthesized fixtures follow IS/STAG's published OpenAPI schema, but only a real login
-shows what the university's installation returns. The capture script calls every service
-the connector uses with your own login and writes the answers, anonymized, to
-`test/fixtures/captured/`:
+The synthesized fixtures follow IS/STAG's published OpenAPI schema in the value forms a
+real login showed, but only a real login shows what the university's installation returns.
+The capture script calls every service the connector uses with your own login and writes
+the answers, anonymized, to `test/fixtures/captured/`:
 
 ```
 STAG_USERNAME=<your login> STAG_PASSWORD=<your password> \
@@ -83,9 +90,20 @@ form the connector sends), the grades of every year, the semester works of the c
 semester (all, and with `jenKdeMamPraci`), the public subject info of up to three
 enrolled subjects (without the login, teachers' names replaced also inside the texts), a
 missing parameter, and the refusals without a login, with an
-invalid ticket and with a wrong password. Names, e-mails, personal numbers and user names
-are replaced everywhere, including inside other values; birth data and similar keys
-become `<redacted>`; notes, contacts, teachers' names and ids, team members, and uploaded file names become
-placeholders. The script prints only file
-names and HTTP statuses and never a password or a ticket. Read the files before you
-commit them, then run the tests: the `captured responses` block runs on them.
+invalid ticket and with a wrong password (a password login only). Names, e-mails,
+personal numbers and user names are replaced everywhere, including inside other values;
+ids of teachers (`ucitIdno`, `vsichniUciteleUcitIdno`, every `*UcitIdno` and `*_ucit_idno`,
+also as lists), personal numbers and user names, including the staff login in a timetable
+action's `owner`, get stable stand-ins, so one person keeps one stand-in across files;
+titles (`titulPred`, `titulZa`, `titul`), links to a person's page (`url`) and a
+teacher's office become placeholders; phone numbers, birth data and similar keys become
+`<redacted>`; notes, contacts, team members and uploaded file names become placeholders.
+The script prints only file names and HTTP statuses and never a password or a ticket.
+
+The captures stay on your machine: `test/fixtures/captured/` is git-ignored but for its
+`.gitkeep`. Anonymized or not, the student-specific answers are your academic record
+(subjects, grades, timetable, registered terms), and the repository is public.
+Anonymization of free text is best effort, too. Run the tests over them: the
+`captured responses` block of `ops.test.ts` reads them. An answer that holds nothing
+personal, such as a refusal or a public service, can join the committed fixtures: read it
+in full, move it to `test/fixtures/` by hand, and list it in `test/fixtures/README.md`.
