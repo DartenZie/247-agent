@@ -84,6 +84,7 @@ export {
   type DryRunStubs,
 } from './dry-run.js';
 export { parseDuration, DURATION } from './config/duration.js';
+export { parseJsonText, parseYamlText, TextSyntaxError } from './parse-text.js';
 export {
   Retention,
   retentionPolicy,

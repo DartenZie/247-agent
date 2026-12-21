@@ -125,6 +125,12 @@ describe('parseSkill on hostile front matter', () => {
     warn.mockRestore();
     log.mockRestore();
   });
+
+  it('never quotes the front matter in an error (#341)', () => {
+    const parsed = parseSkill('---\nname: a\ndescription: *canary-value-123\n---\n');
+    expect(parsed).toMatchObject({ ok: false, message: /front matter: YAML syntax error/ });
+    expect(JSON.stringify(parsed)).not.toContain('canary-value-123');
+  });
 });
 
 describe('skillPath', () => {

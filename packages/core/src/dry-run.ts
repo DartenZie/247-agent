@@ -1,6 +1,5 @@
 import { readFileSync } from 'node:fs';
 
-import { parse as parseYaml } from 'yaml';
 import { z } from 'zod';
 
 import { createSequenceRunner, type SequenceStepAction } from './actions/sequence.js';
@@ -17,6 +16,7 @@ import { contextEvent, renderEmits, renderStateUpdates } from './executor/execut
 import type { TemplateScope } from './expr/template.js';
 import { nullLogger, type Logger } from './log.js';
 import { makeTickEvent } from './scheduler/cron.js';
+import { parseYamlText } from './parse-text.js';
 import { scrubEnv } from './secrets/secrets.js';
 import type { StateSnapshot } from './store/state.js';
 import type { EventRecord, JsonValue, RunRecord } from './store/types.js';
@@ -49,9 +49,9 @@ export function readDataFile(path: string): unknown {
     throw new Error(`cannot read ${path}: ${errorMessage(err)}`, { cause: err });
   }
   try {
-    return parseYaml(text) as unknown;
+    return parseYamlText(text);
   } catch (err) {
-    throw new Error(`${path}: invalid YAML: ${errorMessage(err)}`, { cause: err });
+    throw new Error(`${path}: ${errorMessage(err)}`, { cause: err });
   }
 }
 

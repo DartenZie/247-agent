@@ -585,6 +585,21 @@ describe('runAgent', () => {
     expect(agents.prompts.at(-1)).toContain('"required":["files_changed"]');
   });
 
+  it('names the line and column of a result.schema that is not JSON, never its text (#341)', async () => {
+    llm = fakeLlmPort({ systemFiles: { 'schemas/x.json': '{"type": canary-value-123}' } });
+    const agents = fakeAgents(async function* () {
+      return stop();
+    }, workDir);
+    const err = await runAgent({ ...action, result: { schema: 'schemas/x.json' } }, ctx(agents))
+      .then(() => undefined)
+      .catch((e: unknown) => e);
+    expect((err as Error).message).toMatch(
+      /^result\.schema schemas\/x\.json: JSON syntax error at line 1, column 10: /,
+    );
+    expect(isRetryable(err)).toBe(false);
+    expect([(err as Error).message, (err as Error).stack].join()).not.toContain('canary');
+  });
+
   it('cancels the session past max_tool_calls and fails non-retryably', async () => {
     const agents = fakeAgents(async function* (env) {
       for (let i = 0; i < 10 && !env.cancelled(); i++) {
@@ -1330,7 +1345,7 @@ describe('readAgentResult', () => {
     expect(readAgentResult(ws, 'RESULT.json', undefined)).toMatchObject({
       ok: false,
       missing: false,
-      error: expect.stringMatching(/not JSON/) as string,
+      error: expect.stringMatching(/JSON syntax error/) as string,
     });
     writeFileSync(join(ws, 'RESULT.json'), '{"status":"done"}');
     expect(readAgentResult(ws, 'RESULT.json', undefined)).toMatchObject({
@@ -1378,9 +1393,13 @@ describe('readAgentResult', () => {
   it('does not quote the file in a JSON parse error', () => {
     const ws = join(dir, 'ws');
     mkdirSync(ws);
-    writeFileSync(join(ws, 'RESULT.json'), 'TOPSECRET line');
+    writeFileSync(join(ws, 'RESULT.json'), '{\n  "status": TOPSECRET line');
     const read = readAgentResult(ws, 'RESULT.json', undefined);
-    expect(read).toMatchObject({ error: expect.stringMatching(/not JSON/) as string });
+    expect(read).toMatchObject({
+      error: expect.stringMatching(
+        /^RESULT\.json: JSON syntax error at line 2, column 13: /,
+      ) as string,
+    });
     expect(JSON.stringify(read)).not.toContain('TOPSECRET');
   });
 

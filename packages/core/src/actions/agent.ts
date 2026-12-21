@@ -15,6 +15,7 @@ import { evaluateExpr } from '../expr/template.js';
 import { Budget } from '../llm/config.js';
 import { BudgetExceededError, UnpricedModelError } from '../llm/errors.js';
 import type { LlmCallContext, LlmPort } from '../llm/types.js';
+import { parseJsonText } from '../parse-text.js';
 import type { JsonValue } from '../store/types.js';
 import {
   decidePermission,
@@ -410,9 +411,9 @@ function abortReason(signal: AbortSignal): Error {
 function parseSchema(text: string, file: string): Record<string, unknown> {
   let doc: unknown;
   try {
-    doc = JSON.parse(text);
+    doc = parseJsonText(text);
   } catch (err) {
-    throw new NonRetryableError(`result.schema ${file} is not JSON: ${errorMessage(err)}`);
+    throw new NonRetryableError(`result.schema ${file}: ${errorMessage(err)}`);
   }
   if (doc === null || typeof doc !== 'object' || Array.isArray(doc)) {
     throw new NonRetryableError(`result.schema ${file} must be a JSON Schema object`);

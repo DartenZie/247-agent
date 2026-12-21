@@ -13,6 +13,7 @@ import { z } from 'zod';
 
 import { isInside } from '../config/crosscheck.js';
 import { errorMessage } from '../errors.js';
+import { parseJsonText } from '../parse-text.js';
 import type { JsonValue } from '../store/types.js';
 import { NonRetryableError } from './types.js';
 
@@ -180,11 +181,9 @@ export function readAgentResult(
   const text = read;
   let doc: unknown;
   try {
-    doc = JSON.parse(text);
+    doc = parseJsonText(text);
   } catch (err) {
-    // V8's message quotes the start of the text; keep only where parsing stopped.
-    const at = /position \d+/.exec(err instanceof Error ? err.message : '');
-    return invalid(`${relative} is not JSON${at === null ? '' : ` (at ${at[0]})`}`);
+    return invalid(`${relative}: ${errorMessage(err)}`);
   }
   const base = BaselineResult.safeParse(doc);
   if (!base.success) {
