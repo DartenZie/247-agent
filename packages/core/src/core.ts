@@ -8,7 +8,13 @@ import { ChatDefaults, type ChatDefaultsConfig } from './actions/chat-config.js'
 import { runConnector } from './actions/connector.js';
 import { runDecide } from './actions/decide.js';
 import { runLlm } from './actions/llm.js';
-import { bwrapUsers, probeBwrap, type BwrapProbeResult } from './actions/bwrap-probe.js';
+import {
+  bwrapNeedsNet,
+  bwrapUsers,
+  probeBwrap,
+  type BwrapProbeResult,
+  type BwrapProbeTarget,
+} from './actions/bwrap-probe.js';
 import { netProxyDir } from './actions/sandbox-net.js';
 import { runSequence } from './actions/sequence.js';
 import type { ProtectedPath, SandboxConfig, SandboxHost } from './actions/sandbox.js';
@@ -106,9 +112,9 @@ export interface CoreOptions {
   skillsProtected?: readonly ProtectedPath[];
   /**
    * Whether bwrap can start a sandbox here, run at start and on reload when anything is in
-   * bwrap; defaults to `probeBwrap()` (tests pass a stub).
+   * bwrap with the host's layout (`sandboxHost`); defaults to `probeBwrap` (tests pass a stub).
    */
-  bwrapProbe?: () => Promise<BwrapProbeResult>;
+  bwrapProbe?: (target: BwrapProbeTarget) => Promise<BwrapProbeResult>;
   /** The agent.yaml the settings came from, named in issues about it; defaults to none. */
   configFile?: string;
   /** Action runners by kind; defaults to the built-in ones. */
@@ -661,7 +667,8 @@ export function createCore(opts: CoreOptions): Core {
 
   /**
    * Warns, without failing, when something active runs in bwrap and bwrap cannot start a
-   * sandbox on this host (missing package, user namespaces restricted).
+   * sandbox on this host (missing package, user namespaces restricted, a unit option that
+   * stops bwrap). The probe is a sandbox as the runs get it, on this host's layout.
    */
   const checkBwrap = async (): Promise<void> => {
     const users = bwrapUsers(
@@ -672,7 +679,10 @@ export function createCore(opts: CoreOptions): Core {
     if (users.length === 0) {
       return;
     }
-    const probe = await (opts.bwrapProbe ?? probeBwrap)();
+    const probe = await (opts.bwrapProbe ?? probeBwrap)({
+      host: opts.sandboxHost,
+      net: bwrapNeedsNet(manifests),
+    });
     if (!probe.ok) {
       log.warn('core.sandbox_unavailable', { cause: probe.cause, used_by: users.join(', ') });
     }

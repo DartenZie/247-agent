@@ -4,8 +4,8 @@ import { join } from 'node:path';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import type { BwrapProbeResult } from './actions/bwrap-probe.js';
-import type { SandboxConfig } from './actions/sandbox.js';
+import type { BwrapProbeResult, BwrapProbeTarget } from './actions/bwrap-probe.js';
+import type { SandboxConfig, SandboxHost } from './actions/sandbox.js';
 import type { ActionRunner, ActionRunners } from './actions/types.js';
 import { taskSource } from './bus/matcher.js';
 import { parseManifest, type ConnectorConfig } from './config/connector.js';
@@ -620,12 +620,13 @@ describe('createCore checks bubblewrap when something is sandboxed', () => {
   const startWith = async (
     tasks: string,
     result: BwrapProbeResult,
-    extra: { defaultSandbox?: SandboxConfig } = {},
+    extra: { defaultSandbox?: SandboxConfig; sandboxHost?: SandboxHost } = {},
   ) => {
     const file = join(dir, 'boxed.yaml');
     writeFileSync(file, tasks);
     const out: Record<string, unknown>[] = [];
     let probes = 0;
+    const targets: (BwrapProbeTarget | undefined)[] = [];
     const c = createCore({
       tasksFiles: [file],
       dbPath: join(dir, 'boxed.db'),
@@ -634,14 +635,15 @@ describe('createCore checks bubblewrap when something is sandboxed', () => {
         sink: (l) => out.push(JSON.parse(l) as Record<string, unknown>),
       }),
       runners: hangAll,
-      bwrapProbe: () => {
+      bwrapProbe: (target) => {
         probes += 1;
+        targets.push(target);
         return Promise.resolve(result);
       },
       ...extra,
     });
     await c.start();
-    return { c, out, file, probes: () => probes };
+    return { c, out, file, probes: () => probes, targets };
   };
   const unavailable = (out: Record<string, unknown>[]) =>
     out.filter((l) => l.msg === 'core.sandbox_unavailable');
@@ -682,6 +684,17 @@ describe('createCore checks bubblewrap when something is sandboxed', () => {
     await works.c.stop();
     expect(works.probes()).toBe(1);
     expect(unavailable(works.out)).toEqual([]);
+  });
+
+  it("probes the sandbox this host's steps get, not a bare one (#344)", async () => {
+    const sandboxHost: SandboxHost = {
+      protected: [{ path: '/etc/247-agent/agent.yaml', what: 'config file' }],
+      masks: ['/etc/247-agent'],
+      ro_binds: ['/opt/247-agent'],
+    };
+    const { c, targets } = await startWith(boxed, { ok: true }, { sandboxHost });
+    await c.stop();
+    expect(targets).toEqual([{ host: sandboxHost, net: false }]);
   });
 
   it('probes again on a reload that adds a sandbox', async () => {
