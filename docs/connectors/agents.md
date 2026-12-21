@@ -99,9 +99,13 @@ not write. `sandbox: bwrap` runs it in bubblewrap for its whole life:
 program can be sandboxed: every other connector needs the daemon's socket, which the
 sandbox hides. `oa connector list` shows `sandbox=bwrap`.
 
-It needs the `bubblewrap` package on the server and unprivileged user namespaces, which
-the production page covers; without `bwrap` the spawn fails and the connector stays down
-with the error in `oa connector list`. Because the process is shared by concurrent runs,
+It needs the `bubblewrap` package on the server, unprivileged user namespaces, and a
+service unit without the options that stop bubblewrap (`RestrictNamespaces=`,
+`ProtectKernelTunables=yes`, `ProtectKernelLogs=yes`, `RestrictSUIDSGID=yes` and a few
+more), which the [production](../operations/production.md#sandboxing-needs-bubblewrap)
+page lists with what bubblewrap prints for each. Where bubblewrap cannot start a
+sandbox, the daemon logs `core.sandbox_unavailable` with the cause, the spawn fails and
+the connector stays down with the error in `oa connector list`. Because the process is shared by concurrent runs,
 the sandbox is per program, not per run: an agent can see other runs' workspaces under
 `work_dir`.
 

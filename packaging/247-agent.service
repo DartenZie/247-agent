@@ -9,6 +9,10 @@
 #   LoadCredential=imap_pass:/etc/credstore/imap_pass
 #
 # Add ReadWritePaths= for any other directory a shell task writes to (a site checkout).
+# While anything uses `sandbox: bwrap`, do not add RestrictNamespaces=,
+# ProtectKernelTunables=yes, ProtectKernelLogs=yes, ReadOnlyPaths= or InaccessiblePaths=
+# under /proc, RestrictSUIDSGID=yes, ProcSubset=pid or a SystemCallFilter= without @mount:
+# each one stops bubblewrap, and the daemon logs core.sandbox_unavailable with the cause.
 # TimeoutStopSec= must stay above `shutdown.grace` in agent.yaml plus 10 seconds; raise
 # both together. KillMode=mixed: a stop sends SIGTERM to the daemon alone, so the shell
 # commands and connectors of the runs in flight keep working while it drains them; what is
