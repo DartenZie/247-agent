@@ -36,6 +36,7 @@ import { createLogger } from '../log.js';
 import { staticSecrets } from '../secrets/secrets.js';
 import type { NewTranscriptEntry } from '../store/transcripts.js';
 import { AgentAction, previousFailure, runAgent } from './agent.js';
+import { policyInstructions } from './agent-policy.js';
 import { MAX_RESULT_BYTES, readAgentResult, resultInstructions } from './agent-result.js';
 import { testContext } from './testing.js';
 import {
@@ -354,9 +355,24 @@ describe('runAgent', () => {
     expect(transcript[7]?.data).toMatchObject({ status: 'done', summary: 'edited (y/n)' });
     expect(transcript.every((e) => e.run_id === 'run_test')).toBe(true);
     expect(seen).toHaveLength(1);
-    expect(seen[0]).toContain('You are careful.\n\nChange the banner\n\n');
-    expect(seen[0]).toContain(resultInstructions('RESULT.json', undefined));
-    expect(agents.opened[0]).toMatchObject({ cwd: ws, tools: [] });
+    expect(seen[0]).toBe(
+      [
+        'You are careful.',
+        'Change the banner',
+        policyInstructions({
+          tools: ['read', 'edit', 'execute'],
+          bashAllow: ['npm run build'],
+          unaskedExecute: 'judge',
+        }),
+        resultInstructions('RESULT.json', undefined),
+      ].join('\n\n'),
+    );
+    // The supervisor opens the session without the tools of every kind not granted.
+    expect(agents.opened[0]).toMatchObject({
+      cwd: ws,
+      tools: [],
+      granted: ['read', 'edit', 'execute'],
+    });
     expect(llm.turns).toEqual([
       expect.objectContaining({
         turn: {

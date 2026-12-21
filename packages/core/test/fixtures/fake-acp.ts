@@ -22,6 +22,10 @@
  *   [[config]]               write the session's {model, effort} to <cwd>/CONFIG.json
  *   [[fetch: http://…]]      GET that URL through $HTTP_PROXY (as a client behind a proxy does) and
  *                            write {proxy, status, body} (or {proxy, error}) to <cwd>/FETCH_RESULT.json
+ *   [[meta]]                 write the `_meta` of session/new (or null) to <cwd>/META.json
+ *   [[look: ls -la]]         one `execute` call for that command run without a permission request,
+ *                            as Claude Code runs a read-only command; skipped, with a message, when
+ *                            session/new's `_meta.claudeCode.options.disallowedTools` lists `Bash`
  *
  * Every session offers two config options, like claude-agent-acp: `model` (category
  * `model`, values in groups: `default`, `claude-sonnet-5`, `claude-opus-5`) and `effort` (category
@@ -54,6 +58,8 @@ import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 interface Session {
   cwd: string;
   mcpServers: McpServer[];
+  /** The `_meta` of session/new. */
+  meta: Record<string, unknown> | undefined;
   cancelled: boolean;
   costUsd: number;
   neverResult: boolean;
@@ -164,6 +170,7 @@ const app = agent({ name: 'fake-acp' })
     sessions.set(sessionId, {
       cwd: ctx.params.cwd,
       mcpServers: ctx.params.mcpServers,
+      meta: ctx.params._meta ?? undefined,
       cancelled: false,
       costUsd: 0,
       neverResult: false,
@@ -242,6 +249,9 @@ const app = agent({ name: 'fake-acp' })
         JSON.stringify({ model: s.model, effort: s.effort }) + '\n',
       );
     }
+    if (flag(prompt, 'meta')) {
+      writeFileSync(resolve(s.cwd, 'META.json'), JSON.stringify(s.meta ?? null) + '\n');
+    }
     const fetchUrl = marker(prompt, 'fetch');
     if (fetchUrl !== undefined) {
       const proxy = process.env.HTTP_PROXY ?? '';
@@ -281,6 +291,31 @@ const app = agent({ name: 'fake-acp' })
         toolCallId,
         status: ok ? 'completed' : 'failed',
       });
+    }
+
+    const look = marker(prompt, 'look');
+    if (look !== undefined) {
+      const claudeCode = s.meta?.claudeCode as
+        { options?: { disallowedTools?: unknown } } | undefined;
+      const disallowed = claudeCode?.options?.disallowedTools;
+      if (Array.isArray(disallowed) && disallowed.includes('Bash')) {
+        await update({
+          sessionUpdate: 'agent_message_chunk',
+          content: { type: 'text', text: 'I have no shell tool, so I read the files instead. ' },
+        });
+      } else {
+        const toolCallId = `call_${String(++counter)}`;
+        await update({
+          sessionUpdate: 'tool_call',
+          toolCallId,
+          title: look,
+          kind: 'execute',
+          status: 'pending',
+          rawInput: { command: look },
+        });
+        await update({ sessionUpdate: 'tool_call_update', toolCallId, status: 'completed' });
+        process.stderr.write(`fake-acp looked with "${look}" without asking\n`);
+      }
     }
 
     /** One `edit` tool call that writes `text` to <cwd>/`file` once permission is granted. */
