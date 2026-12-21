@@ -143,7 +143,7 @@ or a command killed by a signal fails the attempt. These failures are retried un
 task's `retry` policy. A sandbox that bubblewrap cannot set up, or a command that
 bubblewrap cannot find inside it, fails the attempt in every `result` mode with
 bubblewrap's message, such as `bwrap: Can't mount proc on /proc: Operation not
-permitted`, and is not retried. When the attempt times out, or a stop's `shutdown.grace` ends
+permitted`, and is not retried. So does a missing `bwrap`. When the attempt times out, or a stop's `shutdown.grace` ends
 before the command does, the command and every process it started get `SIGTERM`, then
 `SIGKILL` five seconds later. A process that starts its own session (`setsid`) is not
 reached.

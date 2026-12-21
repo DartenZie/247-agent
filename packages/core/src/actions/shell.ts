@@ -212,6 +212,11 @@ export async function runShell(action: unknown, ctx: ActionContext): Promise<Jso
       proc.signal === undefined
         ? (proc.originalMessage ?? proc.shortMessage ?? 'process failed to start')
         : `killed by ${proc.signal}`;
+    if (sandboxed && proc.signal === undefined) {
+      // In a sandbox the spawn is bwrap's own (cwd travels as --chdir): not installed, not
+      // executable. No sandbox started, and a retry finds the same host.
+      throw new SandboxStartError(`bwrap could not be started: ${why}`);
+    }
     throw new ShellError(withTail(why, proc.stderr), undefined, proc.stderr, proc.signal);
   }
   if (sandboxed && sandboxExitCode(proc.stdio[SANDBOX_STATUS_FD] ?? '') === undefined) {

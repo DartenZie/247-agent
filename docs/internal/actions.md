@@ -126,8 +126,10 @@ closes the descriptor inside the sandbox, so the command cannot forge a record.
 `sandboxExitCode()` (`actions/sandbox.ts`) reads the record. When bwrap exited without
 one, the runner throws `SandboxStartError`, a `NonRetryableError`, with bwrap's exit
 code and the tail of stderr (bwrap's alone, the command never ran), in every `result`
-mode, after it has handed stdout and stderr to `ctx.output`. An abort and a signal that
-killed bwrap itself are checked first and keep their own errors. A `post` gate wraps it
+mode, after it has handed stdout and stderr to `ctx.output`. A bwrap that cannot be
+spawned at all (not installed, not executable) is a `SandboxStartError` too: in a sandbox
+the runner's spawn is bwrap's alone, since `cwd` travels as `--chdir`. An abort and a
+signal that killed bwrap itself are checked first and keep their own errors. A `post` gate wraps it
 with the gate's label and keeps it non-retryable: another agent turn cannot fix the host.
 Every path through `runShell` is covered: a `shell` action, a `sequence` step, a `post`
 gate and `oa dry-run`. The option exists since bubblewrap 0.3.2; Debian 13 ships

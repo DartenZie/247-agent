@@ -132,6 +132,18 @@ describe('runShell in a sandbox that does not start (#359)', () => {
     });
   }
 
+  it('fails without a retry when bwrap itself cannot be spawned', async () => {
+    const c = testContext({
+      signal: new AbortController().signal,
+      sandbox: bwrapDefault,
+      childEnv: { PATH: '/nonexistent/oa-test-359' },
+    });
+    const err = await run({ cmd: ['true'], result: 'exit_code' }, c).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(SandboxStartError);
+    expect(isRetryable(err)).toBe(false);
+    expect((err as Error).message).toMatch(/^bwrap could not be started: .*ENOENT/);
+  });
+
   it('returns exit code 1 of a command that ran, as without a sandbox', async () => {
     await expect(run({ cmd: ['sh', '-c', 'exit 1'], result: 'exit_code' }, fake())).resolves.toBe(
       1,
