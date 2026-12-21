@@ -39,7 +39,7 @@ import {
   Workspace,
   type WorkspaceHandle,
 } from './agent-workspace.js';
-import { runShell, ShellError } from './shell.js';
+import { runShell, SandboxStartError, ShellError } from './shell.js';
 import { NonRetryableError, withScope, type ActionContext } from './types.js';
 
 const NAME = /^[a-z][a-z0-9_-]*$/;
@@ -487,6 +487,10 @@ async function runPostGates(
         // Retryable: `retry` repeats the run in a fresh workspace with this error (and the
         // gate's stderr tail) in the prompt, so the agent can fix what the gate caught.
         throw new Error(`${label} failed: ${err.message}`, { cause: err });
+      }
+      if (err instanceof SandboxStartError) {
+        // Not retried: the gate never ran, and another agent turn would not change that.
+        throw new NonRetryableError(`${label} failed: ${err.message}`, { cause: err });
       }
       throw err;
     }

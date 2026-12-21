@@ -4,8 +4,8 @@ import { z } from 'zod';
 import { errorMessage } from '../errors.js';
 import { killGroup } from '../process-group.js';
 import type { JsonValue } from '../store/types.js';
-import { buildSandboxArgv, Sandbox } from './sandbox.js';
-import type { ActionContext, ProcessLost } from './types.js';
+import { buildSandboxArgv, Sandbox, SANDBOX_STATUS_FD, sandboxExitCode } from './sandbox.js';
+import { type ActionContext, NonRetryableError, type ProcessLost } from './types.js';
 
 /**
  * docs/internal/actions.md. `cmd`, `cwd`, `env` and `stdin` take `${…}` templates; `cmd`, `cwd`
@@ -63,6 +63,20 @@ export class ShellError extends Error implements ProcessLost {
   }
 }
 
+/**
+ * bubblewrap could not set the sandbox up or could not execute the command in it, so the
+ * command never ran: told apart from the command's own exit by bwrap's status channel
+ * (`--json-status-fd`, `sandboxExitCode`), never by what stderr says. Fails the run in every
+ * `result` mode and is not retried: the host or the unit stops bwrap, and a retry meets
+ * the same refusal (docs/internal/actions.md).
+ */
+export class SandboxStartError extends NonRetryableError {
+  constructor(message: string) {
+    super(message);
+    this.name = 'SandboxStartError';
+  }
+}
+
 function tail(text: string): string {
   const t = text.trimEnd();
   return t.length <= ERROR_TAIL ? t : '…' + t.slice(-ERROR_TAIL);
@@ -82,8 +96,9 @@ function abortReason(signal: AbortSignal): Error {
  * `text_stdout` (trailing newline removed), `json_stdout` (parsed; invalid JSON fails the
  * run) or `exit_code` (the number; a non-zero exit is then a result, not a failure).
  * In the other modes a non-zero exit, a signal or a spawn error fails the run with the
- * exit code and the tail of stderr. Aborting `ctx.signal` kills the process and
- * everything it started.
+ * exit code and the tail of stderr. In bwrap, a sandbox that did not start the command
+ * fails it in every mode (`SandboxStartError`). Aborting `ctx.signal` kills the process
+ * and everything it started.
  */
 export async function runShell(action: unknown, ctx: ActionContext): Promise<JsonValue> {
   const cfg = ShellAction.parse(action);
@@ -120,6 +135,7 @@ export async function runShell(action: unknown, ctx: ActionContext): Promise<Jso
           writable: cwd,
           env: env ?? {},
           host: ctx.sandboxHost,
+          statusFd: SANDBOX_STATUS_FD,
         }),
         env: baseEnv,
       }
@@ -137,6 +153,8 @@ export async function runShell(action: unknown, ctx: ActionContext): Promise<Jso
     // that holds stdout open would otherwise keep the step, and its slots, running (#16).
     detached: true,
     ...(input === undefined ? {} : { input }),
+    // bwrap's status channel (`SANDBOX_STATUS_FD`), read like stdout.
+    ...(sandboxed ? { stdio: ['pipe', 'pipe', 'pipe', 'pipe'] as const } : {}),
     maxBuffer: MAX_BUFFER,
     reject: false,
     stripFinalNewline: false,
@@ -194,6 +212,15 @@ export async function runShell(action: unknown, ctx: ActionContext): Promise<Jso
         ? (proc.originalMessage ?? proc.shortMessage ?? 'process failed to start')
         : `killed by ${proc.signal}`;
     throw new ShellError(withTail(why, proc.stderr), undefined, proc.stderr, proc.signal);
+  }
+  if (sandboxed && sandboxExitCode(proc.stdio[SANDBOX_STATUS_FD] ?? '') === undefined) {
+    // bwrap exited without the command having run: its stderr is bwrap's alone.
+    throw new SandboxStartError(
+      withTail(
+        `the sandbox did not start the command (bwrap exited with code ${String(proc.exitCode)})`,
+        proc.stderr,
+      ),
+    );
   }
   if (cfg.result === 'exit_code') {
     return proc.exitCode;

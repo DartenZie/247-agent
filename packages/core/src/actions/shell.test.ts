@@ -3,9 +3,9 @@ import { afterEach, describe, expect, it } from 'vitest';
 
 import type { JsonValue } from '../store/types.js';
 import type { SandboxConfig } from './sandbox.js';
-import { runShell, ShellAction, ShellError } from './shell.js';
+import { runShell, SandboxStartError, ShellAction, ShellError } from './shell.js';
 import { testContext } from './testing.js';
-import type { ActionContext } from './types.js';
+import { type ActionContext, isRetryable } from './types.js';
 
 function ctx(signal: AbortSignal = new AbortController().signal): ActionContext {
   return testContext({ signal });
@@ -69,6 +69,91 @@ describe('runShell with sandbox: bwrap', () => {
   it('runs unsandboxed with sandbox: none even when the context has a default', async () => {
     const c = testContext({ signal: new AbortController().signal, sandbox: bwrapDefault });
     await expect(run({ cmd: ['sh', '-c', 'echo ok'], sandbox: 'none' }, c)).resolves.toBe('ok');
+  });
+
+  // Against the real bubblewrap: its status channel tells a command that ran from a
+  // sandbox that never started (#359).
+  it.skipIf(!hasBwrap)('returns the command exit code through the status channel', async () => {
+    await expect(
+      run({
+        cmd: ['sh', '-c', 'echo "bwrap: not me" >&2; exit 3'],
+        result: 'exit_code',
+        sandbox: 'bwrap',
+      }),
+    ).resolves.toBe(3);
+    await expect(run({ cmd: ['true'], result: 'exit_code', sandbox: 'bwrap' })).resolves.toBe(0);
+  });
+
+  it.skipIf(!hasBwrap)('fails, not returns 1, when bwrap cannot set the sandbox up', async () => {
+    const err = await run({
+      cmd: ['true'],
+      result: 'exit_code',
+      sandbox: { backend: 'bwrap', ro_binds: ['/nonexistent/oa-test-359'] },
+    }).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(SandboxStartError);
+    expect(isRetryable(err)).toBe(false);
+    expect(String(err)).toMatch(/bwrap: .*\/nonexistent\/oa-test-359/);
+  });
+
+  it.skipIf(!hasBwrap)('fails when the command cannot be executed in the sandbox', async () => {
+    const err = await run({
+      cmd: ['/nonexistent/oa-test-359'],
+      result: 'exit_code',
+      sandbox: 'bwrap',
+    }).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(SandboxStartError);
+    expect(String(err)).toMatch(/bwrap: execvp \/nonexistent\/oa-test-359/);
+  });
+});
+
+describe('runShell in a sandbox that does not start (#359)', () => {
+  const BIN = new URL('../../test/fixtures/bin', import.meta.url).pathname;
+  /** The fake bwrap first on PATH; with `fail`, it fails as bwrap under the unit option does. */
+  const fake = (fail?: string): ActionContext =>
+    testContext({
+      signal: new AbortController().signal,
+      sandbox: bwrapDefault,
+      childEnv: {
+        PATH: `${BIN}:${process.env.PATH ?? ''}`,
+        ...(fail === undefined ? {} : { FAKE_BWRAP_FAIL: fail }),
+      },
+    });
+  const PROC = "Can't mount proc on /proc: Operation not permitted";
+
+  for (const result of ['exit_code', 'text_stdout', 'json_stdout'] as const) {
+    it(`fails the run with bwrap's message, not retried, for result: ${result}`, async () => {
+      const err = await run({ cmd: ['true'], result }, fake(PROC)).catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(SandboxStartError);
+      expect(err).not.toBeInstanceOf(ShellError);
+      expect(isRetryable(err)).toBe(false);
+      expect((err as Error).message).toBe(
+        `the sandbox did not start the command (bwrap exited with code 1): bwrap: ${PROC}`,
+      );
+    });
+  }
+
+  it('returns exit code 1 of a command that ran, as without a sandbox', async () => {
+    await expect(run({ cmd: ['sh', '-c', 'exit 1'], result: 'exit_code' }, fake())).resolves.toBe(
+      1,
+    );
+  });
+
+  it('is not fooled by a command that prints what bwrap would', async () => {
+    const cmd = ['sh', '-c', `echo "bwrap: ${PROC}" >&2; exit 1`];
+    await expect(run({ cmd, result: 'exit_code' }, fake())).resolves.toBe(1);
+    const err = await run({ cmd }, fake()).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(ShellError);
+    expect(isRetryable(err)).toBe(true);
+  });
+
+  it('hands what bwrap printed to ctx.output', async () => {
+    const written: string[] = [];
+    const c = {
+      ...fake(PROC),
+      output: { write: (stream: string, text: string) => written.push(`${stream}:${text}`) },
+    };
+    await expect(run({ cmd: ['true'] }, c)).rejects.toThrow(SandboxStartError);
+    expect(written).toEqual([`stderr:bwrap: ${PROC}\n`]);
   });
 });
 

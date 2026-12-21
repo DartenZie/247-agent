@@ -1,11 +1,12 @@
 import { execaSync } from 'execa';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 
 import type { ConnectorConfig } from '../config/connector.js';
 import type { TaskConfig } from '../config/schema.js';
 import {
   buildSandboxArgv,
   type PathProbe,
+  SANDBOX_STATUS_FD,
   type SandboxArgvOptions,
   type SandboxConfig,
   type SandboxHost,
@@ -75,6 +76,7 @@ describe('probeBwrap', () => {
         host,
         hostEnv,
         probe: paths,
+        statusFd: SANDBOX_STATUS_FD,
       }),
     ]);
     const argv = seen[0] ?? [];
@@ -112,6 +114,7 @@ describe('probeBwrap', () => {
       hostEnv,
       net: { proxySocket: '/run/247-agent/core.sock.net/1.sock', execPath: '/usr/bin/node' },
       probe: paths,
+      statusFd: 3,
     };
     const built = flags(buildSandboxArgv(everything));
     const probed = new Set([
@@ -303,5 +306,38 @@ describe('probeBwrap on a real bwrap', () => {
   it.skipIf(!hasBwrap)('starts the sandbox, with and without its own network', async () => {
     await expect(probeBwrap()).resolves.toEqual({ ok: true });
     await expect(probeBwrap({ net: true })).resolves.toEqual({ ok: true });
+  });
+});
+
+describe('probeBwrap spawning bwrap itself', () => {
+  const BIN = new URL('../../test/fixtures/bin', import.meta.url).pathname;
+  const saved = { PATH: process.env.PATH, FAKE_BWRAP_FAIL: process.env.FAKE_BWRAP_FAIL };
+  afterEach(() => {
+    process.env.PATH = saved.PATH;
+    if (saved.FAKE_BWRAP_FAIL === undefined) {
+      delete process.env.FAKE_BWRAP_FAIL;
+    } else {
+      process.env.FAKE_BWRAP_FAIL = saved.FAKE_BWRAP_FAIL;
+    }
+  });
+
+  it('opens the status channel the argv names and passes on a sandbox that starts', async () => {
+    process.env.PATH = `${BIN}:${saved.PATH ?? ''}`;
+    await expect(probeBwrap({ readSysctl: noSysctl })).resolves.toEqual({ ok: true });
+  });
+
+  it("reports bwrap's message when the sandbox does not start", async () => {
+    process.env.PATH = `${BIN}:${saved.PATH ?? ''}`;
+    process.env.FAKE_BWRAP_FAIL = "Can't mount proc on /proc: Operation not permitted";
+    const result = await probeBwrap({ readSysctl: noSysctl });
+    expect(!result.ok && result.cause).toMatch(
+      /bwrap: Can't mount proc on \/proc: Operation not permitted.*ProtectKernelTunables/,
+    );
+  });
+
+  it('names a missing bwrap', async () => {
+    process.env.PATH = '/nonexistent';
+    const result = await probeBwrap({ readSysctl: noSysctl });
+    expect(!result.ok && result.cause).toMatch(/bwrap is not installed/);
   });
 });

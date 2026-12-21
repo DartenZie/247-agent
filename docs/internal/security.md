@@ -43,14 +43,18 @@ reload (`actions/bwrap-probe.ts`) and logs `core.sandbox_unavailable` with bwrap
 message and the likely cause; it warns rather than fails, since the rest of the config
 still works. The probe's argv is `buildSandboxArgv` itself for a step without `cwd` on
 this host (`bwrapProbeArgv`: the host's binds and masks, `--proc`, `--dev`, `--tmpfs`,
-plus `--unshare-net` when an agent sandbox has `network`), because a hand-written argv
+the status channel `--json-status-fd` on a pipe it opens, plus `--unshare-net` when an
+agent sandbox has `network`), because a hand-written argv
 drifts from the real one, and a probe without `--proc` passes under
 `ProtectKernelTunables=yes` where every sandbox fails. A test in
 `bwrap-probe.test.ts` builds an argv with every builder option set and fails on a flag
 the probe does not exercise; `--bind` is exempt, being `--ro-bind` without the read-only
 remount. The systemd rig (`scripts/linux-test.sh --systemd=always`) starts the daemon
 under `ProtectKernelTunables=yes` and `RestrictSUIDSGID=yes` and requires the warning and
-the run's error to carry bwrap's message. Paths a sandboxed step writes to still need
+the run's error to carry bwrap's message, for a step with `result: exit_code` too. A
+step whose sandbox does not start fails in every `result` mode and is not retried; bwrap's
+status channel, not its stderr, tells that from the command's own exit
+([`actions.md`](actions.md#a-sandbox-that-does-not-start)). Paths a sandboxed step writes to still need
 `ReadWritePaths=`, because the sandbox lives inside the unit's mount namespace.
 
 ## Secrets

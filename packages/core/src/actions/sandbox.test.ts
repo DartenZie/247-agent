@@ -9,6 +9,7 @@ import {
   type PathProbe,
   Sandbox,
   SANDBOX_DEFAULT_CWD,
+  sandboxExitCode,
   sandboxHost,
 } from './sandbox.js';
 
@@ -263,6 +264,56 @@ describe('buildSandboxArgv', () => {
     expect(argv).not.toContain('/run/247-agent');
     expect(argv).not.toContain('/nonexistent');
     expect(argv).not.toContain('/missing/node');
+  });
+});
+
+describe('the bwrap status channel', () => {
+  it('asks bwrap for it on the descriptor given, before any mount', () => {
+    const argv = buildSandboxArgv({
+      sandbox: bwrap,
+      cmd: ['true'],
+      writable: undefined,
+      env: {},
+      probe,
+      statusFd: 3,
+    });
+    expect(argv.slice(0, 7)).toEqual([
+      'bwrap',
+      '--unshare-pid',
+      '--unshare-ipc',
+      '--die-with-parent',
+      '--new-session',
+      '--json-status-fd',
+      '3',
+    ]);
+    const without = buildSandboxArgv({
+      sandbox: bwrap,
+      cmd: ['true'],
+      writable: undefined,
+      env: {},
+      probe,
+    });
+    expect(without).not.toContain('--json-status-fd');
+  });
+
+  it('reads the exit code of a command that ran, as bubblewrap 0.12.0 writes it', () => {
+    const ran =
+      '{ "child-pid": 4187, "cgroup-namespace": 4026531835, "ipc-namespace": 4026532481, "mnt-namespace": 4026532479, "net-namespace": 4026531840, "pid-namespace": 4026532482, "uts-namespace": 4026532480 }\n' +
+      '{ "exit-code": 3 }\n';
+    expect(sandboxExitCode(ran)).toBe(3);
+    expect(sandboxExitCode('{ "exit-code": 0 }\n')).toBe(0);
+  });
+
+  it('finds no exit code when the sandbox never started the command', () => {
+    // A failed mount: bwrap wrote the child's pid, then the child died before the exec.
+    expect(sandboxExitCode('{ "child-pid": 4187 }\n')).toBeUndefined();
+    // A refused namespace, a bwrap that could not be spawned: nothing at all.
+    expect(sandboxExitCode('')).toBeUndefined();
+  });
+
+  it('skips lines and members it does not know', () => {
+    expect(sandboxExitCode('garbage\n{ "later": true }\n{ "exit-code": "1" }\n')).toBeUndefined();
+    expect(sandboxExitCode('[1]\nnull\n{ "exit-code": 5, "extra": 1 }')).toBe(5);
   });
 });
 

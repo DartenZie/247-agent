@@ -7,9 +7,16 @@
  * network proxy socket, `/dev/null` over a protected file) cannot be mounted, so the
  * command is given the source wherever it names the destination. No isolation happens: it proves the daemon
  * builds and applies the right argv, not that bwrap works.
+ *
+ * `--json-status-fd` is honoured as bubblewrap 0.12.0 does it: `{ "child-pid": … }` once the
+ * command is spawned and `{ "exit-code": … }` when it ends, none of it when the command
+ * never starts. With `FAKE_BWRAP_FAIL` in its own environment it plays a sandbox whose
+ * setup fails after the clone, as under `ProtectKernelTunables=yes`: the `child-pid` line,
+ * then `bwrap: <FAKE_BWRAP_FAIL>` on stderr and exit status 1, without running the command.
  */
 import { spawn } from 'node:child_process';
-import { appendFileSync } from 'node:fs';
+import { appendFileSync, closeSync, writeSync } from 'node:fs';
+import { constants } from 'node:os';
 
 /** bwrap options with their arity (arguments after the flag). */
 const ARITY: Record<string, number> = {
@@ -27,6 +34,7 @@ const ARITY: Record<string, number> = {
   '--dev': 1,
   '--tmpfs': 1,
   '--chdir': 1,
+  '--json-status-fd': 1,
 };
 
 const argv = process.argv.slice(2);
@@ -34,6 +42,7 @@ let env: Record<string, string> = Object.fromEntries(
   Object.entries(process.env).filter((e): e is [string, string] => e[1] !== undefined),
 );
 let cwd: string | undefined;
+let statusFd: number | undefined;
 /** Destination → source of the binds that move a path. */
 const moved = new Map<string, string>();
 let i = 0;
@@ -55,6 +64,9 @@ while (i < argv.length && argv[i] !== '--') {
     case '--chdir':
       cwd = args[0];
       break;
+    case '--json-status-fd':
+      statusFd = Number(args[0]);
+      break;
     case '--ro-bind':
     case '--bind':
       if (args[0] !== args[1]) {
@@ -75,6 +87,18 @@ const logFile = process.env.FAKE_BWRAP_LOG;
 if (logFile !== undefined && logFile !== '') {
   appendFileSync(logFile, JSON.stringify(argv) + '\n');
 }
+/** One line of the status channel, as bwrap writes it. */
+const status = (record: Record<string, number>): void => {
+  if (statusFd !== undefined) {
+    writeSync(statusFd, JSON.stringify(record) + '\n');
+  }
+};
+const fail = process.env.FAKE_BWRAP_FAIL;
+if (fail !== undefined && fail !== '') {
+  status({ 'child-pid': process.pid + 1 });
+  process.stderr.write(`bwrap: ${fail}\n`);
+  process.exit(1);
+}
 const [file, ...rest] = command as [string, ...string[]];
 const child = spawn(file, rest, { env, ...(cwd === undefined ? {} : { cwd }), stdio: 'inherit' });
 for (const sig of ['SIGTERM', 'SIGINT'] as const) {
@@ -82,11 +106,19 @@ for (const sig of ['SIGTERM', 'SIGINT'] as const) {
     child.kill(sig);
   });
 }
+child.on('spawn', () => {
+  status({ 'child-pid': child.pid ?? 0 });
+});
 child.on('error', (err) => {
-  process.stderr.write(`fake-bwrap: ${err.message}\n`);
-  process.exit(127);
+  // As bwrap's execvp failure: exit status 1 and no exit-code record.
+  process.stderr.write(`bwrap: execvp ${file}: ${err.message}\n`);
+  process.exit(1);
 });
 child.on('exit', (code, signal) => {
+  status({ 'exit-code': code ?? 128 + (signal === null ? 0 : constants.signals[signal]) });
+  if (statusFd !== undefined) {
+    closeSync(statusFd);
+  }
   if (signal !== null) {
     process.kill(process.pid, signal);
     return;
