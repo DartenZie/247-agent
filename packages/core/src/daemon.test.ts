@@ -426,6 +426,39 @@ describe('startDaemon', () => {
     expect(daemon.core.config().tasks.map((t) => t.name)).toEqual(['ok']);
   });
 
+  it('refuses a reload of a file that is not valid YAML without quoting it (#341)', async () => {
+    const canary = 'canary-value-123';
+    writeFileSync(join(dir, 'keys.yaml'), `api_key: ${canary}: [oops\n`, { mode: 0o600 });
+    const refused = async (agentYaml: string, message: RegExp) => {
+      writeFileSync(join(dir, 'agent.yaml'), `db: state.db\nsocket: core.sock\n${agentYaml}\n`);
+      // SIGHUP and `oa reload` both end in daemon.reload(); the API serves its report.
+      const report = await api.reload();
+      expect(report.ok).toBe(false);
+      expect(report.files.filter((f) => !f.ok)).toEqual([
+        expect.objectContaining({
+          file: join(dir, 'keys.yaml'),
+          issues: [expect.objectContaining({ message: expect.stringMatching(message) as string })],
+        }),
+      ]);
+      expect(JSON.stringify(report)).not.toContain(canary);
+    };
+    await refused('tasks: keys.yaml', /^YAML syntax error at line 1, column 10: /);
+    await refused(
+      'connectors: [keys.yaml]',
+      /^cannot read manifest: YAML syntax error at line 1, column 10: /,
+    );
+    // One error line per refusal: core.config_invalid for the tasks, daemon.reload_invalid
+    // for the manifest.
+    expect(
+      lines.filter((l) => l.level === 'error' && typeof l.issue === 'string').map((l) => l.issue),
+    ).toEqual([
+      expect.stringMatching(/^YAML syntax error at line 1, column 10/),
+      expect.stringMatching(/^cannot read manifest: YAML syntax error at line 1, column 10/),
+    ]);
+    expect(JSON.stringify(lines)).not.toContain(canary);
+    expect(daemon.core.config().tasks).toHaveLength(3);
+  });
+
   it.skipIf(process.getuid?.() === 0)(
     'refuses a reload that cannot read tasks.d and keeps the previous config (#17)',
     async () => {

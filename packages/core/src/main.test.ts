@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import {
   appendFileSync,
   chmodSync,
@@ -278,4 +278,33 @@ describe('247-agent-core on SIGTERM (#348)', () => {
     expect(daemon.log()).not.toContain('"daemon.stopped"');
     await until(() => !alive(connector), 'the connector to be killed', 5000);
   }, 30_000);
+});
+
+describe('247-agent-core on a config file that is not valid YAML (#341)', () => {
+  it("refuses to start, naming the file, line and column of the issue's file, never its content", () => {
+    dir = mkdtempSync(join(tmpdir(), 'oa-'));
+    const canary = 'canary-value-123';
+    writeFileSync(join(dir, 'keys.yaml'), `api_key: ${canary}: [oops\n`, { mode: 0o600 });
+    writeFileSync(
+      join(dir, 'agent.yaml'),
+      'db: x.db\nsocket: c.sock\ntasks: keys.yaml\nsecrets: { backend: file, path: keys.yaml }\n',
+    );
+    const run = (config: string) =>
+      spawnSync(process.execPath, [MAIN, '--config', join(dir ?? '', config)], {
+        env: { ...process.env, OA_HOME: dir, NOTIFY_SOCKET: '' },
+        encoding: 'utf8',
+        timeout: 20_000,
+      });
+    const tasks = run('agent.yaml');
+    expect(tasks.status).not.toBe(0);
+    expect(tasks.stdout + tasks.stderr).toMatch(
+      /keys\.yaml: YAML syntax error at line 1, column 10/,
+    );
+    expect(tasks.stdout + tasks.stderr).not.toContain(canary);
+    // The secrets file named as agent.yaml itself.
+    const agent = run('keys.yaml');
+    expect(agent.status).not.toBe(0);
+    expect(agent.stdout + agent.stderr).toMatch(/YAML syntax error at line 1, column 10/);
+    expect(agent.stdout + agent.stderr).not.toContain(canary);
+  });
 });

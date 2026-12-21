@@ -12,6 +12,7 @@ import {
   systemBlocks,
   tailText,
   turnMessages,
+  windowBounds,
   windowStart,
 } from './chat-window.js';
 
@@ -99,6 +100,31 @@ describe('windowStart', () => {
     // Too small for the tool result: the window skips forward to the next person.
     expect(windowStart(list, 700)).toBe(list[3]?.id);
     expect(windowStart(list, 1)).toBe(list[5]?.id);
+  });
+});
+
+describe('windowBounds (#346)', () => {
+  it('bounds the window by the newest entries after the summary', () => {
+    const list = [person('one'), entry({ role: 'assistant', kind: 'reply', text: 'ok' })];
+    expect(windowBounds(list, 0, 1_000_000)).toEqual({ from: list[0]?.id, upto: list[1]?.id });
+  });
+
+  it('starts an empty window after the summary, so no earlier entry follows the tail', () => {
+    // The stored state of the issue: a message, two answers, then a reset past all three.
+    const said = [
+      person('hello'),
+      entry({ role: 'assistant', kind: 'reply', text: 'answer 1', content: { final: true } }),
+      entry({ role: 'assistant', kind: 'reply', text: 'answer 2', content: { final: true } }),
+    ];
+    const upto = said.at(-1)?.id ?? 0;
+    const bounds = windowBounds([], upto, 1_000_000);
+    expect(bounds).toEqual({ from: upto + 1, upto });
+    // What the runner reads for the call: every entry from `from` on, here none of them.
+    const read = said.filter((e) => e.id >= bounds.from);
+    const msgs = turnMessages(read, { ...bounds, tail: '{"from":"context"}' });
+    expect(msgs.map((m) => m.role)).toEqual(['user']);
+    // A conversation with no entry at all.
+    expect(windowBounds([], 0, 1_000_000)).toEqual({ from: 1, upto: 0 });
   });
 });
 

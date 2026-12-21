@@ -663,6 +663,9 @@ describe('the conversations port', () => {
     if (r.status === 'read') {
       return { absorbed_by: r.by };
     }
+    if (r.status === 'duplicate') {
+      return { duplicate: r.entry.id };
+    }
     if (r.status === 'busy') {
       onBusy(r.holder);
       return ctx.suspend(

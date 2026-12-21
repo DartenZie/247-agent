@@ -1,6 +1,5 @@
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 
-import { parse as parseYaml } from 'yaml';
 import { z } from 'zod';
 
 import { AgentSandbox } from '../actions/sandbox.js';
@@ -10,6 +9,7 @@ import { TOOL_KINDS } from '../connectors/acp-types.js';
 import { PollerConfig } from '../connectors/poller.js';
 import { errorMessage } from '../errors.js';
 import { collectTemplateRefs } from '../expr/template.js';
+import { parseYamlText } from '../parse-text.js';
 import { timerDuration } from './duration.js';
 import { issuesFromZod, type ConfigIssue } from './load.js';
 import { validateEventType } from './validators.js';
@@ -374,7 +374,7 @@ export function parseManifest(doc: unknown, file: string): ConnectorLoadResult {
 export function loadManifestFile(path: string): ConnectorLoadResult {
   let doc: unknown;
   try {
-    doc = parseYaml(readConfigText(path));
+    doc = parseYamlText(readConfigText(path));
   } catch (err) {
     const message = errorMessage(err);
     return {

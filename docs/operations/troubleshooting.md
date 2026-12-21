@@ -34,6 +34,7 @@ read the run with `oa runs show`, read the log lines that share its `run_id`, fi
 
 | Symptom | Cause | Fix |
 |---|---|---|
+| `<file>: YAML syntax error at line 3, column 10: <what is wrong>` (or `JSON syntax error`) | the file does not parse. The message gives the place only and never quotes the file, because the file may hold secrets | open the file at that line and column; a value with `: ` in it needs quotes. Check that the path names the file you meant |
 | `secret "x" is not set (OA_SECRET_X)` | the `env` backend has no such variable | set `<prefix><NAME>` upper-cased in the daemon's environment and restart |
 | `cannot read secrets file …: mode must be 0600 (readable by the service user only)` | the `file` backend refuses a file readable by group or others | `chmod 600` and make the service user the owner |
 | `secret "x": CREDENTIALS_DIRECTORY is not set (not started by systemd?)` | the `systemd-credentials` backend outside systemd | run under the unit, or use the `env` or `file` backend for a local daemon |
