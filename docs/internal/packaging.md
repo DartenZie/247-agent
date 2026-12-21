@@ -276,9 +276,9 @@ signing step, which writes the key file and runs `sign-release.sh`. The next ste
 the file, so no action runs while it exists; the attestation and the upload come after.
 
 Every `uses:` in `.github/workflows/` names a full 40-character commit SHA, with the
-release tag it was resolved from in a trailing comment (`actions/checkout@<sha> # v4.4.0`). A tag can be
-moved to other code, and the release job runs these actions with `contents: write` and
-the signing key in the same job; a commit cannot be moved. To update a pin, resolve the
+release tag it was resolved from in a trailing comment (`actions/checkout@<sha> #
+v4.4.0`). A tag can be moved to other code, and the release job runs these actions with
+`contents: write` and the signing key in the same job; a commit cannot be moved. To update a pin, resolve the
 new tag in the action's repository and change the SHA and the comment together:
 
 ```sh
@@ -302,7 +302,7 @@ note, so `npm run lint` passes on a machine without them; CI sets
 the code is right, disabled for that one command with the reason on the directive:
 `# shellcheck disable=SC2016 # the backquotes are literal text`. Install the tools with
 `brew install shellcheck actionlint` or from their GitHub releases. CI downloads pinned
-releases in the step before the lint and checks each against a SHA-256 in `ci.yml`
+releases in a step before the lint and checks each against a SHA-256 in `ci.yml`
 (shellcheck v0.12.0, actionlint v1.7.12). Dependabot does not update them. To update one,
 take the new asset's digest from `gh api repos/<owner>/<repo>/releases/tags/<tag> --jq
 '.assets[] | .name + " " + .digest'`, check it against the downloaded file
