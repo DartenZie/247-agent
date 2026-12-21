@@ -6,6 +6,7 @@ import { pipeline } from 'node:stream';
 
 import { errorMessage } from '../errors.js';
 import type { Logger } from '../log.js';
+import { parseJsonText } from '../parse-text.js';
 import { ApiError, route, type ApiResponse, type RouteContext } from './routes.js';
 import { socketPathProblem } from './socket-path.js';
 
@@ -97,11 +98,10 @@ export function createApiServer(opts: ApiServerOptions): ApiServer {
       let body: unknown;
       if (raw !== '') {
         try {
-          body = JSON.parse(raw) as unknown;
+          // The body may hold a secret (`PUT /v1/state`): the error never quotes it (#341).
+          body = parseJsonText(raw);
         } catch (err) {
-          throw new ApiError(400, `invalid JSON body: ${errorMessage(err)}`, undefined, {
-            cause: err,
-          });
+          throw new ApiError(400, `invalid JSON body: ${errorMessage(err)}`);
         }
       }
       response = await route(opts, { method, path: url.pathname, query: url.searchParams, body });
