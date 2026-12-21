@@ -19,9 +19,9 @@
  *   [[slow: ms]]             keep the turn going for ms, checking for session/cancel
  *   [[refuse]]               end the turn with stopReason: refusal
  *   [[crash]]                exit the process with code 3 during the turn
- *   [[fail-env: NAME,…]]     fail the prompt with a JSON-RPC error whose message quotes the values
- *                            of those variables of its own environment, as an agent that puts its
- *                            key in an error does
+ *   [[fail-env: NAME,…]]     fail the prompt with a JSON-RPC error whose message and data quote the
+ *                            values of those variables of its own environment, as an agent that
+ *                            puts its key in an error does
  *   [[raw-batch: NAME]]      write a malformed JSON-RPC batch to stdout, an array whose entries are
  *                            not objects: the value of that variable of its own environment and 1
  *   [[stray: NAME]]          write three JSON-RPC messages the client cannot use, each quoting
@@ -278,7 +278,7 @@ const app = agent({ name: 'fake-acp' })
     const failEnv = marker(prompt, 'fail-env');
     if (failEnv !== undefined) {
       const said = failEnv.split(',').map((n) => `${n}=${process.env[n.trim()] ?? ''}`);
-      throw new RequestError(-32000, `refused: ${said.join(' ')}`);
+      throw new RequestError(-32000, `refused: ${said.join(' ')}`, { said });
     }
     if (flag(prompt, 'crash')) {
       process.stderr.write('fake-acp crashing\n');

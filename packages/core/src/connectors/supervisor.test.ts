@@ -516,7 +516,7 @@ describe('ConnectorSupervisor', () => {
       'const m = JSON.parse(l);',
       'if (m.id === undefined) return;',
       "if (m.method === 'initialize') send({ jsonrpc: '2.0', id: m.id, result: { protocolVersion: m.params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: 'raw', version: '0' } } });",
-      "else send({ jsonrpc: '2.0', id: m.id, error: { code: -32000, message: 'bad token ' + process.env.API_TOKEN + ' at ' + process.env.API_URL } });",
+      "else send({ jsonrpc: '2.0', id: m.id, error: { code: -32000, message: 'bad token ' + process.env.API_TOKEN + ' at ' + process.env.API_URL, data: { token: process.env.API_TOKEN, url: process.env.API_URL } } });",
       '});',
     ].join(' ');
 
@@ -542,12 +542,18 @@ describe('ConnectorSupervisor', () => {
       expect(String(err)).not.toMatch(CANARY);
       // Still the error the client raised: the retry policy sees what it saw before.
       expect(isRetryable(err)).toBe(true);
+      expect(err).toMatchObject({ code: -32000 });
       const viaTool = await s
         .callTool('raw', 'any', {}, { signal: signal() })
         .catch((e: unknown) => e);
       expect(String(viaTool)).toMatch(/bad token \[secret:tok\] at \[env:API_URL\]$/);
       const listed = await s.listTools('raw', { signal: signal() }).catch((e: unknown) => e);
       expect(String(listed)).toMatch(/bad token \[secret:tok\] at \[env:API_URL\]$/);
+      // The error's `data`, which nothing shows, is dropped rather than kept unmasked.
+      for (const e of [err, viaTool, listed]) {
+        expect(e).toBeInstanceOf(Error);
+        expect('data' in (e as Error)).toBe(false);
+      }
     });
 
     it('replaces them in the error a health ping is answered with', async () => {
@@ -592,6 +598,8 @@ describe('ConnectorSupervisor', () => {
       })().catch((e: unknown) => e);
       session.close();
       expect(String(err)).toMatch(/refused: API_TOKEN=\[secret:tok\] API_URL=\[env:API_URL\]$/);
+      expect(err).toMatchObject({ code: -32000 });
+      expect('data' in (err as Error)).toBe(false);
     });
   });
 

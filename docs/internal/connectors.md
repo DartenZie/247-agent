@@ -143,7 +143,10 @@ port) and in the result the tool bridge hands an agent (`callTool`, its `text` c
 and a JSON-RPC error the connector answered an op, `tools/list` or a health ping with
 (`send`, `listTools`, `checkHealth`). The client's own error object
 keeps its class, changed in place by `redactError` (`secrets/redact.ts`), so the retry
-policy reads it as before. For an `acp` agent the list covers the error it answers
+policy reads it as before. Its `data` (`McpError.data`, `RequestError.data`: whatever the
+program sent along, or for an ACP answer the SDK finds malformed, the whole answer) is
+deleted, with or without a list: nothing reads or shows it, the code and the message
+stay, and a JSON-RPC error the bridge passes on to an agent cannot carry it. For an `acp` agent the list covers the error it answers
 `session/new`, `session/set_config_option` or `session/prompt` with (`connectors/acp.ts`,
 `goneOr`), and the error it answers `initialize` with (`startError`, above). Without
 it, that text would reach `run.error`, the run log and a chat's or agent's tool result

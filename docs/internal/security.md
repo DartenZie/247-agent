@@ -109,7 +109,8 @@ Where a value goes, and nowhere else:
   [`connectors.md`](connectors.md)). The same list masks the error the supervisor makes
   of a connector's answer (an op, a tool list, a health ping) and of an agent's (a
   session, a prompt), before it reaches `run.error`, the log or a tool result, and the
-  text of an `isError` result the tool bridge hands an agent; a
+  text of an `isError` result the tool bridge hands an agent. Such an error loses its
+  JSON-RPC `data` altogether, which nothing shows; a
   `managed_by: systemd` connector has no list in the daemon, so only the run's own
   secrets are masked in its op errors. This is best effort: a value the program splits
   across two lines, or transforms (base64, URL-encoding), is not recognised.
