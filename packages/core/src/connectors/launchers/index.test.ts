@@ -49,6 +49,7 @@ function request(m: ConnectorConfig, over: Partial<LaunchRequest> = {}): LaunchR
     }),
     log: createLogger({ sink: () => undefined }),
     outputLimiter: () => new OutputLimiter(),
+    redactions: () => [],
     signal: new AbortController().signal,
     wanted: () => true,
     ...over,
@@ -140,6 +141,22 @@ describe('stdioLauncher', () => {
       stdioLauncher.launch(request(manifest({ exec: ['node', '-e', 'process.exit(1)'] }))),
     ).rejects.toThrow(/^cannot start: /);
   });
+
+  it('carries what the program last wrote to stderr, redacted, in the start error (#358)', async () => {
+    const script =
+      "process.stderr.write('loading\\nbad token tok-not-real-1234 for https://example.test\\n'); process.exit(1)";
+    const err = await stdioLauncher
+      .launch(
+        request(manifest({ exec: ['node', '-e', script] }), {
+          redactions: () => [['tok-not-real-1234', '[secret:tok]']],
+        }),
+      )
+      .catch((e: unknown) => e);
+    expect(String(err)).toMatch(
+      /^Error: cannot start: .*; stderr: loading \| bad token \[secret:tok\] for https:\/\/example\.test$/,
+    );
+    expect(String(err)).not.toContain('tok-not-real-1234');
+  });
 });
 
 describe('socketLauncher', () => {
@@ -175,5 +192,24 @@ describe('AcpLauncher', () => {
     process.kill(l.pid ?? -1, 'SIGKILL');
     await expect(l.ended).resolves.toBe('process exited');
     await pool.closeAll();
+  });
+
+  it('carries what the program last wrote to stderr in the start error (#358)', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'oa-launch-'));
+    dirs.push(dir);
+    const acp = new AcpLauncher({
+      workDir: () => join(dir, 'work'),
+      sandboxHost: undefined,
+      hostEnv: { PATH: process.env.PATH ?? '' },
+      proxies: new NetProxyPool({ dir: join(dir, 'net'), metrics: new Metrics() }),
+    });
+    const script = "console.error('agent: no login found, run claude /login'); process.exit(1)";
+    await expect(
+      acp.launch(
+        request(manifest({ name: 'claude', transport: 'acp', exec: ['node', '-e', script] })),
+      ),
+    ).rejects.toThrow(
+      /^cannot start: the process exited with code 1 before completing initialize; stderr: agent: no login found, run claude \/login$/,
+    );
   });
 });

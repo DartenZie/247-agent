@@ -174,7 +174,9 @@ process. `oa validate` refuses a bind or `work_dir` covering a protected file or
 proxy sockets, a `cwd` outside every bind, and an `agent` task whose `workspace.repo`
 the sandboxed connector cannot see; a changed `work_dir` on reload respawns sandboxed
 agents. Without the `bubblewrap` package the spawn fails and the connector stays down
-with the error in `oa connector list`.
+with the error in `oa connector list`; when bwrap itself cannot set the sandbox up, that
+error ends with bwrap's message, the program's last stderr lines
+([`connectors.md`](connectors.md)).
 
 ## The network allowlist
 

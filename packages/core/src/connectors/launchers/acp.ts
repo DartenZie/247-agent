@@ -2,12 +2,18 @@ import { join } from 'node:path';
 
 import { netReachesAny } from '../../actions/sandbox-net.js';
 import { buildSandboxArgv, type SandboxHost } from '../../actions/sandbox.js';
-import { errorMessage } from '../../errors.js';
 import { mkdirPrivate } from '../../private-fs.js';
 import { AcpAgent } from '../acp.js';
 import { sandboxOf } from '../child-env.js';
 import type { NetProxy } from '../net-proxy.js';
-import { childCommand, type Launched, type Launcher, type LaunchRequest } from './index.js';
+import { LastLines } from '../output.js';
+import {
+  childCommand,
+  type Launched,
+  type Launcher,
+  type LaunchRequest,
+  startError,
+} from './index.js';
 import type { NetProxyPool } from './net-proxy-pool.js';
 import { stopProcess } from './process.js';
 
@@ -38,9 +44,13 @@ export class AcpLauncher implements Launcher {
     const { env } = childCommand(req);
     let agent: AcpAgent;
     let proxy: NetProxy | undefined;
+    const stderr = new LastLines();
+    // What the spawn ran with: bwrap's own environment for a sandboxed program.
+    let spawnEnv: Record<string, string> | undefined;
     try {
       const spawn = await this.spawnArgs(req, env);
       proxy = spawn.proxy;
+      spawnEnv = spawn.env;
       if (!req.wanted()) {
         // Stopped, killed or replaced while the proxy was opening: start nothing.
         void proxy?.close();
@@ -53,11 +63,12 @@ export class AcpLauncher implements Launcher {
         env: spawn.env,
         log: req.log,
         outputLimiter: req.outputLimiter(),
+        stderrTail: stderr,
         signal: req.signal,
       });
     } catch (err) {
       void proxy?.close();
-      throw new Error(`cannot start: ${errorMessage(err)}`, { cause: err });
+      throw await startError(err, req, stderr, spawnEnv);
     }
     // The proxy serves this process alone: it goes when the process does, however.
     const ended = agent.exited.then(() => {

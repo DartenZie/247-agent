@@ -4,7 +4,7 @@ import type { ConnectorConfig } from '../../config/connector.js';
 import { errorMessage } from '../../errors.js';
 import type { Logger } from '../../log.js';
 import type { AcpAgent } from '../acp.js';
-import type { OutputLimiter } from '../output.js';
+import type { LastLines, OutputLimiter } from '../output.js';
 
 /**
  * How the supervisor brings a connector up, by its manifest: `stdio` spawns an MCP server
@@ -30,6 +30,12 @@ export interface LaunchRequest {
   readonly log: Logger;
   /** A fresh one per process: its streams share the budget of logged lines (#91). */
   outputLimiter(): OutputLimiter;
+  /**
+   * What a start error's stderr tail must not show (`connectorRedactions`), given what
+   * else the spawn ran with (bwrap's own environment); throws when a secret cannot be
+   * resolved.
+   */
+  redactions(extraEnv?: Readonly<Record<string, string>>): readonly (readonly [string, string])[];
   /** Aborting it stops what the launch began; the launch then settles once it has exited. */
   readonly signal: AbortSignal;
   /**
@@ -82,4 +88,37 @@ export function childCommand(req: LaunchRequest): {
     throw new Error('exec is empty (a built-in connector is not spawned)');
   }
   return { command, args, env };
+}
+
+/** How long a failed start waits for the rest of the program's stderr to be read. */
+const STDERR_SETTLE_MS = 200;
+
+/**
+ * The error of a start that failed: `cannot start: <why>`, followed by `; stderr: <the
+ * last lines the program wrote to stderr>` when it wrote any (#358), so `oa connector
+ * list` names the cause, such as bwrap's message for a sandbox that cannot start. The
+ * lines are those the log showed, secret and environment values replaced and the whole
+ * cut to `START_ERROR_TAIL_CHARS` (`LastLines`). An aborted start, which the supervisor
+ * asked for, and a tail whose values cannot be resolved get none.
+ */
+export async function startError(
+  err: unknown,
+  req: LaunchRequest,
+  stderr: LastLines,
+  extraEnv?: Readonly<Record<string, string>>,
+): Promise<Error> {
+  let why = errorMessage(err);
+  if (!req.signal.aborted) {
+    await stderr.settled(STDERR_SETTLE_MS);
+    let said: string | undefined;
+    try {
+      said = stderr.text(req.redactions(extraEnv));
+    } catch {
+      said = undefined; // a secret gone since the spawn: show nothing rather than guess
+    }
+    if (said !== undefined) {
+      why += `; stderr: ${said}`;
+    }
+  }
+  return new Error(`cannot start: ${why}`, { cause: err });
 }

@@ -209,7 +209,7 @@ sandbox lives inside the service's own mount namespace; the agents' `work_dir` u
 
 While bubblewrap cannot start a sandbox, a sandboxed shell step fails with bubblewrap's
 message, whatever its `result`, and is not retried. A sandboxed agent connector stays
-`down` with the spawn error in `oa connector list`.
+`down`, and `oa connector list` shows bubblewrap's message at the end of its error.
 
 ## Changing configuration: reload or restart
 

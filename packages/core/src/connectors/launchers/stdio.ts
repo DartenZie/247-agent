@@ -1,7 +1,6 @@
-import { errorMessage } from '../../errors.js';
-import { pipeLines } from '../output.js';
+import { LastLines, pipeLines } from '../output.js';
 import { ProcessClientTransport } from '../stdio-transport.js';
-import { childCommand, type Launcher } from './index.js';
+import { childCommand, type Launcher, startError } from './index.js';
 import { connectUntil, mcpClient, mcpLaunched } from './mcp.js';
 
 /** A `stdio` connector: an MCP server spawned with the protocol on its pipes, stderr logged. */
@@ -16,11 +15,12 @@ export const stdioLauncher: Launcher = {
       ...(cwd === undefined ? {} : { cwd }),
     });
     const client = mcpClient(transport, req.log);
-    void pipeLines(transport.stderr, 'stderr', req.log, req.outputLimiter());
+    const stderr = new LastLines();
+    void pipeLines(transport.stderr, 'stderr', req.log, req.outputLimiter(), stderr);
     try {
       await connectUntil(client, transport, req.signal);
     } catch (err) {
-      throw new Error(`cannot start: ${errorMessage(err)}`, { cause: err });
+      throw await startError(err, req, stderr);
     }
     return mcpLaunched(client, transport, 'process exited');
   },

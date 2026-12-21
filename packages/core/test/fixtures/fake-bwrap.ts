@@ -11,8 +11,10 @@
  * `--json-status-fd` is honoured as bubblewrap 0.12.0 does it: `{ "child-pid": … }` once the
  * command is spawned and `{ "exit-code": … }` when it ends, none of it when the command
  * never starts. With `FAKE_BWRAP_FAIL` in its own environment it plays a sandbox whose
- * setup fails after the clone, as under `ProtectKernelTunables=yes`: the `child-pid` line,
- * then `bwrap: <FAKE_BWRAP_FAIL>` on stderr and exit status 1, without running the command.
+ * setup fails after the clone: the `child-pid` line, then `bwrap: <FAKE_BWRAP_FAIL>` on
+ * stderr and exit status 1, without running the command. `FAKE_BWRAP_FAIL=1` says what
+ * bwrap says under `ProtectKernelTunables=yes`, without the message being an environment
+ * value (a connector's start error replaces those).
  */
 import { spawn } from 'node:child_process';
 import { appendFileSync, closeSync, writeSync } from 'node:fs';
@@ -96,7 +98,8 @@ const status = (record: Record<string, number>): void => {
 const fail = process.env.FAKE_BWRAP_FAIL;
 if (fail !== undefined && fail !== '') {
   status({ 'child-pid': process.pid + 1 });
-  process.stderr.write(`bwrap: ${fail}\n`);
+  const said = fail === '1' ? "Can't mount proc on /proc: Operation not permitted" : fail;
+  process.stderr.write(`bwrap: ${said}\n`);
   process.exit(1);
 }
 const [file, ...rest] = command as [string, ...string[]];

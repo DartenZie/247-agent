@@ -388,6 +388,32 @@ describe('ConnectorSupervisor', () => {
     await bad.stop();
   });
 
+  it('shows what a program printed before it died in start, without secret or env values (#358)', async () => {
+    // A stdio server that echoes its config secret and an env value, then exits before
+    // `initialize`: the error carries its last lines with both replaced.
+    const script =
+      "const c = JSON.parse(process.env.OA_CONFIG_JSON); console.error('auth with ' + c.token + ' at ' + process.env.API_URL + ' failed'); process.exit(4)";
+    const s = make(
+      [
+        manifest({
+          exec: ['node', '-e', script],
+          config: { token: '${secrets.tok}' },
+          env: { API_URL: 'https://internal.example.test/v1' },
+        }),
+      ],
+      { tok: 'tok-not-real-5678' },
+    );
+    await s.start();
+    const error = s.status()[0]?.error ?? '';
+    expect(error).toMatch(
+      /^cannot start: .*; stderr: auth with \[secret:tok\] at \[env:API_URL\] failed$/,
+    );
+    expect(error).not.toContain('tok-not-real-5678');
+    expect(error).not.toContain('internal.example.test');
+    expect(lines).toContainEqual(expect.objectContaining({ msg: 'connector.failed', error }));
+    await s.stop();
+  });
+
   it('restart() respawns one connector with freshly resolved secrets and resets backoff', async () => {
     const secrets = { tok: 'v1' };
     const s = make([manifest({ config: { token: '${secrets.tok}' } })], secrets);
@@ -1468,6 +1494,7 @@ describe('ConnectorSupervisor with a sandboxed acp connector', () => {
   /** The fake bwrap on PATH records the argv the supervisor built, then runs the agent. */
   const makeSandboxed = (
     sandbox: unknown = { backend: 'bwrap', ro_binds: ['/srv/repos/site'] },
+    bwrapEnv: Record<string, string> = {},
   ): ConnectorSupervisor => {
     lines = [];
     sup = new ConnectorSupervisor({
@@ -1492,6 +1519,7 @@ describe('ConnectorSupervisor with a sandboxed acp connector', () => {
         OA_HOME: '/opt/oa-test',
         FAKE_EXTRA: 'from-base',
         HOME: '/home/daemon',
+        ...bwrapEnv,
       },
       agents: { defaults: AgentDefaults.parse({}), workDir: work },
       sandboxHost: { protected: [], masks: [join(dir, 'cfg'), '/nonexistent'], ro_binds: [] },
@@ -1520,6 +1548,17 @@ describe('ConnectorSupervisor with a sandboxed acp connector', () => {
       .map((l) => JSON.parse(l) as string[]);
   const pairs = (argv: string[], flag: string): string[][] =>
     argv.flatMap((a, i) => (a === flag ? [argv.slice(i + 1, i + 3)] : []));
+
+  it("stays down with bubblewrap's message in its error when the sandbox does not start (#358)", async () => {
+    const said = "Can't mount proc on /proc: Operation not permitted";
+    const s = makeSandboxed(undefined, { FAKE_BWRAP_FAIL: '1' });
+    await s.start();
+    expect(s.status()[0]).toMatchObject({
+      name: 'claude',
+      state: 'down',
+      error: `cannot start: the process exited with code 1 before completing initialize; stderr: bwrap: ${said}`,
+    });
+  });
 
   it('runs the agent program in bwrap with work_dir writable, its home inside and only its own env', async () => {
     const s = makeSandboxed();

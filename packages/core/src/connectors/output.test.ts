@@ -3,7 +3,14 @@ import { PassThrough } from 'node:stream';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { createLogger } from '../log.js';
-import { LineReader, MAX_LINE_CHARS, OutputLimiter, pipeLines } from './output.js';
+import {
+  LastLines,
+  LineReader,
+  MAX_LINE_CHARS,
+  OutputLimiter,
+  pipeLines,
+  START_ERROR_TAIL_CHARS,
+} from './output.js';
 
 let lines: Record<string, unknown>[];
 const log = () =>
@@ -147,5 +154,76 @@ describe('pipeLines', () => {
 
   it('resolves at once for a missing stream', async () => {
     await expect(pipeLines(undefined, 'stdout', log())).resolves.toBeUndefined();
+  });
+});
+
+describe('LastLines, the stderr tail of a start error (#358)', () => {
+  it('keeps the last lines the log showed, joined on one line', async () => {
+    const tail = new LastLines();
+    const stream = new PassThrough();
+    const done = pipeLines(stream, 'stderr', log(), new OutputLimiter(), tail);
+    stream.end("starting\n\nbwrap: Can't mount proc on /proc: Operation not permitted\n");
+    await done;
+    expect(tail.text([])).toBe(
+      "starting | bwrap: Can't mount proc on /proc: Operation not permitted",
+    );
+  });
+
+  it('is empty when the program wrote nothing but blank lines', () => {
+    const tail = new LastLines();
+    expect(tail.text([])).toBeUndefined();
+    tail.push('   ');
+    expect(tail.text([])).toBeUndefined();
+  });
+
+  it(`keeps at most ${String(START_ERROR_TAIL_CHARS)} characters, the end of the last lines`, () => {
+    const tail = new LastLines();
+    for (let i = 0; i < 100; i++) {
+      tail.push(`line ${String(i)} ${'x'.repeat(40)}`);
+    }
+    tail.push('y'.repeat(1000) + ' the end');
+    const text = tail.text([]) ?? '';
+    expect(text).toHaveLength(START_ERROR_TAIL_CHARS);
+    expect(text.startsWith('…')).toBe(true);
+    expect(text.endsWith('y the end')).toBe(true);
+  });
+
+  it('holds bounded memory however much is written', () => {
+    const tail = new LastLines();
+    for (let i = 0; i < 10_000; i++) {
+      tail.push('z'.repeat(50));
+    }
+    expect(tail.heldChars()).toBeLessThan(2 * START_ERROR_TAIL_CHARS + MAX_LINE_CHARS);
+  });
+
+  it('redacts before it cuts, so no fragment of a value is left at the start', () => {
+    const secret = 's3cr3t-'.repeat(10);
+    const tail = new LastLines();
+    tail.push(`token ${secret}`);
+    tail.push('q'.repeat(START_ERROR_TAIL_CHARS - 20));
+    const text = tail.text([[secret, '[secret:tok]']]) ?? '';
+    expect(text).not.toMatch(/s3cr3t/);
+    expect(text).toMatch(/\[secret:tok\]/);
+  });
+
+  it('takes only the lines the rate limit let into the log', async () => {
+    const tail = new LastLines();
+    const stream = new PassThrough();
+    const done = pipeLines(stream, 'stderr', log(), new OutputLimiter({ lines: 2 }), tail);
+    stream.end('one\ntwo\nthree\n');
+    await done;
+    expect(tail.text([])).toBe('one | two');
+  });
+
+  it('settles when the stream ends, or after the wait', async () => {
+    const tail = new LastLines();
+    const stream = new PassThrough();
+    const done = pipeLines(stream, 'stderr', log(), new OutputLimiter(), tail);
+    const settled = tail.settled(5_000);
+    stream.end('last words\n');
+    await settled;
+    expect(tail.text([])).toBe('last words');
+    await done;
+    await new LastLines().settled(10);
   });
 });
