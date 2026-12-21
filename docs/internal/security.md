@@ -29,14 +29,29 @@ any local process; no metric carries a secret or an id.
 The units add the OS layer: `User=247-agent`, `ProtectSystem=strict`, `PrivateTmp`,
 `NoNewPrivileges`, `RuntimeDirectory` for the socket, `StateDirectory` with
 `StateDirectoryMode=0750` for the database and workspaces, which no other local user
-reads. A setuid `bwrap` does not work under `NoNewPrivileges=yes`, and the unit must
-not set `RestrictNamespaces=`: sandboxing needs unprivileged user namespaces, which
-Ubuntu 23.10+ restricts through AppArmor (`kernel.apparmor_restrict_unprivileged_userns`).
-When anything active is in bwrap, the core runs `bwrap --unshare-pid --unshare-ipc --ro-bind / / true`
-at start and on reload (`actions/bwrap-probe.ts`) and logs `core.sandbox_unavailable`
-with the likely cause; it warns rather than fails, since the rest of the config still
-works. Paths a sandboxed step writes to still need `ReadWritePaths=`, because
-the sandbox lives inside the unit's mount namespace.
+reads. A setuid `bwrap` does not work under `NoNewPrivileges=yes`, and sandboxing needs
+unprivileged user namespaces, which Ubuntu 23.10+ restricts through AppArmor
+(`kernel.apparmor_restrict_unprivileged_userns`). Unit options stop bwrap too:
+`RestrictNamespaces=`; `ProtectKernelTunables=yes`, `ProtectKernelLogs=yes` and any
+`ReadOnlyPaths=`/`InaccessiblePaths=` under `/proc` (an overmount on `/proc` makes the
+kernel refuse the fresh `--proc` mount in a user namespace); `RestrictSUIDSGID=yes`
+(systemd answers `openat2` with `ENOSYS`); `ProcSubset=pid`; a `SystemCallFilter=` without
+`@mount` (`SIGSYS`). `docs/operations/production.md` lists each with bwrap's message.
+
+When anything active is in bwrap, the core runs `true` in a sandbox at start and on
+reload (`actions/bwrap-probe.ts`) and logs `core.sandbox_unavailable` with bwrap's
+message and the likely cause; it warns rather than fails, since the rest of the config
+still works. The probe's argv is `buildSandboxArgv` itself for a step without `cwd` on
+this host (`bwrapProbeArgv`: the host's binds and masks, `--proc`, `--dev`, `--tmpfs`,
+plus `--unshare-net` when an agent sandbox has `network`), because a hand-written argv
+drifts from the real one, and a probe without `--proc` passes under
+`ProtectKernelTunables=yes` where every sandbox fails. A test in
+`bwrap-probe.test.ts` builds an argv with every builder option set and fails on a flag
+the probe does not exercise; `--bind` is exempt, being `--ro-bind` without the read-only
+remount. The systemd rig (`scripts/linux-test.sh --systemd=always`) starts the daemon
+under `ProtectKernelTunables=yes` and `RestrictSUIDSGID=yes` and requires the warning and
+the run's error to carry bwrap's message. Paths a sandboxed step writes to still need
+`ReadWritePaths=`, because the sandbox lives inside the unit's mount namespace.
 
 ## Secrets
 
