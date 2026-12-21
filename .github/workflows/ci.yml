@@ -11,8 +11,10 @@ jobs:
   test:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false # no step pushes; the token stays out of .git/config
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version-file: .node-version
           cache: npm
@@ -26,8 +28,26 @@ jobs:
             sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           fi
           bwrap --unshare-pid --unshare-net --ro-bind / / --proc /proc --dev /dev true
+      # For `npm run lint` (scripts/lint-shell.sh): release downloads pinned by version and
+      # SHA-256. actionlint also runs this shellcheck on every `run:` step. To update one, change
+      # the URL and its checksum together (docs/internal/packaging.md, "CI").
+      - name: shellcheck and actionlint
+        run: |
+          mkdir -p "$RUNNER_TEMP/lint-tools"
+          cd "$RUNNER_TEMP/lint-tools"
+          curl -fsSLo shellcheck.tar.xz https://github.com/koalaman/shellcheck/releases/download/v0.12.0/shellcheck-v0.12.0.linux.x86_64.tar.xz
+          curl -fsSLo actionlint.tar.gz https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz
+          sha256sum -c << 'EOF'
+          28827970d4166f58329182a0593f506ea54b40e34f18414ff43392baff9dc754  shellcheck.tar.xz
+          8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8  actionlint.tar.gz
+          EOF
+          tar -xJf shellcheck.tar.xz --strip-components=1 shellcheck-v0.12.0/shellcheck
+          tar -xzf actionlint.tar.gz actionlint
+          echo "$PWD" >> "$GITHUB_PATH"
       - run: npm run build
       - run: npm run lint
+        env:
+          OA_REQUIRE_LINT_TOOLS: '1' # a missing shellcheck or actionlint fails instead of skipping
       - run: npm test
         env:
           OA_REQUIRE_BWRAP: '1' # the bwrap tests fail instead of skipping
@@ -85,6 +105,7 @@ jobs:
           sudo systemctl restart 247-agent
           status=$({ sudo oa runs show "$run" || true; } | awk '$1 == "status" {print $2}')
           for _ in $(seq 50); do
+            # shellcheck disable=SC2024 # sudo reads the journal; the runner user writes the log
             sudo journalctl -u 247-agent --after-cursor "$cursor" --no-pager -o cat > /tmp/drain.log
             grep -q '"msg":"daemon.stopped"' /tmp/drain.log && break
             sleep 0.2
@@ -113,6 +134,7 @@ jobs:
             status=$({ sudo oa runs show "$run" || true; } | awk '$1 == "status" {print $2}')
             case $status in running | queued) sleep 0.2 ;; *) break ;; esac
           done
+          # shellcheck disable=SC2024 # sudo reads the journal; the runner user writes the log
           sudo journalctl -u 247-agent --after-cursor "$cursor" --no-pager -o cat > /tmp/casualty.log
           sed -n '1,/"msg":"daemon.stopped"/p' /tmp/casualty.log > /tmp/casualty-old.log
           casualty_fail() { echo "$1"; sudo oa runs show "$run" || true; cat /tmp/casualty.log; exit 1; }

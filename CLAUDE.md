@@ -75,7 +75,7 @@ contracts. Open the one for what you touch; `docs/internal/README.md` is the ind
 npm install && npm run build       # tsc -b across workspaces
 npm test                           # vitest; never the network or a real model
 npm run test:coverage              # the same with v8 coverage; report in coverage/, no threshold
-npm run lint                       # eslint + prettier (prettier skips Markdown and docs/)
+npm run lint                       # eslint + prettier (skips Markdown and docs/), shellcheck + actionlint when on PATH
 node packages/cli/dist/main.js validate docs/examples/*.yaml docs/examples/connectors.d/*.yaml
 node scripts/check-docs.mjs        # links and YAML blocks in every Markdown file
 npm run test:linux                 # the suite on Debian 13 with bwrap in a container; --systemd=always adds the .deb
