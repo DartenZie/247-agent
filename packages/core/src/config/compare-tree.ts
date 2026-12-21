@@ -20,9 +20,8 @@ import {
 } from 'node:fs';
 import { dirname, isAbsolute, join, posix, relative, resolve, sep } from 'node:path';
 
-import { parse as parseYaml } from 'yaml';
-
 import { errorMessage } from '../errors.js';
+import { parseYamlText } from '../parse-text.js';
 import { AgentFile, parseAgent, type AgentConfig, type AgentFileConfig } from './agent.js';
 import { checkConfigFile, formatCheck } from './check.js';
 import { looksLikeManifest, type ConnectorConfig } from './connector.js';
@@ -323,7 +322,7 @@ export function loadConfigTree(arg: string): TreeLoad {
   }
   let doc: unknown;
   try {
-    doc = parseYaml(text);
+    doc = parseYamlText(text);
   } catch {
     doc = undefined;
   }

@@ -15,9 +15,11 @@ import { evaluateExpr } from '../expr/template.js';
 import { Budget } from '../llm/config.js';
 import { BudgetExceededError, UnpricedModelError } from '../llm/errors.js';
 import type { LlmCallContext, LlmPort } from '../llm/types.js';
+import { parseJsonText } from '../parse-text.js';
 import type { JsonValue } from '../store/types.js';
 import {
   decidePermission,
+  policyInstructions,
   policyViolation,
   type AgentPolicy,
   type JudgedCall,
@@ -410,9 +412,9 @@ function abortReason(signal: AbortSignal): Error {
 function parseSchema(text: string, file: string): Record<string, unknown> {
   let doc: unknown;
   try {
-    doc = JSON.parse(text);
+    doc = parseJsonText(text);
   } catch (err) {
-    throw new NonRetryableError(`result.schema ${file} is not JSON: ${errorMessage(err)}`);
+    throw new NonRetryableError(`result.schema ${file}: ${errorMessage(err)}`);
   }
   if (doc === null || typeof doc !== 'object' || Array.isArray(doc)) {
     throw new NonRetryableError(`result.schema ${file} must be a JSON Schema object`);
@@ -528,6 +530,11 @@ export async function runAgent(action: unknown, ctx: ActionContext): Promise<Jso
     system,
     ctx.renderText(cfg.prompt),
     previousFailure(ctx.run),
+    policyInstructions({
+      tools: cfg.tools,
+      bashAllow: cfg.bash_allow,
+      unaskedExecute: cfg.unasked_execute,
+    }),
     resultInstructions(cfg.result.path, schema),
   ]
     .filter((s): s is string => s !== undefined)
@@ -566,6 +573,7 @@ export async function runAgent(action: unknown, ctx: ActionContext): Promise<Jso
     const session = await agents.open(connector, {
       cwd: ws.path,
       tools: cfg.mcp_servers,
+      granted: cfg.tools,
       signal: ctx.signal,
       log: ctx.log,
       onPermission: (req) => {

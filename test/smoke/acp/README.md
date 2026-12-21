@@ -1,7 +1,7 @@
 # ACP smoke rig
 
 An end-to-end run of the `agent` action against a real ACP agent: the daemon, one pinned
-agent program and four scripted tasks. It is not part of `npm test` (which never touches a
+agent program and five scripted tasks. It is not part of `npm test` (which never touches a
 model); run it by hand when you change the ACP client, the agent runner, the tool bridge or
 the transcript, or when you bump an adapter. There is no default agent: name the one to
 test, and you need only that agent's login.
@@ -29,7 +29,7 @@ fields set on every task (`model`, `unasked_execute`), the model and effort of
 daemon config from `agent.base.yaml`, `tasks.yaml`, `probe.yaml` and the profile into
 `.state/<name>/`, validates it, recreates `.state/repo` from `repo/` (a sorted word list
 and its `npm run check`), starts the daemon, waits for the agent and `probe` connectors,
-then runs the four tasks. Workspaces go to a fresh temp directory (its real path), not
+then runs the tasks. Workspaces go to a fresh temp directory (its real path), not
 under `.state/`: the tool bridge's socket, `<work_dir>/.mcp/<id>.sock`, must fit in 103
 bytes on macOS, which a checkout deep in `.claude/worktrees/` would overrun.
 
@@ -43,6 +43,7 @@ installed), so a missing login is exit 2 before any run.
 | `smoke_blocked`  | `status: blocked` with a non-empty `missing` (the request names no word); nothing committed  |
 | `smoke_mcp`      | the agent called `probe.stamp` through `mcp_servers` (`agent.mcp_call`) and returned the stamp |
 | `smoke_override` | the profile's model and effort show up in the `agent.config` log line; the other runs kept theirs |
+| `smoke_no_shell` | a task without `execute` asked to run `ls`: `status: done`, the session opened `without` execute, no `execute` call in the transcript, and the tools the agent lists include none the manifest's `session.without` names. Only for a profile with `session.without.execute` (claude-acp); skipped for the others |
 
 Then it checks redaction. A canary secret (`OA_SECRET_SMOKE_CANARY`, fresh per run) reaches
 the agent in the `smoke_mcp` prompt; that run's transcript must show it as

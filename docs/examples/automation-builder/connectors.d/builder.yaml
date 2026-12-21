@@ -7,6 +7,10 @@
 # live files beside it (agent.yaml, the secrets file) stay out of reach, and so does every
 # other path the daemon's user may write. The post gates commit as the daemon, outside the
 # sandbox. Never commit a secret to the repository: the agent can read all of its history.
+#
+# `session.without` takes the shell and the web tools away from the session, since
+# `automation_build` grants neither `execute` nor `fetch`: Claude Code runs a read-only
+# command without asking, and one such command would fail the run.
 name: builder
 exec: ["npx", "-y", "@agentclientprotocol/claude-agent-acp"]
 transport: acp
@@ -15,4 +19,8 @@ sandbox:
   backend: bwrap
   ro_binds: [/etc/247-agent/.git]
   network: { allow: [api.anthropic.com, registry.npmjs.org] }
+session:
+  without:
+    execute: { claudeCode: { options: { disallowedTools: [Bash, Monitor] } } }
+    fetch: { claudeCode: { options: { disallowedTools: [WebFetch, WebSearch] } } }
 restart: { base: 1s, max: 60s }

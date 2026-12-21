@@ -90,6 +90,19 @@ exists only because Codex's OS sandbox is a stronger guarantee than a string mat
 commands it never asks about. The check catches a step outside the policy; it does not
 prevent it, which is why the program is also sandboxed.
 
+A violation stays non-retryable even when the call was harmless (#345: Claude Code ran
+`ls` in a task without `execute`). The tool already ran, outside what the task allows;
+a retry would spend the budget again on an agent that may do the same, and the check
+cannot tell a harmless call from a harmful one without parsing shell. Prevention is
+moved earlier instead: an `acp` manifest's `session.without` names, per tool kind, the
+`_meta` of `session/new` that takes those tools away, and the runner sends the merged
+entries of every kind the task does not grant. Manifest-declared, not built in, so the
+core knows no agent program by name and an adapter's keys change with a manifest edit
+(claude-agent-acp reads `_meta.claudeCode.options.disallowedTools`; codex-acp and
+opencode read no such key at `session/new`). A settings file written into the workspace
+was rejected: it would land in the worktree's diff and the gates' commit. The prompt
+also states the run's tools and commands, as guidance, never as a boundary.
+
 ## The sandbox is per program, not per run, and keeps the daemon's uid
 
 The trust boundary is the daemon's uid: any process running as `247-agent` can reach

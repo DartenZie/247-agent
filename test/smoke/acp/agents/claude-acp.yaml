@@ -10,6 +10,11 @@ connector:
   exec: ['npx', '-y', '@agentclientprotocol/claude-agent-acp@0.80.0']
   transport: acp
   env: { ANTHROPIC_MODEL: claude-haiku-4-5 }
+  # As in docs/examples/connectors.d/claude.yaml: a task without `execute` gets no shell.
+  session:
+    without:
+      execute: { claudeCode: { options: { disallowedTools: [Bash, Monitor] } } }
+      fetch: { claudeCode: { options: { disallowedTools: [WebFetch, WebSearch] } } }
   restart: { base: 1s, max: 60s }
 # Set on every task's action unless the task sets it.
 tasks: { model: claude-haiku-4-5 }

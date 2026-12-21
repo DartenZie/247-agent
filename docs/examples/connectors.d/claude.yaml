@@ -17,6 +17,12 @@
 # needs `platform.claude.com`. Whatever else the agent asks for is refused and logged as
 # `sandbox.net_denied` with the host; add what you agree with. Without `network` the
 # sandbox shares the host's network.
+#
+# `session.without` takes Claude Code's tools away from a session whose task does not grant
+# their kind in `tools`: the agent never sees them, so it cannot run a read-only command
+# such as `ls` (which Claude Code runs without asking) in a task without `execute`. Each
+# entry is extra `_meta` for ACP `session/new`; claude-agent-acp passes
+# `claudeCode.options` to the Claude Agent SDK. `Monitor` runs a command in the background.
 name: claude
 exec: ["npx", "-y", "@agentclientprotocol/claude-agent-acp"]
 transport: acp
@@ -25,4 +31,8 @@ sandbox:
   backend: bwrap
   ro_binds: [/var/lib/247-agent/repos/website]
   network: { allow: [api.anthropic.com, registry.npmjs.org] }
+session:
+  without:
+    execute: { claudeCode: { options: { disallowedTools: [Bash, Monitor] } } }
+    fetch: { claudeCode: { options: { disallowedTools: [WebFetch, WebSearch] } } }
 restart: { base: 1s, max: 60s }

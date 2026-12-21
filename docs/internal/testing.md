@@ -77,7 +77,7 @@ source, so a manifest can say `exec: [node, packages/core/test/fixtures/fake-ema
 | `fake-stag.ts` | the stag connector: the seven read ops over IS/STAG beans in `config` (`user`, `terms`, `subjects`, `schedule`, `grades`, `works`, `subject_info` by `KIV/SU`, `period`, `now`), flattened by the real `connectors/stag/src/normalize.ts`; a `terms`, `grades` or `works` state key replaces the configured list while the daemon runs; every call is logged in the `calls` state key |
 | `fake-mcp.ts` | a generic MCP server with scripted tools (`slow` writes its pid to `mark` once the call is in its handler) |
 | `fake-plain.ts` | a connector that only emits |
-| `fake-acp.ts` | an ACP agent scripted by markers in the prompt (`[[run: …]]`, `[[edit: …]]`, `[[write: path "text"]]`, `[[result: {…}]]`, `[[cost: …]]`, `[[tools: N]]`, `[[slow: ms]]`, `[[refuse]]`, `[[crash]]`, `[[mcp: …]]` and more; read the file) |
+| `fake-acp.ts` | an ACP agent scripted by markers in the prompt (`[[run: …]]`, `[[edit: …]]`, `[[write: path "text"]]`, `[[result: {…}]]`, `[[cost: …]]`, `[[tools: N]]`, `[[slow: ms]]`, `[[refuse]]`, `[[crash]]`, `[[mcp: …]]`, `[[meta]]` (the `_meta` of `session/new`), `[[look: cmd]]` (an unasked `execute` call, skipped when that `_meta` disallows `Bash`) and more; read the file) |
 | `fake-bwrap.ts` | a stand-in `bwrap` that records its argv, for sandbox tests on macOS |
 
 With `FAKE_START_GATE=<file>` in a manifest's `env`, `fake-mcp.ts` and `fake-acp.ts` answer
@@ -125,9 +125,11 @@ next run. `test/smoke/connectors/README.md` describes each module's checks and t
 
 `test/smoke/acp/run.mjs` (`npm run smoke:acp -- claude-acp|codex-acp|opencode-acp`)
 runs the `agent` action against one pinned real agent program on the user's login (no
-API key reaches the agent): four tasks check `done` with gates and a commit, `blocked`
-with `missing`, an `mcp_servers` call through the bridge, and `model`/`effort`
-overrides in the `agent.config` log line; then a canary secret is sent through a prompt
+API key reaches the agent): its tasks check `done` with gates and a commit, `blocked`
+with `missing`, an `mcp_servers` call through the bridge, `model`/`effort`
+overrides in the `agent.config` log line, and, for a profile whose manifest has
+`session.without`, a task without `execute` asked to run `ls` that ends `done` with no
+`execute` call; then a canary secret is sent through a prompt
 and the whole database and log are scanned for it and for anything shaped like a key.
 Budgets are capped at $0.50 per run and $3 per day of notional ledger cost across the
 day's runs. `opencode-acp` is free and needs no login but is flaky; `claude-acp` is what

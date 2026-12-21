@@ -194,6 +194,31 @@ describe('armSchedule', () => {
     timer.stop();
   });
 
+  it('labels a tick processed past the next boundary with its scheduled time (#105)', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-09-19T11:59:30Z'));
+    const fired: [at: string, processedAt: string][] = [];
+    const timer = armSchedule(new Schedule('* * * * *', 'UTC'), {
+      onTick: (at) => fired.push([at.toISOString(), new Date().toISOString()]),
+      onError: () => undefined,
+    });
+    expect(timer.nextRun()?.toISOString()).toBe('2026-09-19T12:00:00.000Z');
+    // The event loop is blocked: the timer due at 12:00:00 runs at 12:01:03. setSystemTime
+    // keeps the pending timer 30 s away, so it fires 30 s after 12:00:33.
+    vi.setSystemTime(new Date('2026-09-19T12:00:33Z'));
+    vi.advanceTimersByTime(30_000);
+    expect(fired).toEqual([['2026-09-19T12:00:00.000Z', '2026-09-19T12:01:03.000Z']]);
+    // The 12:01 run fell inside the stall: it is not fired late, the next run is 12:02.
+    expect(timer.nextRun()?.toISOString()).toBe('2026-09-19T12:02:00.000Z');
+    vi.advanceTimersByTime(2 * 60_000);
+    expect(fired.map(([at]) => at)).toEqual([
+      '2026-09-19T12:00:00.000Z',
+      '2026-09-19T12:02:00.000Z',
+      '2026-09-19T12:03:00.000Z',
+    ]);
+    timer.stop();
+  });
+
   it('waits out a run further away than one timer allows', () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2026-01-01T00:00:00Z'));

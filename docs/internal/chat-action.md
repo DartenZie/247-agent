@@ -72,7 +72,10 @@ origin of its emits, its default timeout, the redaction set and the config check
   early; the turn shows it anyway.
 
 1. **Acquire.** `read`: the run ends succeeded with `{reply: null, absorbed_by}` and no
-   model call. `busy`: the run parks with `ctx.suspend` on `task.<holder_task>.*`
+   model call. `duplicate`: the trigger's `message_id` is already in the conversation
+   from another event ([A message that arrives twice](#a-message-that-arrives-twice)); the
+   run ends succeeded with `{reply: null, duplicate: {message_id, entry_id}}`, logs
+   `chat.duplicate`, and holds, types and sends nothing. `busy`: the run parks with `ctx.suspend` on `task.<holder_task>.*`
    filtered to `payload.run_id == '<holder>'` (`BUSY_WAIT_MS`, 10 minutes, as a safety net),
    resume data `{chat: 'busy'}`, and acquires again on resume, whatever the outcome.
    `held`: the turn runs. The hold is taken before the debounce, so a second message's run
@@ -109,6 +112,34 @@ budgets, system blocks, fixed messages) and the tool definitions the model is sh
 reload of `defaults.chat`, or of what an extension offers, therefore applies from the next
 turn; a resumed turn keeps its own. A crash before the frame is saved runs `beforeTurn`
 again.
+
+## A message that arrives twice
+
+A person's `chat.message` whose `message_id` the conversation holds from another event
+is answered once. The connectors never deliver one: each `chat.message` carries
+`dedup_key: chat:message:<chat_id>:<message_id>`, so the bus drops a redelivered update,
+and both backends ignore edits (Telegram's `edited_message`, Matrix's `m.replace`), so an
+id is one message whatever its text. One arrives through `oa emit`, the API, or a
+connector without that dedup key.
+
+The unique `(conversation_id, message_id)` index keeps such an event out of the entries:
+`catchUp` reads it and records nothing. `acquire` therefore answers `duplicate`, in its
+transaction, before the hold: the trigger is a `chat.message` of the conversation with a
+`message_id`, an entry with that id exists (any entry, the window and the summary do not
+matter, so a reset or a compaction never makes the message new), that entry came from
+another event, and the run that read it or took it over is not the caller. The last
+condition keeps the holder that read the first delivery answering it when its own trigger
+was the second one and it acquires again (a retry, a resume).
+
+Two deliveries at once are kept apart by the hold, not by timing. Before any run read
+the message, the second run finds the conversation `busy` and parks; once the holder read
+the first delivery, the second run gets `duplicate`, at once or when it acquires again.
+The first delivery's run, when another run read its event, is `read` as for any message.
+A message without a `message_id` is never a duplicate.
+
+A duplicate is not answered even when the run that read the original was cancelled or
+failed without an answer: that message is an orphan the next person's turn takes over
+([`store.md`](store.md#conversations)).
 
 ## What the model reads
 
@@ -161,7 +192,10 @@ The window is bounded three ways, all estimates: entries after `summary_upto`, a
 `MAX_WINDOW_ENTRIES` (500) newest (`entries(id, {after, last})`), then the newest that fit
 `context.max_tokens` (default 30000, `estimateInputTokens` per message) with at least one,
 moved forward until it opens on a `user` or `daemon` entry so it never starts on a tool
-result. Each entry's text is cut at `MAX_ENTRY_CHARS` (20000). The window's start therefore
+result. `windowBounds()` gives `from` and `upto`. With no entry after `summary_upto`
+the window is empty: `from` is `summary_upto + 1` and `upto` is `summary_upto`, so the
+messages after the tail are only what the turn adds. The runner reads entries from
+`from` on, so an entry the summary covers never follows the tail. Each entry's text is cut at `MAX_ENTRY_CHARS` (20000). The window's start therefore
 stays put between compactions, and the cached prefix with it, until the part after the
 summary outgrows `max_tokens`: then the start moves every turn, which compaction exists
 to prevent. The built-in `open_questions` are the `daemon` `sent` entries of kind
@@ -969,8 +1003,10 @@ timer. The debounce counts.
 
 `{reply, tool_calls: [{id, name, error, outcome}], conversation: {id, connector, chat_id},
 usage: {calls, input, output, cache_read, cache_write, usd}}`, summed from the run's
-response entries. An absorbed run adds `absorbed_by`, a run whose trigger opens no turn
-`skipped`, a turn an extension ended `ended_by` and `reason`; all three have `reply: null`.
+response entries. An absorbed run adds `absorbed_by`, a run whose message the
+conversation already held `duplicate` (`{message_id, entry_id}`), a run whose trigger
+opens no turn `skipped`, a turn an extension ended `ended_by` and `reason`; all four have
+`reply: null`.
 What `emit` publishes carries the origin `chat:<task>` (`runOrigins()`); lifecycle events
 inherit the trigger's.
 
@@ -1006,6 +1042,10 @@ of `CHAT_STEPS`, so a new step needs a scenario. A hard crash on the last attemp
 emulated by a stop plus `runs.attempt` set to the last: that is the state a process
 killed outright leaves (a crash the daemon handles gives the attempt back, as a stop does),
 and recovery then fails the run without the runner.
+
+Its `#346` block replays one message the way `oa emit` does, before and after a reset,
+with a script that builds the request through the Anthropic adapter's `converseParams`,
+and starts two chat tasks on two deliveries of one message at once.
 
 `integration.chat-answer.test.ts` drives `answer_question` with the fake chat connector's
 `questions`, `answer` and a test-only `tap` op: every refusal, two people, a forward, a

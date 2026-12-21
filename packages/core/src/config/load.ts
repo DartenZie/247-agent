@@ -1,10 +1,10 @@
 import { readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 
-import { parse as parseYaml } from 'yaml';
 import type { ZodError } from 'zod';
 
 import { errorMessage } from '../errors.js';
+import { parseYamlText } from '../parse-text.js';
 import { loadManifestFile, type ConnectorConfig } from './connector.js';
 import { locateIssues } from './locate.js';
 import { TasksFile, type TaskConfig, type TasksFileConfig } from './schema.js';
@@ -51,10 +51,9 @@ export function issuesFromZod(err: ZodError): ConfigIssue[] {
 export function parseTasks(text: string, file: string): LoadResult {
   let doc: unknown;
   try {
-    doc = parseYaml(text);
+    doc = parseYamlText(text);
   } catch (err) {
-    const message = errorMessage(err);
-    return { ok: false, file, issues: [{ path: '', message: `YAML syntax error: ${message}` }] };
+    return { ok: false, file, issues: [{ path: '', message: errorMessage(err) }] };
   }
   const result = TasksFile.safeParse(doc);
   if (!result.success) {

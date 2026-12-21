@@ -34,6 +34,7 @@ import {
   type ConverseScript,
   type FakeProvider,
 } from './llm/testing.js';
+import { converseParams } from './llm/anthropic.js';
 import type { ConverseRequest, ConverseResponse } from './llm/types.js';
 import { createLogger } from './log.js';
 import type { ConversationEntry } from './store/conversations.js';
@@ -363,6 +364,113 @@ describe('chat action: conversation', () => {
     expect(emitted).toMatchObject({ origin: 'chat:assistant', payload: { text: 'done' } });
     const [life] = await rig.api.listEvents({ type: 'task.assistant.succeeded' });
     expect(life?.origin).toBeNull();
+  });
+});
+
+describe('chat action: a message that arrives again (#346)', () => {
+  /** The issue's `m.json`, published as `oa emit chat.message m.json` does: source `manual`, no dedup key. */
+  const replay = async (r: Rig, chatId = '42'): Promise<void> => {
+    await r.api.emit({
+      type: 'chat.message',
+      source: 'manual',
+      payload: { text: 'hello', chat_id: chatId, message_id: 5, from: { id: '1', name: 'T' } },
+    });
+  };
+  /** Answers as the model would, after building the request as the Anthropic adapter does. */
+  const anthropicLike = (): ConverseScript => {
+    let n = 0;
+    return (req) => {
+      converseParams(req); // throws as the real adapter does on an input that ends with the model
+      n += 1;
+      return reply(`answer ${String(n)}`);
+    };
+  };
+
+  it('answers it once, before and after a window reset; the repeats succeed as duplicates', async () => {
+    rig = new Rig({ script: anthropicLike() });
+    await rig.boot();
+    // 2. The message is answered.
+    await replay(rig);
+    const [first] = await rig.finished(1);
+    expect(first).toMatchObject({ status: 'succeeded', result: { reply: 'answer 1' } });
+    const callsBefore = (await rig.calls()).length;
+    // 3. The same message again.
+    await replay(rig);
+    await rig.finished(2);
+    // 4. The window is reset.
+    const id = (first?.result as { conversation: { id: number } }).conversation.id;
+    await rig.api.resetConversation(id);
+    // 5. The same message a third time.
+    await replay(rig);
+    const runs = await rig.finished(3);
+
+    expect(runs.map((r) => r.status)).toEqual(['succeeded', 'succeeded', 'succeeded']);
+    expect(rig.model.converses).toHaveLength(1);
+    expect(await rig.posted()).toEqual(['answer 1']);
+    // No typing indicator, no send, nothing at all reached the chat for the repeats.
+    expect(await rig.calls()).toHaveLength(callsBefore);
+    const message = rig.entries().find((e) => e.role === 'user');
+    for (const r of runs.slice(1)) {
+      expect(r.result).toEqual({
+        reply: null,
+        duplicate: { message_id: '5', entry_id: message?.id },
+        tool_calls: [],
+        conversation: { id, connector: 'chat', chat_id: '42' },
+        usage: { calls: 0, input: 0, output: 0, cache_read: 0, cache_write: 0, usd: 0 },
+      });
+    }
+    expect(await rig.api.listEvents({ type: 'task.assistant.failed' })).toEqual([]);
+    expect(rig.lines.filter((l) => l.includes('"chat.duplicate"'))).toHaveLength(2);
+    // What `oa chat log` shows: the message once and its answer once.
+    const { entries } = await rig.api.getConversationEntries(id);
+    expect(entries.map((e) => [e.role, e.text])).toEqual([
+      ['user', 'hello'],
+      ['assistant', 'answer 1'],
+    ]);
+  });
+
+  it('answers the same message id in another chat: a conversation holds its own ids', async () => {
+    rig = new Rig({ script: anthropicLike(), chatConfig: 'allowed_chat_ids: ["43"]' });
+    await rig.boot();
+    await replay(rig, '42');
+    await rig.finished(1);
+    await replay(rig, '43');
+    const runs = await rig.finished(2);
+    expect(runs.map((r) => (r.result as { reply: unknown }).reply)).toEqual([
+      'answer 1',
+      'answer 2',
+    ]);
+  });
+
+  it('answers two deliveries that two chat tasks take at once once, through the store', async () => {
+    rig = new Rig({
+      chat: '{ debounce: 300ms }',
+      script: anthropicLike(),
+      tasks: `  - name: second
+    trigger: { kind: event, type: chat.message }
+    retry: { attempts: 2, base: 0s }
+    action: { kind: chat, connector: chat }
+`,
+    });
+    await rig.boot();
+    // Each delivery starts a run of each task; while one turn holds the chat, the others run.
+    await replay(rig);
+    await replay(rig);
+    await rig.finished(2);
+    await until(async () => {
+      const second = await rig?.api.listRuns({ task: 'second', limit: 10 });
+      return (second ?? []).filter((r) => TERMINAL.includes(r.status)).length >= 2;
+    });
+    await rig.daemon?.core.executor.idle();
+    const all = [...(await rig.runs()), ...(await rig.api.listRuns({ task: 'second', limit: 10 }))];
+    expect(all.map((r) => r.status)).toEqual(['succeeded', 'succeeded', 'succeeded', 'succeeded']);
+    expect(rig.model.converses).toHaveLength(1);
+    expect(await rig.posted()).toEqual(['answer 1']);
+    const results = all.map((r) => r.result as Record<string, JsonValue>);
+    expect(results.filter((r) => r.reply === 'answer 1')).toHaveLength(1);
+    // The other delivery's runs are duplicates; the first delivery's other run was absorbed.
+    expect(results.filter((r) => r.duplicate !== undefined)).toHaveLength(2);
+    expect(results.filter((r) => r.absorbed_by !== undefined)).toHaveLength(1);
   });
 });
 
