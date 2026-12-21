@@ -42,14 +42,15 @@ tasks:
         <request>
         ${event.payload.request}
         </request>
-      result: { path: RESULT.json, schema: schemas/automation-result.json }
+      result: { path: RESULT.json }
+      output_schema: schemas/automation-result.json
       post:
-        - shell: [git, add, --all, --, ".", ":(exclude)RESULT.json"]
+        - cmd: [git, add, --all, --, ".", ":(exclude)RESULT.json"]
         # The live copy of the script, never the worktree's, which the agent can write. It
         # checks the index against the paths and rules below, and runs `oa diff` on a
         # checkout outside the agents' work directory. `oa validate` would follow a path
         # the agent wrote and print what it read there.
-        - shell:
+        - cmd:
             - node
             - /etc/247-agent/scripts/automation-builder.mjs
             - check
@@ -61,7 +62,7 @@ tasks:
             - &protect tasks.d/automation-builder.yaml,connectors.d/builder.yaml,prompts/automation-builder.md,schemas/automation-result.json,scripts/automation-builder.mjs
         # The message names the run, never the request: what a person wrote stays out of
         # every command line.
-        - shell: [git, commit, --allow-empty, --message, "automation: proposed by run ${run.id}"]
+        - cmd: [git, commit, --allow-empty, --message, "automation: proposed by run ${run.id}"]
           env:
             GIT_AUTHOR_NAME: 247-agent
             GIT_AUTHOR_EMAIL: 247-agent@localhost
@@ -206,7 +207,7 @@ tasks:
 
   - name: automation_failed
     description: Tells the chat when a run of the automation builder failed.
-    trigger: { kind: event, type_any: [task.automation_build.failed, task.automation_review.failed] }
+    trigger: { kind: event, type: [task.automation_build.failed, task.automation_review.failed] }
     retry: { attempts: 3, backoff: fixed, base: 10s }
     action:
       kind: connector

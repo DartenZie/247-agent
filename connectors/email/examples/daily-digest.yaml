@@ -52,7 +52,7 @@ tasks:
       model: claude-haiku-4-5
       max_tokens: 512
       budget: { max_usd: 0.05 }
-      input: |
+      prompt: |
         Summarise this inbox digest in two sentences for a team chat.
         ${event.payload.count} new messages arrived.
       output_schema:

@@ -48,7 +48,7 @@ only `seq` orders events reliably.
   [Chat origin and the veto](#chat-origin-and-the-veto).
 
 A **task** matches events through its trigger (`bus/matcher.ts`): a cron task matches
-`cron.tick` with its name in the payload, an event task matches `type`/`type_any`
+`cron.tick` with its name in the payload, an event task matches its `type`
 patterns and then its JMESPath `filter`, a manual task matches nothing. Every task
 matches a `manual.run` naming it, filter and overlap aside. A task never matches an
 event whose source is its own `task:<name>`, which is how `task.*.failed` listeners

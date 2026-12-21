@@ -58,7 +58,7 @@ never invent a way for one task to reference another by name.
 
 - Names: tasks `[a-z][a-z0-9_]*`; state keys `<namespace>.<key>`, each `[a-z0-9_-]+`.
 - Durations: `500ms`, `30s`, `15m`, `24h`, `7d` (integer + unit, nothing else).
-- `event` trigger: exactly one of `type` or `type_any`; `*` matches one dot-separated
+- `event` trigger: `type`, one pattern or a list of them; `*` matches one dot-separated
   segment (`task.*.failed`). A task never matches its own `task.<name>.*` events nor
   events whose `source` is `task:<name>`.
 - `cron` trigger: one run per tick; a tick is skipped while a run of the task is

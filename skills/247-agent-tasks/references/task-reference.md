@@ -17,7 +17,7 @@ tasks:
     retry: { attempts: 3, backoff: exponential, base: 30s, max: 1h }
     state_updates: { email.last_uid: "${result.last_uid}" }   # after success only
     emit: [ ... ]                     # routing, see below
-    budget: { max_usd: 0.5 }          # per run, for llm/decide/agent actions; the smaller of this and the action's own applies
+    budget: { max_usd: 0.5 }          # per run, every model call of every step; on a single model action set the action's budget instead
     chat: false                       # never started or resumed by anything a chat conversation set off (default true)
 ```
 
@@ -29,7 +29,7 @@ Defaults for `timeout` and `retry` come from `defaults:` in `agent.yaml`
 | kind | fields | behaviour |
 |---|---|---|
 | `cron` | `schedule` (cron with 5, 6 or 7 fields: optional seconds first, optional year last; 6 and 7 fields fire on seconds), `tz` (IANA name, optional), `overlap: skip\|allow` (default `skip`), `missed: skip\|run_once` (default `skip`) | Each tick publishes `cron.tick` with `payload: {task, scheduled_at}` and `dedup_key: cron:<task>:<scheduled_at>`. One run per tick; skipped while a run is queued/running/waiting unless `overlap: allow`. Ticks missed while the daemon was down publish one `cron.missed` `{task, missed, first_missed, last_missed, run}` at startup; with `missed: run_once` the task also gets one `cron.tick` for `last_missed` with `catch_up: true`. |
-| `event` | exactly one of `type` or `type_any: [...]`; optional `filter` (JMESPath over the whole event) | One run per matching event. `*` in a type pattern matches exactly one dot-separated segment. A filter that throws counts as no match and is logged. |
+| `event` | `type`: one pattern or a list `[...]`; optional `filter` (JMESPath over the whole event) | One run per matching event. `*` in a type pattern matches exactly one dot-separated segment. A filter that throws counts as no match and is logged. |
 | `manual` | optional `params`: a map from name to `{type, required, default, enum, description}`; `type` is `string` (default), `number`, `integer`, `boolean`, `object` or `array` | Only `oa run <task>`. With `params`, the daemon refuses a run whose payload misses a required param, has a wrong type or value, or has an undeclared key; it fills defaults and converts strings (`oa run t -p age=36`). |
 
 Any task, whatever its trigger, can be started with `oa run <task>`; that publishes a
@@ -140,7 +140,8 @@ action:
 
 Steps are `shell`, `connector`, `wait`, `llm`, `decide` or `agent` (at most one
 `agent`), each with an optional `when` (bare JMESPath over the scope). A model step is
-budgeted against the whole run (task and step `budget.max_usd` cap the run total). `steps[i]` is the result of step i (`null` if skipped) for later
+budgeted against the whole run: the task's `budget.max_usd` binds every step, a step's
+own binds only that step's calls but counts what earlier steps spent. `steps[i]` is the result of step i (`null` if skipped) for later
 templates and `when`s. The run result is `{steps: [...]}`. A `wait` step checkpoints
 the sequence; after a restart or retry it resumes there. Use a sequence only for
 tightly coupled steps; anything another workflow might observe should be its own task
@@ -160,7 +161,7 @@ skill.
 
 ```yaml
 - name: assistant
-  trigger: { kind: event, type_any: [chat.message, task.backup.succeeded, task.backup.failed] }   # never chat.sent or chat.reply
+  trigger: { kind: event, type: [chat.message, task.backup.succeeded, task.backup.failed] }   # never chat.sent or chat.reply
   concurrency: 1                                 # required
   retry: { attempts: 3, base: 5s }               # at least 2, so a turn cut by a restart finishes
   action:

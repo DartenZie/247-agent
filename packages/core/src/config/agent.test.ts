@@ -238,7 +238,7 @@ describe('checkConfigFile', () => {
         'tasks:',
         '  - name: a',
         '    trigger: { kind: manual }',
-        '    action: { kind: llm, model: claude-9, input: x, system_file: nope.md }',
+        '    action: { kind: llm, model: claude-9, prompt: x, system_file: nope.md }',
       ].join('\n'),
     );
     writeFileSync(

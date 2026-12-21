@@ -97,11 +97,36 @@ describe('TasksFile schema', () => {
     ).toEqual([]);
   });
 
-  it('requires exactly one of type and type_any', () => {
-    expect(issues(withTask({ trigger: { kind: 'event' } }))[0]?.message).toMatch(/exactly one/);
+  it('takes type as a pattern or a list of them, and returns the list', () => {
+    const one = TasksFile.parse(withTask({ trigger: { kind: 'event', type: 'a.b' } }));
+    const two = TasksFile.parse(withTask({ trigger: { kind: 'event', type: ['a.b', 'c.*'] } }));
+    expect(one.tasks[0]?.trigger).toEqual({ kind: 'event', type: ['a.b'] });
+    expect(two.tasks[0]?.trigger).toEqual({ kind: 'event', type: ['a.b', 'c.*'] });
+    // Parsing the result again yields it unchanged.
+    expect(TasksFile.parse(two)).toEqual(two);
+    expect(issues(withTask({ trigger: { kind: 'event', type: [] } }))[0]?.path).toBe(
+      'tasks.0.trigger.type',
+    );
+  });
+
+  it('requires type', () => {
+    expect(issues(withTask({ trigger: { kind: 'event' } }))[0]?.message).toBe(
+      '"type" is required: an event type pattern, or a list of them',
+    );
+  });
+
+  it('reads type_any as type, and refuses both', () => {
+    const old = TasksFile.parse(withTask({ trigger: { kind: 'event', type_any: ['a.b', 'c.*'] } }));
+    const now = TasksFile.parse(withTask({ trigger: { kind: 'event', type: ['a.b', 'c.*'] } }));
+    expect(old).toEqual(now);
     expect(
-      issues(withTask({ trigger: { kind: 'event', type: 'a.b', type_any: ['c.d'] } }))[0]?.message,
-    ).toMatch(/exactly one/);
+      issues(withTask({ trigger: { kind: 'event', type: 'a.b', type_any: ['c.d'] } })),
+    ).toEqual([
+      {
+        path: 'tasks.0.trigger.type_any',
+        message: '"type" and its older name "type_any" are both given; keep only "type"',
+      },
+    ]);
   });
 
   it('rejects bad type patterns with a precise path', () => {
@@ -109,9 +134,8 @@ describe('TasksFile schema', () => {
       'tasks.0.trigger.type',
     );
     expect(
-      issues(withTask({ trigger: { kind: 'event', type_any: ['ok.fine', 'task.fail*'] } }))[0]
-        ?.path,
-    ).toBe('tasks.0.trigger.type_any.1');
+      issues(withTask({ trigger: { kind: 'event', type: ['ok.fine', 'task.fail*'] } }))[0]?.path,
+    ).toBe('tasks.0.trigger.type.1');
   });
 
   it('rejects invalid filters', () => {
@@ -207,9 +231,7 @@ describe('TasksFile schema', () => {
     ]);
     expect(
       issues({
-        tasks: [
-          { name: 'notify', trigger: { kind: 'event', type_any: ['task.*.failed'] }, action },
-        ],
+        tasks: [{ name: 'notify', trigger: { kind: 'event', type: ['task.*.failed'] }, action }],
       }),
     ).toEqual([]);
   });

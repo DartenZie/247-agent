@@ -33,7 +33,7 @@ describe('lintTasks', () => {
           workspace: { kind: 'temp' },
           tools: ['read'],
           prompt: 'fix it',
-          post: [{ shell: ['make', 'test'], when: "result.files > '0'" }],
+          post: [{ cmd: ['make', 'test'], when: "result.files > '0'" }],
         },
       },
       {
@@ -87,7 +87,7 @@ describe('lintTasks', () => {
       {
         name: 'prompt',
         trigger: { kind: 'manual' },
-        action: { kind: 'llm', input: 'Is it ${ event.payload.urgent == true }?' },
+        action: { kind: 'llm', prompt: 'Is it ${ event.payload.urgent == true }?' },
       },
     ]);
     expect(lintTasks(tasks).map((w) => w.path)).toEqual([
@@ -97,11 +97,40 @@ describe('lintTasks', () => {
       'tasks[0].emit[0].each',
       'tasks[0].emit[0].payload.flag',
       'tasks[0].state_updates.site.flag',
-      'tasks[1].action.input',
+      'tasks[1].action.prompt',
     ]);
     expect(lintTasks(tasks)[1]?.message).toBe(
       "steps[0] > '3': '3' is a string and JMESPath orders only numbers; write `3`",
     );
+  });
+
+  it('names the root each field is evaluated over, and leaves valid expressions alone (#132)', () => {
+    const tasks = parse([
+      {
+        name: 'route',
+        // A payload field may itself be called `event`.
+        trigger: { kind: 'event', type: 'a.b', filter: 'payload.event == `1` && event.payload.x' },
+        action: { kind: 'shell', cmd: ['echo', '${payload.x}', '${event.payload.event}'] },
+        emit: [
+          { type: 'c.d', when: "payload.x == 'y'" },
+          { type: 'c.e', when: "event.payload.event == 'y' && result.ok && @.event.type" },
+        ],
+      },
+    ]);
+    expect(lintTasks(tasks).map((w) => [w.path, w.message])).toEqual([
+      [
+        'tasks[0].trigger.filter',
+        'payload.event == `1` && event.payload.x: "event" is not available here, so it reads as null; this filter sees the event itself: write payload.x, not event.payload.x',
+      ],
+      [
+        'tasks[0].action.cmd[1]',
+        'payload.x: "payload" is not available here, so it reads as null; the trigger event is under event: write event.payload',
+      ],
+      [
+        'tasks[0].emit[0].when',
+        "payload.x == 'y': \"payload\" is not available here, so it reads as null; the trigger event is under event and the action's result under result: write event.payload.x or result.x",
+      ],
+    ]);
   });
 
   it('flags a root that is not available where it stands, with what to write', () => {
@@ -141,7 +170,7 @@ describe('lintTasks', () => {
           workspace: { kind: 'temp' },
           tools: ['read'],
           prompt: 'fix ${result.x} in ${sort_by(event.payload.files, &name)[0].name}',
-          post: [{ shell: ['test', '${result.status}'], when: "result.status == 'done'" }],
+          post: [{ cmd: ['test', '${result.status}'], when: "result.status == 'done'" }],
         },
       },
       {
@@ -149,7 +178,7 @@ describe('lintTasks', () => {
         trigger: { kind: 'manual' },
         action: {
           kind: 'llm',
-          input: 'draft it',
+          prompt: 'draft it',
           output_schema: {
             type: 'object',
             properties: { body: { type: 'string', description: 'keep ${name} as written' } },
@@ -204,7 +233,7 @@ describe('lintTasks', () => {
       ],
       [
         'tasks[0].emit[1].payload.p',
-        'payload: "payload" is not available here, so it reads as null; the trigger event is under event: write event.payload',
+        'payload: "payload" is not available here, so it reads as null; the trigger event is under event and the action\'s result under result: write event.payload.x or result.x',
       ],
       [
         'tasks[0].state_updates.digest.last_uid',
@@ -231,7 +260,7 @@ describe('lintTasks', () => {
               workspace: { kind: 'temp' },
               tools: ['read'],
               prompt: 'x ${steps[0]}',
-              post: [{ shell: ['test', '${steps[0]}'], when: "steps[0] == 'hi' && result.ok" }],
+              post: [{ cmd: ['test', '${steps[0]}'], when: "steps[0] == 'hi' && result.ok" }],
             },
           ],
         },
@@ -297,7 +326,7 @@ describe('eventCycles', () => {
   const sh = { kind: 'shell', cmd: ['true'] };
   const on = (name: string, type: string | string[], emits: string[] = []) => ({
     name,
-    trigger: { kind: 'event', ...(Array.isArray(type) ? { type_any: type } : { type }) },
+    trigger: { kind: 'event', type },
     action: sh,
     ...(emits.length === 0 ? {} : { emit: emits.map((t) => ({ type: t })) }),
   });
@@ -354,5 +383,57 @@ describe('eventCycles', () => {
       ['ping', 'tasks[0].trigger'],
     ]);
     expect(lintTasks(two, all)).toEqual([]);
+  });
+});
+
+describe('lintTasks: a run budget set twice', () => {
+  const llm = { kind: 'llm', prompt: 'x' };
+  const decide = {
+    kind: 'decide',
+    state: { x: 'y' },
+    questions: { ok: { type: 'choice', instructions: 'ok?', criteria: { yes: 'yes', no: 'no' } } },
+  };
+  const agent = { kind: 'agent', workspace: { kind: 'temp' }, tools: ['read'], prompt: 'x' };
+  const chat = { kind: 'chat', connector: 'tg' };
+  const task = (name: string, action: { kind: string; [k: string]: unknown }, budget?: number) => {
+    const trigger =
+      action.kind === 'chat' ? { kind: 'event', type: 'chat.message' } : { kind: 'manual' };
+    return budget === undefined
+      ? { name, trigger, action }
+      : { name, trigger, action, budget: { max_usd: budget } };
+  };
+  const twice = (tasks: unknown[]) =>
+    lintIssues(parse(tasks)).filter((w) => w.path.endsWith('.budget'));
+
+  it('warns on a single action that sets budget.max_usd next to the task budget, naming the cap', () => {
+    const issues = twice([
+      task('a', { ...llm, budget: { max_usd: 0.5 } }, 1),
+      task('b', { ...decide, budget: { max_usd: 0.01 } }, 0.005),
+      task('c', { ...agent, budget: { max_usd: 2 } }, 3),
+      task('d', { ...chat, budget: { max_usd: 0.2, daily_usd: 5 } }, 0.1),
+    ]);
+    expect(issues.map((w) => [w.task, w.path])).toEqual([
+      ['a', 'tasks[0].budget'],
+      ['b', 'tasks[1].budget'],
+      ['c', 'tasks[2].budget'],
+      ['d', 'tasks[3].budget'],
+    ]);
+    expect(issues[0]?.message).toBe(
+      "the task's budget.max_usd and the action's both cap this run and the smaller ($0.5) " +
+        "applies, so one is redundant; set it once, as the action's budget.max_usd",
+    );
+    expect(issues[1]?.message).toContain('the smaller ($0.005) applies');
+  });
+
+  it('does not warn for a sequence, a budget set once, or a chat action with only daily_usd', () => {
+    expect(
+      twice([
+        task('seq', { kind: 'sequence', steps: [{ ...llm, budget: { max_usd: 0.1 } }, llm] }, 1),
+        task('task_only', agent, 1),
+        task('action_only', { ...llm, budget: { max_usd: 1 } }),
+        task('daily', { ...chat, budget: { daily_usd: 5 } }, 0.1),
+        task('shell', { kind: 'shell', cmd: ['true'] }, 1),
+      ]),
+    ).toEqual([]);
   });
 });

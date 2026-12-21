@@ -66,10 +66,11 @@ tasks:
         <email>
         \${event.payload.body}
         </email>
-      result: { path: RESULT.json, schema: schemas/site_change.json }
+      result: { path: RESULT.json }
+      output_schema: schemas/site_change.json
       post:
-        - shell: [sh, -c, 'test -f data/events.yaml && echo gated > gate.txt']
-        - shell: [sh, -c, 'echo "\${result.summary}" > summary.txt']
+        - cmd: [sh, -c, 'test -f data/events.yaml && echo gated > gate.txt']
+        - cmd: [sh, -c, 'echo "\${result.summary}" > summary.txt']
     emit:
       - type: site.change_ready
         when: "result.status == 'done'"
@@ -99,7 +100,7 @@ tasks:
       args: { text: "Cannot do it yet: \${event.payload.summary} (missing: \${join(', ', event.payload.missing)})" }
 
   - name: notify
-    trigger: { kind: event, type_any: ["task.*.failed", budget.exceeded] }
+    trigger: { kind: event, type: ["task.*.failed", budget.exceeded] }
     action:
       kind: connector
       connector: chat
@@ -364,7 +365,7 @@ describe('agent task during a stop whose signal also reaches the children (#348)
       tools: [read]
       prompt: "\${event.payload.body}"
       post:
-        - shell: ${JSON.stringify(gate)}
+        - cmd: ${JSON.stringify(gate)}
 `,
     );
     expect(await daemon.reload()).toMatchObject({ ok: true });
@@ -462,7 +463,7 @@ describe('agent task during a stop whose signal also reaches the children (#348)
       tools: [read]
       prompt: "\${event.payload.body}"
       post:
-        - shell: ${JSON.stringify(['sh', '-c', postGate])}
+        - cmd: ${JSON.stringify(['sh', '-c', postGate])}
 `,
     );
     const start = async (): Promise<void> => {

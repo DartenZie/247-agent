@@ -70,12 +70,13 @@ trigger:
   filter: "payload.from == 'editor@example.com'"
 ```
 
-One run starts per matching event. Give exactly one of `type` or `type_any`:
+One run starts per matching event. `type` takes one type or a list of them; any one
+matches:
 
 ```yaml
 trigger:
   kind: event
-  type_any: [task.publish_site.succeeded, "task.*.failed", budget.exceeded]
+  type: [task.publish_site.succeeded, "task.*.failed", budget.exceeded]
 ```
 
 An event type is dot-separated lowercase segments (`email.received`,
@@ -202,8 +203,7 @@ Each param:
 
 | Field | Required | Default | Meaning |
 |---|---|---|---|
-| `type` | one of the two | | an event type, with `*` for exactly one segment |
-| `type_any` | one of the two | | a list of such types; any match starts a run |
+| `type` | yes | | an event type, with `*` for exactly one segment, or a list of such types; any match starts a run |
 | `filter` | no | | JMESPath over the whole event; a truthy result starts the run |
 
 ### `manual`

@@ -579,6 +579,30 @@ describe('a reload while a run is in flight (#38)', () => {
     });
   });
 
+  it('resumes a run an older build pinned, under older field names', async () => {
+    const ex = make();
+    ex.start();
+    const trigger = await askAndSuspend(ex);
+    const id = runOf('gate', trigger)?.id ?? '';
+    const pinned = env.store.runs.config(id) as Record<string, unknown>;
+    // What an older build stored: `type` as written, or the older `type_any`.
+    env.store.runs.setConfig(id, {
+      ...pinned,
+      trigger: { kind: 'event', type_any: ['x.ask'] },
+    });
+    await ex.stop();
+
+    const next = make();
+    next.start();
+    publish('chat.reply', { correlation_id: trigger.correlation_id, approved: true, text: 'y' });
+    bus.dispatcher.drain();
+    await next.idle();
+    expect(runOf('gate', trigger)).toMatchObject({
+      status: 'succeeded',
+      result: { steps: ['asked ok?', expect.anything(), 'pushed after y (asked ok?)'] },
+    });
+  });
+
   it('retries a recovered run under the steps it started with', async () => {
     const ex = make();
     ex.start();

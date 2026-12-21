@@ -321,8 +321,8 @@ describe('runAgent', () => {
         system_file: 'prompts/sys.md',
         budget: { max_usd: 0.5 },
         post: [
-          { shell: ['sh', '-c', 'test -f data.txt && echo "${result.summary}" > gate.txt'] },
-          { shell: ['false'], when: 'result.nothing_here' },
+          { cmd: ['sh', '-c', 'test -f data.txt && echo "${result.summary}" > gate.txt'] },
+          { cmd: ['false'], when: 'result.nothing_here' },
         ],
       },
       c,
@@ -395,12 +395,25 @@ describe('runAgent', () => {
     expect(lines.find((l) => l.msg === 'agent.result')).toMatchObject({ status: 'done' });
   });
 
+  it('runs an action an older build stored, with a post gate under its older name shell', async () => {
+    const agents = fakeAgents(async function* (env) {
+      writeResult(env.cwd, { status: 'done', summary: 'ok' });
+      return stop();
+    }, workDir);
+    const stored = {
+      ...action,
+      post: [{ shell: ['sh', '-c', 'echo "${result.summary}" > gate.txt'] }],
+    };
+    await expect(runAgent(stored, ctx(agents))).resolves.toEqual({ status: 'done', summary: 'ok' });
+    expect(readFileSync(join(workDir, 'run_test', 'gate.txt'), 'utf8')).toBe('ok\n');
+  });
+
   it('skips the post gates on a blocked result and still succeeds, so emit can route it', async () => {
     const agents = fakeAgents(async function* (env) {
       writeResult(env.cwd, { status: 'blocked', summary: 'no date given', missing: ['date'] });
       return stop();
     }, workDir);
-    const result = await runAgent({ ...action, post: [{ shell: ['false'] }] }, ctx(agents));
+    const result = await runAgent({ ...action, post: [{ cmd: ['false'] }] }, ctx(agents));
     expect(result).toEqual({ status: 'blocked', summary: 'no date given', missing: ['date'] });
     expect(existsSync(join(workDir, 'run_test'))).toBe(true);
     expect(lines.filter((l) => l.msg === 'agent.post_gate')).toEqual([]);
@@ -577,7 +590,7 @@ describe('runAgent', () => {
     expect(isRetryable(err)).toBe(true);
   });
 
-  it('validates the result against the baseline and result.schema', async () => {
+  it('validates the result against the baseline and output_schema', async () => {
     llm = fakeLlmPort({
       systemFiles: {
         'schemas/x.json': JSON.stringify({
@@ -592,25 +605,64 @@ describe('runAgent', () => {
       writeResult(env.cwd, doc);
       return stop();
     }, workDir);
-    const withSchema = { ...action, result: { schema: 'schemas/x.json' } };
+    const withSchema = { ...action, output_schema: 'schemas/x.json' };
     await expect(runAgent(withSchema, ctx(agents))).rejects.toThrow(/RESULT.json: status/);
     doc = { status: 'done', summary: 'x' };
-    await expect(runAgent(withSchema, ctx(agents))).rejects.toThrow(/does not match result.schema/);
+    await expect(runAgent(withSchema, ctx(agents))).rejects.toThrow(/does not match output_schema/);
     doc = { status: 'done', summary: 'x', files_changed: [] };
     await expect(runAgent(withSchema, ctx(agents))).resolves.toMatchObject({ status: 'done' });
     expect(agents.prompts.at(-1)).toContain('"required":["files_changed"]');
   });
 
-  it('names the line and column of a result.schema that is not JSON, never its text (#341)', async () => {
+  it('takes output_schema inline, and as result.schema from an action an older build stored', async () => {
+    const schema = {
+      type: 'object',
+      required: ['files_changed'],
+      properties: { files_changed: { type: 'array' } },
+    };
+    llm = fakeLlmPort({ systemFiles: { 'schemas/x.json': JSON.stringify(schema) } });
+    let doc: unknown = { status: 'done', summary: 'x' };
+    const agents = fakeAgents(async function* (env) {
+      writeResult(env.cwd, doc);
+      return stop();
+    }, workDir);
+    const inline = { ...action, output_schema: schema };
+    const stored = { ...action, result: { path: 'RESULT.json', schema: 'schemas/x.json' } };
+    for (const a of [inline, stored]) {
+      doc = { status: 'done', summary: 'x' };
+      await expect(runAgent(a, ctx(agents))).rejects.toThrow(/does not match output_schema/);
+      doc = { status: 'done', summary: 'x', files_changed: [] };
+      await expect(runAgent(a, ctx(agents))).resolves.toMatchObject({ status: 'done' });
+      expect(agents.prompts.at(-1)).toContain('"required":["files_changed"]');
+    }
+  });
+
+  it('fails non-retryably on an output_schema file that is no JSON Schema object', async () => {
+    llm = fakeLlmPort({ systemFiles: { 'schemas/x.json': '[1]', 'schemas/y.json': '{' } });
+    const agents = fakeAgents(async function* (env) {
+      writeResult(env.cwd, { status: 'done', summary: 'x' });
+      return stop();
+    }, workDir);
+    await expect(
+      runAgent({ ...action, output_schema: 'schemas/x.json' }, ctx(agents)),
+    ).rejects.toThrow(
+      new NonRetryableError('output_schema schemas/x.json must be a JSON Schema object'),
+    );
+    await expect(
+      runAgent({ ...action, output_schema: 'schemas/y.json' }, ctx(agents)),
+    ).rejects.toThrow(/^output_schema schemas\/y\.json: JSON syntax error/);
+  });
+
+  it('names the line and column of an output_schema that is not JSON, never its text (#341)', async () => {
     llm = fakeLlmPort({ systemFiles: { 'schemas/x.json': '{"type": canary-value-123}' } });
     const agents = fakeAgents(async function* () {
       return stop();
     }, workDir);
-    const err = await runAgent({ ...action, result: { schema: 'schemas/x.json' } }, ctx(agents))
+    const err = await runAgent({ ...action, output_schema: 'schemas/x.json' }, ctx(agents))
       .then(() => undefined)
       .catch((e: unknown) => e);
     expect((err as Error).message).toMatch(
-      /^result\.schema schemas\/x\.json: JSON syntax error at line 1, column 10: /,
+      /^output_schema schemas\/x\.json: JSON syntax error at line 1, column 10: /,
     );
     expect(isRetryable(err)).toBe(false);
     expect([(err as Error).message, (err as Error).stack].join()).not.toContain('canary');
@@ -1057,7 +1109,7 @@ describe('runAgent', () => {
       return stop();
     }, workDir);
     const err = await runAgent(
-      { ...action, post: [{ shell: ['sh', '-c', 'echo boom >&2; exit 7'] }] },
+      { ...action, post: [{ cmd: ['sh', '-c', 'echo boom >&2; exit 7'] }] },
       ctx(agents),
     ).catch((e: unknown) => e);
     expect(err).toBeInstanceOf(Error);
@@ -1073,7 +1125,7 @@ describe('runAgent', () => {
     }, workDir);
     const bin = new URL('../../test/fixtures/bin', import.meta.url).pathname;
     const err = await runAgent(
-      { ...action, post: [{ shell: ['true'] }] },
+      { ...action, post: [{ cmd: ['true'] }] },
       ctx(agents, {
         sandbox: { backend: 'bwrap', extra_args: [], ro_binds: [], rw_binds: [] },
         childEnv: {
@@ -1137,7 +1189,7 @@ describe('runAgent', () => {
     const cfg = {
       ...action,
       workspace: { kind: 'git-worktree', repo, branch: 'main' },
-      post: [{ shell: ['git', 'commit', '-qam', 'agent: ${result.summary}'] }],
+      post: [{ cmd: ['git', 'commit', '-qam', 'agent: ${result.summary}'] }],
     };
     await expect(runAgent(cfg, ctx(agents))).resolves.toMatchObject({ status: 'done' });
     const ws = join(workDir, 'run_test');
@@ -1170,7 +1222,7 @@ describe('runAgent', () => {
     const cfg = {
       ...action,
       workspace: { kind: 'git-worktree', repo, branch: 'main' },
-      post: [{ shell: ['git', 'commit', '-qam', 'agent: ${result.summary}'] }],
+      post: [{ cmd: ['git', 'commit', '-qam', 'agent: ${result.summary}'] }],
     };
     await expect(runAgent(cfg, ctx(agents))).resolves.toMatchObject({ status: 'done' });
     const ws = join(workDir, 'run_test');
@@ -1202,7 +1254,7 @@ describe('runAgent', () => {
     const cfg = {
       ...action,
       workspace: { kind: 'git-worktree', repo, branch: 'main' },
-      post: [{ shell: ['git', 'commit', '-qam', 'agent: ${result.summary}'] }],
+      post: [{ cmd: ['git', 'commit', '-qam', 'agent: ${result.summary}'] }],
     };
     const err = await runAgent(cfg, ctx(agents)).catch((e: unknown) => e);
     expect(err).toBeInstanceOf(Error);
@@ -1230,7 +1282,7 @@ describe('runAgent', () => {
         ...action,
         post: [
           {
-            shell: [
+            cmd: [
               'sh',
               '-c',
               'test -z "$OA_SECRET_X" && test "$MARK" = given && test "$FOO" = bar',
@@ -1394,7 +1446,7 @@ describe('readAgentResult', () => {
     writeFileSync(join(ws, 'RESULT.json'), '{"status":"done","summary":"s","n":"x"}');
     expect(
       readAgentResult(ws, 'RESULT.json', { type: 'object', properties: { n: { type: 'number' } } }),
-    ).toMatchObject({ error: expect.stringMatching(/does not match result.schema: n/) as string });
+    ).toMatchObject({ error: expect.stringMatching(/does not match output_schema: n/) as string });
     expect(readAgentResult(ws, 'RESULT.json', undefined)).toEqual({
       ok: true,
       result: { status: 'done', summary: 's', n: 'x' },

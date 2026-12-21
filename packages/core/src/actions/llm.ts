@@ -1,10 +1,12 @@
 import { z } from 'zod';
 
 import { LLM_BATCH_ENDED } from '../bus/matcher.js';
+import { currentAction } from '../config/aliases.js';
 import { BATCH_WAIT_MS } from '../llm/batches.js';
 import { Budget, EFFORTS } from '../llm/config.js';
 import type { LlmCall, LlmCallContext, LlmCallResult, LlmPort } from '../llm/types.js';
 import type { JsonValue } from '../store/types.js';
+import { OutputSchemaFile, readSchemaFile } from './output-schema.js';
 import { NonRetryableError, type ActionContext } from './types.js';
 
 const NAME = /^[a-z][a-z0-9_]*$/;
@@ -12,7 +14,8 @@ const NAME = /^[a-z][a-z0-9_]*$/;
 /**
  * docs/internal/model-actions.md: one model call, optional structured output, no loop. `provider` and
  * `model` fall back to `defaults.llm`. The system prompt is static (it is prompt-cached);
- * everything volatile goes in `input`, which is rendered last. `batch: true` sends the call
+ * everything volatile goes in `prompt`, which is rendered last (`input` is its older name,
+ * `config/aliases.ts`). `batch: true` sends the call
  * through the provider's Message Batches API at half price and parks the run until the
  * result arrives as an `llm.batch.ended` event.
  */
@@ -28,9 +31,14 @@ export const LlmAction = z
     system: z.string().min(1).optional(),
     system_file: z.string().min(1).optional(),
     /** Templated; the user turn. */
-    input: z.string().min(1),
-    /** A JSON Schema object; with it the result is the parsed object, without it `{text}`. */
-    output_schema: z.looseObject({ type: z.literal('object') }).optional(),
+    prompt: z.string().min(1),
+    /**
+     * A JSON Schema object, inline or as a file relative to agent.yaml; with it the result
+     * is the parsed object, without it `{text}`.
+     */
+    output_schema: z
+      .union([OutputSchemaFile, z.looseObject({ type: z.literal('object') })])
+      .optional(),
     budget: Budget.optional(),
     /** Message Batches (anthropic providers): half price, the run waits up to 25h for the result. */
     batch: z.boolean().optional(),
@@ -48,7 +56,7 @@ export const LlmAction = z
         ctx.addIssue({
           code: 'custom',
           path: [key],
-          message: 'system prompts are static (prompt cache); put dynamic content in "input"',
+          message: 'system prompts are static (prompt cache); put dynamic content in "prompt"',
         });
       }
     }
@@ -57,7 +65,8 @@ export const LlmAction = z
 export type LlmActionConfig = z.infer<typeof LlmAction>;
 
 export async function runLlm(action: unknown, ctx: ActionContext): Promise<JsonValue> {
-  const cfg = LlmAction.parse(action);
+  // A run pinned by an older build may hold older field names.
+  const cfg = LlmAction.parse(currentAction(action));
   const llm = ctx.llm;
   if (llm === undefined) {
     throw new NonRetryableError('no llm service is configured');
@@ -73,7 +82,7 @@ export async function runLlm(action: unknown, ctx: ActionContext): Promise<JsonV
   const maxTokens = cfg.max_tokens ?? llm.defaults.max_tokens;
   const system =
     cfg.system ?? (cfg.system_file === undefined ? undefined : llm.readSystemFile(cfg.system_file));
-  const input = ctx.renderText(cfg.input);
+  const input = ctx.renderText(cfg.prompt);
   const caps = [cfg.budget?.max_usd, ctx.task.budget?.max_usd].filter((x) => x !== undefined);
   const maxUsd = caps.length === 0 ? undefined : Math.min(...caps);
   const call: LlmCall = {
@@ -81,7 +90,10 @@ export async function runLlm(action: unknown, ctx: ActionContext): Promise<JsonV
     model,
     system,
     input,
-    outputSchema: cfg.output_schema,
+    outputSchema:
+      typeof cfg.output_schema === 'string'
+        ? readSchemaFile((f) => llm.readSystemFile(f), cfg.output_schema, { object: true })
+        : cfg.output_schema,
     maxTokens,
     effort: cfg.effort ?? llm.defaults.effort,
     maxUsd,

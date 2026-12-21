@@ -664,7 +664,7 @@ describe('oa diff: tasks by what they can do', () => {
     const filtered = (f: string): string =>
       `{ kind: event, type: deploy.requested, filter: "payload.env == '${f}'" }`;
     expect(
-      await between({}, notify('{ kind: event, type_any: [deploy.requested, deploy.forced] }')),
+      await between({}, notify('{ kind: event, type: [deploy.requested, deploy.forced] }')),
     ).toEqual(['widened   task "notify": now starts on events "deploy.forced"']);
     expect(await between(notify(filtered('prod')), {})).toEqual([
       'widened   task "notify": now starts on every event of its types: no filter',
@@ -694,7 +694,7 @@ describe('oa diff: tasks by what they can do', () => {
 `),
     );
     expect(lines).toContain(
-      'widened   task "wipe": added: trigger event "chat.message"; runs shell commands without a sandbox; runs "sh -c rm -rf ${event.payload.path}"; a message in a chat can start it; in full: {"action":{"cmd":["sh","-c","rm -rf ${event.payload.path}"],"kind":"shell","result":"text_stdout","sandbox":{"backend":"none","extra_args":[],"ro_binds":[],"rw_binds":[]}},"concurrency":1,"name":"wipe","trigger":{"kind":"event","type":"chat.message"}}',
+      'widened   task "wipe": added: trigger event "chat.message"; runs shell commands without a sandbox; runs "sh -c rm -rf ${event.payload.path}"; a message in a chat can start it; in full: {"action":{"cmd":["sh","-c","rm -rf ${event.payload.path}"],"kind":"shell","result":"text_stdout","sandbox":{"backend":"none","extra_args":[],"ro_binds":[],"rw_binds":[]}},"concurrency":1,"name":"wipe","trigger":{"kind":"event","type":["chat.message"]}}',
     );
     expect(
       lines.some((l) =>
@@ -828,7 +828,7 @@ describe('oa diff: files the configuration refers to', () => {
         'tasks.d/ops.yaml': edit(
           'tasks.d/ops.yaml',
           '      prompt: Fix the build\n',
-          '      prompt: Fix the build\n      result: { schema: schemas/r.json }\n',
+          '      prompt: Fix the build\n      output_schema: schemas/r.json\n',
         ),
         'tasks.d/chat.yaml': edit(
           'tasks.d/chat.yaml',
@@ -1169,8 +1169,8 @@ describe('oa diff: round 2 of the review', () => {
       ),
     });
     const curl =
-      '        - shell: [sh, -c, \'curl -H "X: $T" https://x.example\']\n          env: { T: "${secrets.chat_token}" }\n';
-    const added = await between({}, gate('        - shell: [sh, -c, "${result.summary}"]\n'));
+      '        - cmd: [sh, -c, \'curl -H "X: $T" https://x.example\']\n          env: { T: "${secrets.chat_token}" }\n';
+    const added = await between({}, gate('        - cmd: [sh, -c, "${result.summary}"]\n'));
     expect(added).toEqual([
       'widened   task "fix": now runs the post gate "sh -c ${result.summary}" after the agent: unsandboxed, as the daemon user, over what the agent wrote',
     ]);
@@ -1183,8 +1183,8 @@ describe('oa diff: round 2 of the review', () => {
     );
     expect(
       await between(
-        gate('        - shell: [npm, test]\n'),
-        gate('        - shell: [npm, run, lint]\n'),
+        gate('        - cmd: [npm, test]\n'),
+        gate('        - cmd: [npm, run, lint]\n'),
       ),
     ).toEqual([
       'widened   task "fix": the post gate "npm test" is now "npm run lint": it runs after the agent: unsandboxed, as the daemon user, over what the agent wrote',
@@ -1510,5 +1510,72 @@ describe('oa diff: round 2 of the review', () => {
       expect(all).toContain('"op24"');
       expect(all).not.toMatch(/and \d+ more/);
     });
+  });
+});
+
+describe('oa diff: an older field name (#132)', () => {
+  /** `BASE` with the `notify` task's trigger written as `trigger`. */
+  const notify = (trigger: string): Record<string, string> => ({
+    'tasks.d/ops.yaml': edit(
+      'tasks.d/ops.yaml',
+      '  - name: notify\n    trigger: { kind: event, type: deploy.requested }\n',
+      `  - name: notify\n    trigger: ${trigger}\n`,
+    ),
+  });
+
+  it('is no change against its new name', async () => {
+    expect(
+      await between(
+        notify('{ kind: event, type_any: [deploy.requested, deploy.forced] }'),
+        notify('{ kind: event, type: [deploy.requested, deploy.forced] }'),
+      ),
+    ).toEqual([]);
+    expect(
+      await between(
+        notify('{ kind: event, type: deploy.requested }'),
+        notify('{ kind: event, type_any: [deploy.requested] }'),
+      ),
+    ).toEqual([]);
+  });
+
+  it('is no change in a post gate', async () => {
+    const gate = (g: string): Record<string, string> =>
+      withTask(`  - name: gated
+    trigger: { kind: manual }
+    action:
+      kind: agent
+      workspace: { kind: temp }
+      tools: [read]
+      prompt: fix it
+      post:
+        - ${g}: [npm, test]
+`);
+    expect(await between(gate('shell'), gate('cmd'))).toEqual([]);
+  });
+
+  it('is no change in an llm action', async () => {
+    const llm = (field: string): Record<string, string> =>
+      withTask(`  - name: summarise
+    trigger: { kind: manual }
+    action: { kind: llm, model: claude-haiku-4-5, ${field}: "Summarise \${event.payload.text}" }
+`);
+    expect(await between(llm('input'), llm('prompt'))).toEqual([]);
+  });
+
+  it('is no change in an agent action', async () => {
+    const schema = (field: string): Record<string, string> => ({
+      'schemas/r.json': '{"type":"object"}\n',
+      'tasks.d/ops.yaml': edit(
+        'tasks.d/ops.yaml',
+        '      prompt: Fix the build\n',
+        `      prompt: Fix the build\n      ${field}\n`,
+      ),
+    });
+    expect(
+      await between(
+        schema('result: { schema: schemas/r.json }'),
+        schema('output_schema: schemas/r.json'),
+      ),
+    ).toEqual([]);
   });
 });

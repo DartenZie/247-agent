@@ -25,7 +25,7 @@ tasks:
     action:
       kind: llm
       system: Summarise the directory listing.
-      input: '${event.payload.dir}'
+      prompt: '${event.payload.dir}'
       batch: true
   - name: coverage_agent
     trigger: { kind: manual }
@@ -39,7 +39,7 @@ tasks:
       mcp_servers: [{ connector: github, ops: [get_issue] }]
       prompt: Run the tests
       post:
-        - shell: [npm, test]
+        - cmd: [npm, test]
           env: { CI: '1' }
           when: "result.status == 'done'"
   - name: coverage_chat

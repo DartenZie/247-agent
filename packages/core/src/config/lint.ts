@@ -21,7 +21,8 @@ export interface TaskWarning {
  * `for.filter` as a whole, with every template in it standing in as a placeholder
  * (`lintWaitFilter`). Also every event cycle between the tasks of `all` (the whole config,
  * `tasks` by default), reported at the trigger of its first task when that task is in
- * `tasks` (`eventCycles`).
+ * `tasks` (`eventCycles`). Also a run cap a single action and its task both set
+ * (`lintBudgets`).
  */
 export function lintTasks(
   tasks: readonly TaskConfig[],
@@ -119,8 +120,33 @@ export function lintTasks(
     if (task.state_updates !== undefined) {
       templates(task.state_updates, `${at}.state_updates`, () => ROUTING_ROOTS);
     }
+    add(`${at}.budget`, lintBudgets(task));
   });
   return out;
+}
+
+/**
+ * A run cap set twice: the task's `budget.max_usd` and the action's own, on an action that
+ * is not a `sequence`. Both cap the same run's total and the smaller applies, so one of them
+ * says nothing. In a sequence a step's cap binds only while that step's calls run, so a
+ * task budget beside step budgets is the intended use. A `chat` action's `daily_usd` is a
+ * cap per day of the task, not per run, and does not count.
+ */
+function lintBudgets(task: TaskConfig): string[] {
+  const a = task.action;
+  const own =
+    a.kind === 'llm' || a.kind === 'decide' || a.kind === 'agent' || a.kind === 'chat'
+      ? a.budget?.max_usd
+      : undefined;
+  const run = task.budget?.max_usd;
+  if (own === undefined || run === undefined) {
+    return [];
+  }
+  return [
+    "the task's budget.max_usd and the action's both cap this run and the smaller " +
+      `($${String(Math.min(own, run))}) applies, so one is redundant; set it once, as the ` +
+      "action's budget.max_usd",
+  ];
 }
 
 /** `lintTasks` as issues for `oa validate`, each naming its task. */
@@ -139,8 +165,8 @@ export interface CycleHop {
 
 /**
  * Cycles in the static graph from what a task's runs publish (its `emit` types and
- * `task.<name>.succeeded|failed|cancelled`) to the event triggers whose `type` or
- * `type_any` match it. Filters are ignored: they may end a cycle at run time, which only
+ * `task.<name>.succeeded|failed|cancelled`) to the event triggers whose `type` patterns
+ * match it. Filters are ignored: they may end a cycle at run time, which only
  * the author can tell. A task never triggers on its own events, so a cycle has at least
  * two tasks. One cycle per strongly connected group: the shortest through the group's
  * task that comes first in `tasks`, starting there. Other cycles of the group go unnamed.
@@ -150,8 +176,7 @@ export function eventCycles(tasks: readonly TaskConfig[]): CycleHop[][] {
     if (t.trigger.kind !== 'event') {
       return [];
     }
-    const patterns = t.trigger.type !== undefined ? [t.trigger.type] : (t.trigger.type_any ?? []);
-    return patterns.map(compileTypePattern);
+    return t.trigger.type.map(compileTypePattern);
   });
   /** `edges[from]`: each task `to` it triggers, with the first type that does. */
   const edges = tasks.map((from, f) => {
@@ -248,7 +273,7 @@ const RENDERED: Record<TaskConfig['action']['kind'], readonly string[]> = {
   connector: ['args'],
   wait: ['for'],
   sequence: [],
-  llm: ['input'],
+  llm: ['prompt'],
   decide: ['state'],
   agent: ['prompt', 'post'],
   chat: [],
@@ -315,6 +340,11 @@ function elsewhere(name: string, event: boolean, result: boolean): string {
       return 'item exists only in the payload and dedup_key of an emit rule with each';
     case 'secrets':
       return 'secrets can be used only inside action';
+    case 'payload':
+      // Where the run's result is in scope too, the payload meant may be either.
+      return result
+        ? "the trigger event is under event and the action's result under result: write event.payload.x or result.x"
+        : 'the trigger event is under event: write event.payload';
     default:
       return `the trigger event is under event: write event.${name}`;
   }

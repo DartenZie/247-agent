@@ -27,7 +27,8 @@ read the run with `oa runs show`, read the log lines that share its `run_id`, fi
 | an event task never runs | the filter is false or throws (`trigger.filter_error` in the log); the type does not match (`*` is exactly one segment); the event came from the task's own runs; or the event is too deep in a chain (`event.depth_exceeded`) | `oa events show <event id>` prints the reason for each task; `oa emit <type> payload.json` warns when no task matches; compare numbers and booleans with backticks in the filter; a task never triggers on events its own runs produced |
 | `warning: no task would start a run for <type> and no waiting run matches it` from `oa emit`, or `event.unconsumed` in the log | no trigger and no wait names the type (often a typo), or the matching task is paused | `oa tasks ls` lists the types each task listens on; `oa events show <id>` gives the reason per task |
 | `oa validate` says `a task never triggers on its own "task.x.succeeded" event` | the trigger names the task's own lifecycle event | trigger on a domain event the task emits, or on another task's event |
-| `exactly one of "type" or "type_any" is required` | an event trigger with both or neither | keep one |
+| `"type" is required: an event type pattern, or a list of them` | an event trigger without `type` | add `type` |
+| `"type" and its older name "type_any" are both given; keep only "type"` | a field given under its new and its older name in one place (the same message for each [older name](../reference/task.md#older-field-names)) | keep the new name |
 | `schedule "…" never fires` or croner's `exactly five, six, or seven space separated parts are required` | a bad cron expression | fix the schedule; 5, 6 or 7 fields, seconds first when 6 or 7 |
 
 ## Configuration errors
