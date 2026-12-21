@@ -77,6 +77,7 @@ Write `/etc/247-agent/tasks.d/assistant.yaml`:
 ```yaml
 tasks:
   - name: assistant
+    display_name: Assistant
     description: Answers in the chat.
     trigger: { kind: event, type: chat.message }
     concurrency: 1

@@ -9,6 +9,7 @@ Condensed from `docs/reference/task.md`, `docs/tasks/` and the zod schema in
 ```yaml
 tasks:
   - name: fetch_email                 # [a-z][a-z0-9_]*, unique across all tasks files
+    display_name: Mail check          # optional, what people call it: a chat assistant and its confirm question say this, not the name; 80 chars, unique
     description: Fetches new mail.    # optional, up to 500 chars; oa tasks ls, the API, a chat's list_tasks
     trigger: { ... }                  # exactly one, see below
     action: { ... }                   # exactly one, see below
@@ -19,6 +20,8 @@ tasks:
     emit: [ ... ]                     # routing, see below
     budget: { max_usd: 0.5 }          # per run, every model call of every step; on a single model action set the action's budget instead
     chat: false                       # never started or resumed by anything a chat conversation set off (default true)
+events:                               # optional: what people call event types, whoever publishes them
+  - { type: email.received, display_name: New mail }   # concrete types, each once across all tasks files
 ```
 
 Defaults for `timeout` and `retry` come from `defaults:` in `agent.yaml`

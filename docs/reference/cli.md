@@ -120,6 +120,7 @@ What it compares:
 |---|---|
 | `chat task` | the tasks that `run_task` may start, the event types that `emit_event` may publish, the tasks whose runs the events from chat can start (also several hops later) and whose waits they can end, the tools that the model is offered, the tasks that the read tools show, the tasks that start without a confirmation tap, a chat task added, removed or moved to another connector, and its settings: `system`, `system_file`, `model`, `confirm_timeout`, limits and budgets with the values from `defaults.chat`. Permissions are compared by what they allow in each configuration: a new task that an unchanged pattern such as `backup_*` now matches is `widened`. A task under `confirm` counts as one that events from chat start only through events that the routing publishes, since `emit_event` refuses an event that would start it. A field of the action that `oa diff` does not know is `changed`, not classified, with its old and new value |
 | `task` | what each step can do, with the values from `defaults` applied: the event types the task starts on and whether it has a filter; a `shell` step's sandbox, binds, network and extra arguments (`--unshare-*` arguments narrow, others widen); an `agent` step's connector, tool kinds, `bash_allow` commands, `mcp_servers` ops, `unasked_execute`, worktree and `post` gates; each connector op it calls; each question that may be answered in words; each wait; each file a model reads. These are compared step by step, so a power that moves from one step to another shows, and a step that only moved is not reported. A `post` gate is a command that runs without a sandbox, as the daemon user, over what the agent wrote: one added, changed or removed is `widened`. An agent that moves to another connector is one line, `widened` only when the other connector is less confined. New or looser `trigger.params` of a task that chat can start are `widened`, since chat now supplies that input. An op that acts in the name of any user its caller names, such as the chat connector's `answer`, is `widened` with a text that says so wherever it is newly named. A new task or step is shown in full |
+| `event type` | the [`display_name`](task.md#display-names) that `events` gives it, added, removed or changed |
 | `secret` | each place a secret name goes: a step of a task, with its position in the task, a `post` gate (`post gate, unsandboxed`), a connector, a provider; never a value |
 | `agent.yaml` | each setting that changed, with its old and new value, masked. A raised or removed budget or limit is `widened`, and so are `defaults.sandbox` loosened, `metrics.listen` opened beyond the loopback address, a provider's `base_url` on another host, and any change of `secrets` |
 | `connector` | added with what it runs and its `config`, removed, or changed: its `exec`, `env`, `ops`, `emits`, sandbox, and each value of `config` that changed. `widened` also: for a chat connector `approvers` and `allowed_chat_ids` loosened; for the webhook connector a listen address beyond the loopback address, a route added or checked by a weaker `verify` kind; more `emits` |
@@ -427,14 +428,14 @@ unknown run or one that has already finished (`run "<id>" is already <status>`).
 ```
 <name>  cron    active  schedule="<cron>" next=<time>  last=<status> <time>  runs=<n> failed=<n>
 <name>  event   paused since <time>  on=<type>[,<type>…] filter="<filter>"  last=-  runs=0
-<name>  manual  active  last=-  runs=0  description="<description>"
+<name>  manual  active  last=-  runs=0  display_name="<display name>"  description="<description>"
 ```
 
 The fields after the state are the cron schedule and when it fires next, or the event
 types and filter of the trigger; the status of the newest run and when it finished (or
 was created, while it is unfinished), `-` when there is none; and how many runs the
 database holds for the task, with `failed=<n>` when some failed; and the task's
-`description` when it has one. `no tasks` when there are none.
+`display_name` and `description` when it has them. `no tasks` when there are none.
 
 `pause` stops the task from starting new runs, whatever triggers it, until you resume
 it: its events and cron ticks start no run, and `oa run` refuses it with

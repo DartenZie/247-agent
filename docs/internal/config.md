@@ -255,6 +255,21 @@ What validation cannot see: a secret's existence (resolved at run time; a missin
 fails the run non-retryably), a connector's own `config` schema (the connector validates
 it at start and exits 1), whether a `transport: acp` connector really speaks ACP.
 
+## Display names
+
+`display_name` on a task and the top-level `events: [{type, display_name}]` of a tasks file
+(`config/display-name.ts`, `EventName` in `schema.ts`) are labels: nothing matches, routes,
+dedups or is stored by them. Event types are named in their own list because no `emit` rule
+owns a type: connectors, chat and `oa emit` publish them too. `loadTasks` merges the lists;
+`CompiledConfig.eventNames` carries them.
+
+A task's display name must differ from every other task's name and display name after NFKC
+and lower-casing (`nameClashes()`, in the file and across files), and holds no
+`unsafeCodePoint`: the chat's confirmation question shows it alone, so it must name exactly
+one task. Readers: `bus/pause.ts` (`TaskEntry`), `ctx.inspect`, `chatControl.startable()`
+and the confirmation question
+([`chat-action.md`](chat-action.md#display-names)).
+
 ## Older field names
 
 `config/aliases.ts` holds every older name of a task field, one table per position

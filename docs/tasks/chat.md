@@ -116,6 +116,20 @@ its first 200 characters, as long as the conversation still holds it.
 A conversation starts with its first message: what the chat held before that is not
 part of it.
 
+### Names in the chat
+
+The assistant is told to call tasks and events what people call them, not by ids such as
+`backup_home` or `site.changed`. Give them a
+[`display_name`](../reference/task.md#display-names), and the assistant writes that name and
+understands it when you use it. For one without a display name it says in plain words what
+the task or event is. It writes an id when you ask for it, or in a command you have to type.
+
+The assistant sees the display names of the tasks that [`inspect`](#starting-and-stopping)
+lets it see, of the tasks it may start, and of the task whose end it reports.
+
+This is an instruction to the model, so an id can still slip into a reply. Text that your
+tasks post themselves is not rewritten: write the messages of a `send` or `ask` for people.
+
 ## Long conversations
 
 A conversation never ends, but the model reads only its recent part and a summary of the
@@ -355,15 +369,16 @@ action:
   confirm_timeout: 5m                   # how long the question waits for a tap, 10s to 30m
 ```
 
-The question is written by the daemon, not by the model. It shows the task, the payload
-exactly as the task will receive it (its `params` with their defaults filled in), who
-asked, and how long a tap counts. Characters that would display as nothing or as
+The question is written by the daemon, not by the model. It shows the task (by its
+[`display_name`](../reference/task.md#display-names), here `Database restore`, or by its
+name when it has none), the payload exactly as the task will receive it (its `params` with
+their defaults filled in), who asked, and how long a tap counts. Characters that would display as nothing or as
 something else, such as line separators, direction marks and zero-width characters,
 show as escapes like `\u202e`, and the names of the people who asked stay quoted on their
 line, so what you read is what starts:
 
 ```text
-Start the task "restore_db"?
+Start the task "Database restore"?
 Payload:
 {
   "snapshot": "2026-12-16"

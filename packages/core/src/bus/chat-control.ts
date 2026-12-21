@@ -83,6 +83,8 @@ export class ChatActError extends Error {
 /** A task chat may start, as the system text lists it. */
 export interface StartableTask {
   name: string;
+  /** What people call it; absent when the task has no `display_name`. */
+  display_name?: string | undefined;
   /** The manual trigger's params, as declared; absent when it declares none. */
   params?: JsonValue | undefined;
   /** It starts only after a person taps the confirmation question (`confirm`). */
@@ -95,6 +97,8 @@ export interface StartableTask {
  * (`confirmWait`) and hand its event id to `startTask`.
  */
 export interface ConfirmQuestion extends ConfirmBinding {
+  /** What the question calls the task: its `display_name`, else its name. */
+  label: string;
   text: string;
   options: string[];
   tap_only: true;
@@ -379,6 +383,7 @@ export function bindChatControl(
               : undefined;
           return {
             name: t.name,
+            ...(t.config.display_name === undefined ? {} : { display_name: t.config.display_name }),
             ...(params === undefined ? {} : { params }),
             ...(confirmsTask(lists('confirm'), t.name) ? { confirm: true as const } : {}),
           };
@@ -410,7 +415,8 @@ export function bindChatControl(
         );
       }
       const timeout = pinned?.confirm_timeout ?? CONFIRM_TIMEOUT;
-      const text = redact(confirmText({ task: name, payload: shown, askedBy, timeout }), hide);
+      const label = redact(lookup(name)?.display_name ?? name, hide);
+      const text = redact(confirmText({ task: label, payload: shown, askedBy, timeout }), hide);
       if (text.length > CONFIRM_TEXT_CHARS) {
         throw new ChatActError(
           'invalid_params',
@@ -419,6 +425,7 @@ export function bindChatControl(
       }
       return {
         ...binding(name, shown, dedupKey),
+        label,
         text,
         options: [...CONFIRM_OPTIONS],
         tap_only: true,

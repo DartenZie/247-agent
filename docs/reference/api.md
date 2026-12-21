@@ -375,7 +375,8 @@ null`, also after a failed attempt.
 ### TaskEntry
 
 ```json
-{ "name": "fetch_email", "description": "Fetches new mail.", "trigger": "cron", "paused_at": null,
+{ "name": "fetch_email", "display_name": "Mail check", "description": "Fetches new mail.",
+  "trigger": "cron", "paused_at": null,
   "schedule": "*/5 * * * *", "next_fire": "2026-10-04T08:05:00.000Z",
   "types": null, "filter": null,
   "last_run": { "id": "run_01J8Z3…", "status": "succeeded",
@@ -384,7 +385,8 @@ null`, also after a failed attempt.
             "cancelled": 0, "total": 42 } }
 ```
 
-`description` is the task's [`description`](task.md#the-envelope), or `null`. `trigger`
+`display_name` and `description` are the task's own
+([Task](task.md#the-envelope)), or `null`. `trigger`
 is `cron`, `event` or `manual`. `paused_at` is when the task was paused, or
 `null` when it runs normally. A cron task has `schedule` and `next_fire`. An event task
 has `types` (the types or patterns of its `type`) and `filter`. The other

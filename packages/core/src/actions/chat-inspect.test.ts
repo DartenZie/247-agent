@@ -67,6 +67,7 @@ const attempt = (over: Partial<AttemptRecord>): AttemptRecord => ({
 
 const task = (name: string, over: Partial<InspectTask> = {}): InspectTask => ({
   name,
+  display_name: null,
   description: null,
   trigger: 'manual',
   paused: false,
@@ -96,6 +97,7 @@ const TASKS: InspectTask[] = [
 /** A port over fixed tasks and runs; `site_build` was started by `secret_sync` and waits on it. */
 const fakePort: InspectPort = {
   tasks: () => TASKS,
+  eventNames: () => [],
   runs: (f) =>
     RUNS.filter(
       (r) =>
@@ -442,6 +444,19 @@ describe('read tools within their caps', () => {
     const view = JSON.parse(out.content) as { runs: { id: string; error: string }[] };
     expect(view.runs).toHaveLength(20);
     expect(view.runs[19]?.error).toMatch(/^exit code 23/);
+  });
+
+  it('list_tasks leaves display names to the system text, so they push no task out', async () => {
+    const tasks = Array.from({ length: 60 }, (_, i) =>
+      task(`task_${String(i)}`, {
+        display_name: 'n'.repeat(80),
+        types: ['x'.repeat(150)],
+        trigger: 'event',
+      }),
+    );
+    const out = await call('list_tasks', {}, ['*'], { ...fakePort, tasks: () => tasks });
+    expect(out.content).not.toContain('display_name');
+    expect(out.content).not.toContain('more_tasks');
   });
 
   it('list_tasks with many tasks shortens descriptions first and never drops a task unsaid', async () => {

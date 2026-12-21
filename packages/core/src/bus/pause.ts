@@ -8,6 +8,8 @@ import type { CompiledConfig, CompiledTask } from './matcher.js';
 /** `GET /v1/tasks`: a configured task, its trigger, whether it is paused and how it ran. */
 export interface TaskEntry {
   name: string;
+  /** The task's `display_name`; `null` when it has none. */
+  display_name: string | null;
   /** The task's `description`; `null` when it has none. */
   description: string | null;
   trigger: CompiledTask['kind'];
@@ -52,6 +54,7 @@ function entry(
   const [last] = info.store.runs.list({ task: task.name, limit: 1 });
   return {
     name: task.name,
+    display_name: task.config.display_name ?? null,
     description: task.config.description ?? null,
     trigger: task.kind,
     paused_at: info.store.pauses.pausedAt(task.name) ?? null,

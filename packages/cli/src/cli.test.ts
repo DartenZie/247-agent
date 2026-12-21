@@ -840,6 +840,7 @@ describe('why a task did or did not run (#92)', () => {
     trigger: { kind: event, type: order.received, filter: "payload.total > \`10\`" }
     action: { kind: shell, cmd: ["true"] }
   - name: hourly
+    display_name: Log rotation
     description: Rotates the "hourly" logs.
     trigger: { kind: cron, schedule: "0 * * * *" }
     action: { kind: shell, cmd: ["true"] }
@@ -936,7 +937,7 @@ describe('why a task did or did not run (#92)', () => {
       'watch   event   active  on=order.received filter="payload.total > `10`"  last=-  runs=0',
     );
     expect(out[4]).toMatch(
-      /^hourly {2}cron {4}active {2}schedule="0 \* \* \* \*" next=\d{4}-\d\d-\d\dT\d\d:00:00\.000Z {2}last=- {2}runs=0 {2}description="Rotates the \\"hourly\\" logs\."$/,
+      /^hourly {2}cron {4}active {2}schedule="0 \* \* \* \*" next=\d{4}-\d\d-\d\dT\d\d:00:00\.000Z {2}last=- {2}runs=0 {2}display_name="Log rotation" {2}description="Rotates the \\"hourly\\" logs\."$/,
     );
     out = [];
     expect(await oa('tasks', 'ls', '--json')).toBe(0);
@@ -954,8 +955,9 @@ describe('why a task did or did not run (#92)', () => {
       next_fire: null,
       last_run: null,
     });
-    expect(tasks[3]).toMatchObject({ description: null });
+    expect(tasks[3]).toMatchObject({ display_name: null, description: null });
     expect(tasks[4]).toMatchObject({
+      display_name: 'Log rotation',
       description: 'Rotates the "hourly" logs.',
       schedule: '0 * * * *',
       next_fire: expect.stringMatching(/:00:00\.000Z$/) as string,

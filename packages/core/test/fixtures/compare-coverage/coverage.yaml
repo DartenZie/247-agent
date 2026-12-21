@@ -1,7 +1,10 @@
 # Added to a copy of docs/examples by compare-leaves.test.ts: every task field the
 # reference workflow leaves out, so that each one is changed once and must show.
+events:
+  - { type: coverage.done, display_name: Coverage finished }
 tasks:
   - name: coverage_cron
+    display_name: Coverage check
     description: Covers the fields the reference workflow leaves out
     trigger: { kind: cron, schedule: '0 6 * * *', tz: Europe/Prague, missed: run_once }
     retry: { attempts: 2, backoff: fixed, base: 10s, max: 1m }

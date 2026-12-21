@@ -6,11 +6,13 @@ checks on a tasks file. The fields of each action are on the action's page under
 
 ## The envelope
 
-A tasks file is a `tasks` list. Unknown keys are rejected.
+A tasks file is a `tasks` list and, optionally, an [`events`](#display-names) list.
+Unknown keys are rejected.
 
 ```yaml
 tasks:
   - name: fetch_email                 # [a-z][a-z0-9_]*, unique across every tasks file
+    display_name: Mail check
     description: Fetches new mail every two minutes.
     trigger: { kind: cron, schedule: "*/2 * * * *" }
     action: { kind: connector, connector: email, op: fetch_new }
@@ -29,6 +31,7 @@ tasks:
 | Field | Meaning | Default |
 |---|---|---|
 | `name` | The task's name: `[a-z][a-z0-9_]*`, unique across all tasks files. It appears in the automatic `task.<name>.succeeded` and `task.<name>.failed` events, in run records and in logs. | required |
+| `display_name` | What people call the task: see [Display names](#display-names). | none |
 | `description` | What the task does, in a sentence or two, up to 500 characters. `oa tasks ls` and `GET /v1/tasks` show it, and a [`chat`](../tasks/chat.md) assistant reads it when it lists the tasks. | none |
 | `trigger` | `{ kind: cron }`, `{ kind: event }` or `{ kind: manual }`. See [Triggers](../tasks/triggers.md). | required |
 | `action` | One of [`shell`](../tasks/shell.md), [`connector`](../tasks/connector.md), [`wait`](../tasks/wait.md), [`sequence`](../tasks/sequence.md), [`llm`](../tasks/llm.md), [`decide`](../tasks/decide.md), [`agent`](../tasks/agent.md) or [`chat`](../tasks/chat.md). Templates in the action may use `secrets.<name>`. | required |
@@ -48,6 +51,41 @@ replaces `defaults.retry` as a whole: each field the task leaves out takes the b
 default in the table above, not the value in `agent.yaml`. For example,
 `retry: { attempts: 5 }` waits `30s` before the second attempt, even when
 `defaults.retry.base` is `1m`.
+
+### Display names
+
+A task's `name` and an event's type are ids: other parts of the configuration refer to
+them. Give them a display name for people to read:
+
+```yaml
+tasks:
+  - name: publish_site
+    display_name: Website publishing
+    trigger: { kind: event, type: website.update_requested }
+    action: { kind: shell, cmd: [make, publish] }
+events:
+  - type: website.update_requested
+    display_name: Website change request
+```
+
+A [`chat`](../tasks/chat.md#names-in-the-chat) assistant writes display names instead of
+ids, and the question that [confirms a start](../tasks/chat.md#confirming-with-a-tap) shows
+the task's. `oa tasks ls` and `GET /v1/tasks` show a task's display name beside its name.
+Triggers, `emit`, commands and logs keep using the ids, so you can change a display name at
+any time.
+
+- A display name is one line of up to 80 characters, without control or invisible
+  characters.
+- A task's display name must differ from every other task's name and display name, in all
+  tasks files, whatever the case.
+- `events` names concrete event types, no patterns, each once in all tasks files. The
+  type may come from anywhere: an `emit` rule, a connector, `oa emit`. An entry changes
+  nothing about which events are published or accepted.
+
+| Field of an `events` entry | Meaning | Default |
+|---|---|---|
+| `type` | the event type | required |
+| `display_name` | what people call it | required |
 
 ### How budgets combine
 
@@ -97,6 +135,7 @@ wildcard. Templates are `${ <JMESPath> }`; see [Templates](../tasks/templates.md
   `task.<name>.failed` event.
 - Every name matches its grammar and is unique in the file. Validated from
   `agent.yaml`, names are also unique across all tasks files.
+- Every display name follows the rules under [Display names](#display-names).
 - Every duration, number and enumerated value is in range.
 - A cron schedule parses, its time zone is known, and it fires at least once.
 - An event trigger has `type`, every pattern is well-formed, and `filter` is valid JMESPath.
