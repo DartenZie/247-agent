@@ -103,7 +103,10 @@ curl -fsSL https://raw.githubusercontent.com/DartenZie/247-agent/main/scripts/in
 sh /opt/247-agent/share/uninstall.sh [--purge]      # keeps config, state, drop-ins, user unless --purge
 ```
 
-It verifies the tarball's checksum, installs `/opt/247-agent-<version>` with
+Before it unpacks anything it checks the tarball's `.sha256` and its `.sig`, a signature
+by the release key embedded in the script, with `openssl`; a missing file, no `openssl`,
+a wrong checksum or a bad signature stops it (`--insecure` lets only the missing cases
+through, with a warning). It installs `/opt/247-agent-<version>` with
 `/opt/247-agent` as a symlink (rollback: `ln -sfn` the old tree, restart; an old tree
 refuses a `state.db` a newer one migrated; restore the `state.db.schema-<n>.bak` the
 daemon wrote before migrating), links
@@ -113,7 +116,9 @@ config with the new version before switching, and restarts a running service unl
 `--no-restart`, then checks that the daemon came up (`share/check-service.sh`) and
 exits 1 with the rollback command if it did not. The packages do the same check, and
 fail an upgrade whose kept config the new version rejects. `--from <tarball>` installs
-a local build, `--no-service` only the tree.
+a local build, which has no project signature: sign it with a key of your own and pass
+`--pubkey <pub.pem>` (docs/operations/production.md, "Verifying a release"), or pass
+`--insecure`. `--no-service` installs only the tree.
 
 By hand:
 
