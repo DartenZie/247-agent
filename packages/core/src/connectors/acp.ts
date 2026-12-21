@@ -464,8 +464,13 @@ export class AcpAgent {
       args: m.args,
       env: Object.entries(m.env).map(([name, value]) => ({ name, value })),
     }));
+    const without = opts.without;
     const active = await this.conn.agent
-      .buildSession({ cwd: opts.cwd, mcpServers })
+      .buildSession({
+        cwd: opts.cwd,
+        mcpServers,
+        ...(without === undefined ? {} : { _meta: without.meta }),
+      })
       .start()
       .catch((err: unknown) => {
         throw goneOr(this.conn, this.name, err);
@@ -476,6 +481,7 @@ export class AcpAgent {
       session_id: id,
       agent: this.info.name,
       mcp_servers: mcpServers.length === 0 ? null : mcpServers.map((m) => m.name).join(','),
+      without: without === undefined ? null : without.kinds.join(','),
     });
     return new AcpSession(
       this.conn,

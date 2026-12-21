@@ -4,6 +4,7 @@ import type { PermissionRequest } from '../connectors/acp-types.js';
 import {
   commandAllowed,
   decidePermission,
+  policyInstructions,
   policyViolation,
   type AgentPolicy,
 } from './agent-policy.js';
@@ -267,5 +268,55 @@ describe('decidePermission', () => {
       allow: false,
       optionId: 'cancelled',
     });
+  });
+});
+
+describe('policyInstructions', () => {
+  const NO_SHELL =
+    'Do not run any command, not even a read-only one such as `ls`: running one ends the run, and its work is lost.';
+
+  it('names the granted kinds and forbids every command when execute is not granted', () => {
+    expect(
+      policyInstructions({
+        ...policy,
+        tools: ['read', 'edit', 'delete', 'move', 'search', 'think'],
+        bashAllow: [],
+      }),
+    ).toBe(
+      [
+        'You may use only tools of these kinds: read, edit, delete, move, search, think.',
+        NO_SHELL,
+      ].join('\n'),
+    );
+  });
+
+  it('forbids every command when execute is granted with no bash_allow entry', () => {
+    expect(policyInstructions({ ...policy, bashAllow: [] })).toBe(
+      ['You may use only tools of these kinds: read, edit, execute.', NO_SHELL].join('\n'),
+    );
+  });
+
+  it('lists the commands bash_allow lets through when execute is granted', () => {
+    expect(policyInstructions(policy)).toBe(
+      [
+        'You may use only tools of these kinds: read, edit, execute.',
+        'You may run only commands that start with one of these: `npm run build`, `git status`. In a chain (&&, ||, |, ;) every part must; redirections, $(…) and backticks are refused. Any other command, even a read-only one, is refused or ends the run.',
+      ].join('\n'),
+    );
+  });
+
+  it('speaks only of the commands that ask when the agent sandboxes the rest', () => {
+    expect(policyInstructions({ ...policy, unaskedExecute: 'sandboxed' })).toBe(
+      [
+        'You may use only tools of these kinds: read, edit, execute.',
+        'A command you must ask permission for is allowed only when it starts with one of these: `npm run build`, `git status`.',
+      ].join('\n'),
+    );
+    expect(policyInstructions({ ...policy, bashAllow: [], unaskedExecute: 'sandboxed' })).toBe(
+      [
+        'You may use only tools of these kinds: read, edit, execute.',
+        'A command you must ask permission for is refused.',
+      ].join('\n'),
+    );
   });
 });

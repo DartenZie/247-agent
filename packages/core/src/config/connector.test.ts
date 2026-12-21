@@ -48,6 +48,39 @@ describe('ConnectorManifest with transport acp', () => {
       issues({ name: 'p', builtin: 'poller', transport: 'acp', config: POLLER.config }),
     ).toEqual([expect.stringMatching(/^transport: a built-in connector cannot be an acp agent/)]);
   });
+
+  it('takes session.without: per tool kind, the _meta that takes those tools away', () => {
+    const without = {
+      execute: { claudeCode: { options: { disallowedTools: ['Bash'] } } },
+      fetch: { claudeCode: { options: { disallowedTools: ['WebFetch', 'WebSearch'] } } },
+    };
+    const r = parseManifest({ ...ACP, session: { without } }, '/x/c.yaml');
+    expect(r.ok && r.config.session).toEqual({ without });
+    expect(issues({ ...ACP, session: {} })).toEqual([]);
+  });
+
+  it('refuses session.without on another transport, an unknown kind, a non-object entry and entries that conflict', () => {
+    expect(issues({ name: 'm', exec: ['m'], session: { without: { execute: { a: 1 } } } })).toEqual(
+      [expect.stringMatching(/^session: only an acp connector opens sessions/)],
+    );
+    expect(issues({ ...ACP, session: { without: { shell: { a: 1 } } } })).toEqual([
+      'session.without: Unrecognized key: "shell"',
+    ]);
+    expect(issues({ ...ACP, session: { without: { execute: ['Bash'] } } })).toEqual([
+      expect.stringMatching(/^session\.without\.execute: /),
+    ]);
+    expect(issues({ ...ACP, session: { other: {} } })).toEqual([
+      expect.stringMatching(/^session: Unrecognized key/),
+    ]);
+    expect(
+      issues({
+        ...ACP,
+        session: { without: { execute: { o: { mode: 'a' } }, fetch: { o: { mode: 'b' } } } },
+      }),
+    ).toEqual([
+      'session.without: two entries set "o.mode" to different values; a task that withholds both kinds would get both',
+    ]);
+  });
 });
 
 describe('ConnectorManifest with builtin', () => {

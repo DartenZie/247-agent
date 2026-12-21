@@ -19,6 +19,7 @@ import { parseJsonText } from '../parse-text.js';
 import type { JsonValue } from '../store/types.js';
 import {
   decidePermission,
+  policyInstructions,
   policyViolation,
   type AgentPolicy,
   type JudgedCall,
@@ -529,6 +530,11 @@ export async function runAgent(action: unknown, ctx: ActionContext): Promise<Jso
     system,
     ctx.renderText(cfg.prompt),
     previousFailure(ctx.run),
+    policyInstructions({
+      tools: cfg.tools,
+      bashAllow: cfg.bash_allow,
+      unaskedExecute: cfg.unasked_execute,
+    }),
     resultInstructions(cfg.result.path, schema),
   ]
     .filter((s): s is string => s !== undefined)
@@ -567,6 +573,7 @@ export async function runAgent(action: unknown, ctx: ActionContext): Promise<Jso
     const session = await agents.open(connector, {
       cwd: ws.path,
       tools: cfg.mcp_servers,
+      granted: cfg.tools,
       signal: ctx.signal,
       log: ctx.log,
       onPermission: (req) => {

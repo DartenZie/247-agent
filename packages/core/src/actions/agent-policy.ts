@@ -25,6 +25,34 @@ export interface AgentPolicy {
   unaskedExecute: 'judge' | 'sandboxed';
 }
 
+/**
+ * What the runner tells the agent about `policy`, ahead of the result contract: the tool
+ * kinds it may use and which commands, if any. Guidance only; the policy is what enforces.
+ */
+export function policyInstructions(
+  policy: Pick<AgentPolicy, 'tools' | 'bashAllow' | 'unaskedExecute'>,
+): string {
+  const lines = [`You may use only tools of these kinds: ${policy.tools.join(', ')}.`];
+  const commands = policy.tools.includes('execute') ? policy.bashAllow : [];
+  const list = commands.map((c) => `\`${c}\``).join(', ');
+  if (policy.tools.includes('execute') && policy.unaskedExecute === 'sandboxed') {
+    lines.push(
+      commands.length === 0
+        ? 'A command you must ask permission for is refused.'
+        : `A command you must ask permission for is allowed only when it starts with one of these: ${list}.`,
+    );
+  } else if (commands.length === 0) {
+    lines.push(
+      'Do not run any command, not even a read-only one such as `ls`: running one ends the run, and its work is lost.',
+    );
+  } else {
+    lines.push(
+      `You may run only commands that start with one of these: ${list}. In a chain (&&, ||, |, ;) every part must; redirections, $(…) and backticks are refused. Any other command, even a read-only one, is refused or ends the run.`,
+    );
+  }
+  return lines.join('\n');
+}
+
 /** `optionId` is what to answer: an offered option, or `PERMISSION_CANCELLED`. */
 export type PermissionDecision =
   { allow: true; optionId: string } | { allow: false; optionId: string; reason: string };

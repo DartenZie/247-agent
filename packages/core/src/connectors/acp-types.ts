@@ -105,6 +105,11 @@ export interface AgentSessionOptions {
   cwd: string;
   /** MCP servers offered to the session (`session/new` `mcpServers`); none by default. */
   mcpServers?: readonly McpServerLaunch[] | undefined;
+  /**
+   * The `_meta` of `session/new` that takes tools away (`withoutMeta`, `acp-meta.ts`) and
+   * the tool kinds it takes away, which `agent.session_opened` logs. None by default.
+   */
+  without?: { meta: Record<string, unknown>; kinds: readonly string[] } | undefined;
   onPermission: PermissionHandler;
   /** The run's signal; pending permission requests answer `cancelled` once it aborts. */
   signal: AbortSignal;
