@@ -1,6 +1,7 @@
 // Shared by the smoke rigs (acp/run.mjs, connectors/run.mjs): the exit contract, the final
-// RESULT line, a host-wide lock, cleanup of a daemon a killed run left behind, the Node
-// version check and the file scan for leaked secrets.
+// RESULT line, a host-wide lock, a short directory for the daemon's sockets, cleanup of a
+// daemon a killed run left behind, the Node version check and the file scan for leaked
+// secrets.
 //
 // Exit contract, the same for every rig:
 //   0  every check passed                                  RESULT: PASS …
@@ -9,18 +10,22 @@
 //   3  acp only: the agent's provider was unavailable mid-run (outage, rate limit)
 //  130 interrupted (SIGINT/SIGTERM); everything started was stopped
 // Anything thrown after the first check is a FAIL of that section, never a 2.
+import { Buffer } from 'node:buffer';
 import { execFileSync } from 'node:child_process';
 import {
+  chmodSync,
   existsSync,
   lstatSync,
   mkdirSync,
+  mkdtempSync,
   readdirSync,
   readFileSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import process from 'node:process';
 import { setTimeout as sleep } from 'node:timers/promises';
 
@@ -113,16 +118,95 @@ export function hostLock(name, root) {
 }
 
 /**
- * A daemon a killed run of this rig left behind (its pid file in `state`, its command line
- * naming `config`): stopped, so the new run can start. A live daemon that is not this rig's
- * own is an EnvError naming its pid.
+ * The longest Unix socket path in bytes, as packages/core/src/api/socket-path.ts has it
+ * (`sun_path` less its NUL).
  */
-export async function reclaimDaemon(state, config, socket, say) {
+const MAX_SOCKET_PATH = process.platform === 'linux' ? 107 : 103;
+/** The daemon's socket in the directory `socketDir` makes. */
+export const CORE_SOCKET = 'core.sock';
+/**
+ * The longest path the daemon derives from its socket: a network proxy's socket in
+ * `<socket>.net/` (`netProxySocket` in packages/core/src/actions/sandbox-net.ts, at Linux's
+ * highest pid and ten counter digits).
+ */
+const LONGEST_SOCKET = `${CORE_SOCKET}.net/4194304-9999999999.sock`;
+/** The file in a rig's state directory that names the socket directory of its last run. */
+const SOCKET_DIR_RECORD = 'socket-dir';
+/** What `socketDir` names its directories: a killed run's is removed only if it matches. */
+const SOCKET_DIR_NAME = /^oa-[a-z]+-[A-Za-z0-9]{6}$/;
+
+/**
+ * A private directory (mode 0700) for the Unix sockets of one run: the daemon's
+ * (`CORE_SOCKET`), the proxy sockets it puts beside it and any socket a check listens on.
+ * It is `<tmpdir>/<prefix>XXXXXX`, not under the rig's `.state/`, so the paths stay within
+ * the platform's limit (103 bytes on macOS) for a checkout at any depth, a worktree under
+ * `.claude/worktrees/` included. Its path is recorded in `<state>/socket-dir`, so the next
+ * run removes it after a kill (`reclaimDaemon`), and it is removed when this process exits.
+ * `prefix` is `oa-<letters>-`. Throws EnvError when even this path is too long.
+ */
+export function socketDir(state, prefix) {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  chmodSync(dir, 0o700);
+  const longest = join(dir, LONGEST_SOCKET);
+  const bytes = Buffer.byteLength(longest);
+  if (bytes > MAX_SOCKET_PATH) {
+    rmSync(dir, { recursive: true, force: true });
+    throw new EnvError(
+      `the socket path ${longest} is ${bytes} bytes, over the ${MAX_SOCKET_PATH}-byte limit on ${process.platform}: set TMPDIR to a shorter directory (${tmpdir()} is ${Buffer.byteLength(tmpdir())} bytes)`,
+    );
+  }
+  const record = join(state, SOCKET_DIR_RECORD);
+  mkdirSync(state, { recursive: true });
+  writeFileSync(record, dir);
+  process.on('exit', () => {
+    rmSync(dir, { recursive: true, force: true });
+    try {
+      if (readFileSync(record, 'utf8') === dir) {
+        rmSync(record, { force: true });
+      }
+    } catch {
+      // The state directory is gone.
+    }
+  });
+  return dir;
+}
+
+/** The socket directory a previous run recorded in `state`, if it is still there and ours. */
+function recordedSocketDir(state) {
+  let dir;
+  try {
+    dir = readFileSync(join(state, SOCKET_DIR_RECORD), 'utf8').trim();
+  } catch {
+    return undefined;
+  }
+  try {
+    return SOCKET_DIR_NAME.test(basename(dir)) && statSync(dir).isDirectory() ? dir : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * A daemon a killed run of this rig left behind (its pid file in `state`, its command line
+ * naming `config`): stopped, so the new run can start, and the socket directory that run
+ * recorded (`socketDir`) removed. A live daemon that is not this rig's own is an EnvError
+ * naming its pid.
+ */
+export async function reclaimDaemon(state, config, say) {
   const pidFile = join(state, 'daemon.pid');
+  const previous = recordedSocketDir(state);
+  const removePrevious = () => {
+    if (previous !== undefined) {
+      rmSync(previous, { recursive: true, force: true });
+    }
+    rmSync(join(state, SOCKET_DIR_RECORD), { force: true });
+  };
   if (!existsSync(pidFile)) {
-    if (existsSync(socket) && socketAnswers(socket)) {
+    const socket = previous === undefined ? undefined : join(previous, CORE_SOCKET);
+    if (socket !== undefined && existsSync(socket) && socketAnswers(socket)) {
       throw new EnvError(`something already serves ${socket} and it is not this rig's daemon`);
     }
+    removePrevious();
     return;
   }
   const pid = Number(readFileSync(pidFile, 'utf8').trim());
@@ -143,6 +227,7 @@ export async function reclaimDaemon(state, config, socket, say) {
     }
   }
   rmSync(pidFile, { force: true });
+  removePrevious();
 }
 
 function socketAnswers(socket) {

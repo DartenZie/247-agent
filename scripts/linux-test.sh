@@ -18,6 +18,11 @@
 # bubblewrap's message under unit options that stop bwrap (and to pass without them), and
 # purges the package.
 # --keep leaves the container running afterwards (its name is printed) to look inside.
+# Without it the container is removed however the run ends: passed, a failed step, a podman
+# exec that timed out, or SIGINT, SIGTERM or SIGHUP (an EXIT trap removes the container this
+# run created, by its name, and nothing else). A run killed outright (SIGKILL) runs no trap:
+# its container then removes itself after 3 hours (`sleep` as its main process, or podman's
+# --timeout under systemd, with --rm); under systemd on docker it stays until removed by hand.
 #
 # The working tree is copied in (tracked and untracked files, minus what .gitignore drops),
 # so uncommitted changes are tested; node_modules is installed fresh for Linux. The npm,
@@ -27,7 +32,8 @@
 #
 # Exit status: 0 passed; 1 a step failed (npm ci, build, lint, test, validate, packages,
 # install); 2 usage; 3 the environment: no container engine answers, or the image, the
-# container or systemd in it could not be set up (disk full, no network for the image).
+# container or systemd in it could not be set up (disk full, no network for the image);
+# 130 interrupted (SIGINT, SIGTERM, SIGHUP).
 # The last line is always `RESULT: PASS`, `RESULT: FAIL <step>` or `RESULT: ERROR <reason>`.
 #
 # On Apple Silicon this tests linux-arm64; CI and the release also build linux-x64.
@@ -41,20 +47,56 @@ cd "$root"
 systemd=never
 keep=0
 result=
-# Every exit path sets `result`; the EXIT trap prints it as the last line.
-finish() {
+# What the EXIT trap cleans up: the image build's context, the `podman exec` running a step,
+# and the container this run created (its name, unique to the run; empty until it exists).
+ctx=
+exec_pid=
+container=
+# Without --keep the container's main process ends after this long, and --rm removes it: the
+# backstop for a run killed outright, which runs no trap. Far longer than a full run.
+lifetime=10800
+# Removes this run's container, unless --keep; says so when it could not. Never another one.
+cleanup() {
+  [ -z "$exec_pid" ] || kill "$exec_pid" 2> /dev/null || true
+  [ -z "$ctx" ] || rm -rf "$ctx"
+  [ -n "$container" ] || return 0
+  if [ $keep = 1 ]; then
+    echo "container $container kept: $engine exec -it -u ci -w /work $container bash; $engine rm -f $container"
+    return 0
+  fi
+  # -t 0: kill at once, without podman's 10 s wait for a stop (systemd as PID 1 may take it).
+  local rm_flags=(-f) left _
+  [ "$engine" != podman ] || rm_flags+=(-t 0)
+  for _ in 1 2 3; do
+    "$engine" rm "${rm_flags[@]}" "$container" > /dev/null 2>&1 || true
+    # An engine that does not answer cannot say it is gone: try again.
+    left=$("$engine" ps -a --filter "name=^$container\$" --format '{{.Names}}' 2> /dev/null) || left=unknown
+    [ -n "$left" ] || return 0
+    sleep 2
+  done
+  echo "warning: could not remove the container $container; remove it with: $engine rm -f $container" >&2
+}
+# Every exit path sets `result`; the EXIT trap removes the container and prints it as the
+# last line. A signal is an exit too, with 130.
+on_exit() {
   local code=$?
+  trap '' INT TERM HUP # a second Ctrl-C does not cut the cleanup short
+  cleanup
   [ -n "$result" ] || result="ERROR exit $code"
   echo "RESULT: $result"
 }
-trap finish EXIT
+trap on_exit EXIT
+for sig in INT TERM HUP; do
+  # shellcheck disable=SC2064 # $sig expands now, once per signal
+  trap "result='ERROR interrupted by SIG$sig'; exit 130" "$sig"
+done
 fail() { result="FAIL $1"; exit 1; }
 env_error() { echo "$1" >&2; result="ERROR $1"; exit 3; }
 while [ $# -gt 0 ]; do
   case $1 in
     --systemd=never|--systemd=always) systemd=${1#--systemd=}; shift ;;
     --keep) keep=1; shift ;;
-    -h|--help) trap - EXIT; sed -n '2,33p' "$0"; exit 0 ;;
+    -h|--help) trap - EXIT; sed -n '2,39p' "$0"; exit 0 ;;
     *) echo "unknown argument: $1" >&2; result="ERROR usage"; exit 2 ;;
   esac
 done
@@ -79,7 +121,8 @@ npm run lint || fail "lint (host)"
 node_version=$(tr -d '[:space:]' < .node-version)
 image=247-agent-linux-test:node-$node_version
 cache=247-agent-linux-test-cache
-name=247-agent-linux-test-$$
+# The pid and a random part: unique to this run, so the trap never removes another one.
+name=247-agent-linux-test-$$-$(od -An -N3 -tx1 /dev/urandom | tr -d ' \n')
 
 echo "==> image $image ($engine)"
 ctx=$(mktemp -d)
@@ -104,10 +147,10 @@ RUN useradd -m -u 1000 ci && mkdir -p /work /cache/npm /cache/repo && chown -R c
 EOF
 "$engine" build --build-arg "NODE_VERSION=$node_version" -t "$image" "$ctx" > "$ctx/build.log" 2>&1 || {
   tail -n 40 "$ctx/build.log" >&2
-  rm -rf "$ctx"
   env_error "the image $image did not build (see above; a full podman machine disk is a common cause)"
 }
 rm -rf "$ctx"
+ctx=
 # Drop this script's older images: other Node versions, and builds this one replaced
 # (untagged, labelled). Each is about 1 GB; the podman machine's disk is small.
 "$engine" images --format '{{.Repository}}:{{.Tag}}' 2> /dev/null |
@@ -115,20 +158,21 @@ rm -rf "$ctx"
   while read -r old; do "$engine" rmi "$old" > /dev/null 2>&1 || true; done || true # none to drop
 "$engine" image prune -f --filter label=org.247-agent.linux-test=1 > /dev/null 2>&1 || true
 
-cleanup() {
-  if [ $keep = 1 ]; then
-    echo "container $name kept: $engine exec -it -u ci -w /work $name bash; $engine rm -f $name"
-  else
-    "$engine" rm -f "$name" > /dev/null 2>&1 || true
-  fi
-}
-# shellcheck disable=SC2154 # rc is assigned in the trap string itself
-trap 'rc=$?; cleanup; [ -n "$result" ] || result="ERROR exit $rc"; finish' EXIT
-
 run_flags=(-d --name "$name" --privileged -v "$cache:/cache")
+# Without systemd, PID 1 is the engine's init in front of `sleep`: it reaps the orphans a
+# step leaves (a killed process that nobody reaps stays a zombie, and `kill -0` still finds
+# it) and passes SIGTERM on. Under systemd, systemd is PID 1 and reaps them itself.
+main=(sleep infinity)
+if [ $keep = 0 ]; then
+  run_flags+=(--rm)
+  main=(sleep "$lifetime")
+fi
+# From here on the trap removes it: also one that `run` created but could not start.
+container=$name
 if [ "$systemd" = always ]; then
   if [ "$engine" = podman ]; then
     run_flags+=(--systemd=always)
+    [ $keep = 1 ] || run_flags+=(--timeout "$lifetime")
   else
     run_flags+=(--cgroupns=private --tmpfs /run --tmpfs /run/lock)
   fi
@@ -145,7 +189,7 @@ if [ "$systemd" = always ]; then
     *) env_error "systemd did not come up in the container (state: ${state:-none})" ;;
   esac
 else
-  "$engine" run "${run_flags[@]}" "$image" sleep infinity > /dev/null || env_error "the container did not start"
+  "$engine" run "${run_flags[@]}" --init "$image" "${main[@]}" > /dev/null || env_error "the container did not start"
 fi
 
 echo "==> copying the working tree"
@@ -162,16 +206,20 @@ git ls-files -z --cached --others --exclude-standard |
 
 # Runs a bash script in the container as the given user, in /work. step() records the
 # current step in /tmp/step.<user> (one per user: root may not overwrite another user's
-# file in sticky /tmp) so a failure can name it.
+# file in sticky /tmp) so a failure can name it. The exec runs in the background and this
+# shell waits for it, so a signal reaches the trap at once, not when the step ends.
 in_container() {
   local user=$1 script=$2 status=0 step
   "$engine" exec -u "$user" -w /work -e npm_config_cache=/cache/npm -e CI=true -e OA_REQUIRE_BWRAP=1 "$name" \
-    bash -c "set -euo pipefail; step() { printf '\n==> %s\n' \"\$*\"; printf '%s' \"\$*\" > /tmp/step.$user; }; $script" ||
-    status=$?
+    bash -c "set -euo pipefail; step() { printf '\n==> %s\n' \"\$*\"; printf '%s' \"\$*\" > /tmp/step.$user; }; $script" &
+  exec_pid=$!
+  wait "$exec_pid" || status=$?
+  exec_pid=
   [ $status = 0 ] && return
   step=$("$engine" exec "$name" cat "/tmp/step.$user" 2> /dev/null || echo unknown)
-  # 137: SIGKILL, in practice the OOM killer of a small podman machine, not the code.
-  [ $status = 137 ] && env_error "step \"$step\" was killed (out of memory? stop other containers or give the podman machine more memory)"
+  # 137: SIGKILL, not the code: in practice the OOM killer of a small podman machine, or the
+  # exec client itself killed, as by a timeout.
+  [ $status = 137 ] && env_error "step \"$step\" was killed with SIGKILL: the OOM killer (stop other containers or give the podman machine more memory), or its $engine exec was killed (a timeout?)"
   fail "$step"
 }
 

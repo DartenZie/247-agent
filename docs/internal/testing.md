@@ -17,6 +17,11 @@ diff needs from this ladder.
 | acp | `npm run smoke:acp -- <agent>` | the `agent` action on a real agent program |
 | ci | push the branch | the workflow itself, or Linux when no container engine works |
 
+The smoke rigs run from a checkout at any path, a worktree under `.claude/worktrees/`
+included: the daemon's socket and every other socket a run makes go to a short directory
+of the run's own under `$TMPDIR` (`socketDir` in `test/smoke/lib.mjs`), never under the
+checkout, whose path can overrun the 103-byte limit for a Unix socket path on macOS.
+
 Every rig ends with one line, `RESULT: PASS|FAIL|ERROR …`, and shares the exit codes
 in `test/smoke/lib.mjs`: 0 passed, 1 a check failed, 2 the rig could not start, 3 the
 environment (no engine, or every failure was a provider outage), 130 interrupted. A
@@ -113,7 +118,17 @@ start to finish, the daemon under `ProtectKernelTunables=yes` and `RestrictSUIDS
 logging `core.sandbox_unavailable` with bubblewrap's message at start and on reload,
 purge, then the tarball through `install.sh`, signed with a throwaway key and installed
 with `--pubkey` after the installer refused it against the release key. Downloads
-are cached in a volume; `--keep` leaves the container to look inside. On Apple Silicon it tests linux-arm64. Exit 3 is the
+are cached in a volume; `--keep` leaves the container to look inside. Without `--keep`
+the run removes its container however it ends: passed, a failed step, a `podman exec`
+that timed out, or `SIGINT`, `SIGTERM` or `SIGHUP` (exit 130). An `EXIT` trap removes the
+container by the name this run gave it (`247-agent-linux-test-<pid>-<random>`), never
+another, retries, and prints the `rm -f` to run when the engine does not answer. A run
+killed outright (`SIGKILL`) runs no trap, so the container is started with `--rm` and a
+main process that ends after 3 hours (`sleep`, or podman's `--timeout` under systemd).
+Without systemd, `--init` puts the engine's init in front of `sleep` as PID 1, so the
+processes a test orphans are reaped: a killed process left a zombie under `sleep`, and a
+test that waits for it to be gone (`kill -0`) timed out. Under systemd, systemd reaps them.
+On Apple Silicon it tests linux-arm64. Exit 3 is the
 environment (no engine, image or container could not be set up); the usual suspects are
 `podman machine start` and disk space.
 
