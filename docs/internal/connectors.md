@@ -24,7 +24,7 @@ A connector is any executable with a manifest. It may do one or both halves:
   only the ops the manifest's `ops` allows (`[]` = whatever the server lists). A result
   is `structuredContent`, else one text block parsed as JSON when it parses, else the
   string; several texts become an array; `isError` becomes `ConnectorOpError`
-  (`<connector>.<op>: <text>`), non-retryable unless the result carries
+  (`<connector>.<op>: <text>`, the connector's values replaced, below), non-retryable unless the result carries
   `_meta: {"oa/transient": true}` (`TRANSIENT_META_KEY`). The mark is the connector's
   claim that a later call may succeed and that repeating the op is safe (it did not take
   effect, or it can run twice), the same line the core draws for an op that got no
@@ -133,6 +133,24 @@ printed as it is), and a value the program transforms, such as base64 or URL-enc
 A line on a `stdio` connector's stdout that is not JSON is logged as a
 `connector.transport_error` with a fixed message, since `JSON.parse` would quote the
 start of the line; any other transport error has the same values replaced.
+
+**What an op error never shows** (#375). The error the supervisor makes of a
+connector's answer gets the same list, the one built at the spawn of the process that
+answered (`Launched.redactions`, read together with the client, so a restart in between
+cannot mix two lists): the text of an `isError` result in `ConnectorOpError`
+(`toolResultToJson`), and a JSON-RPC error the connector answered an op, `tools/list` or
+a health ping with (`send`, `listTools`, `checkHealth`). The client's own error object
+keeps its class, changed in place by `redactError` (`secrets/redact.ts`), so the retry
+policy reads it as before. For an `acp` agent the list covers the error it answers
+`session/new`, `session/set_config_option` or `session/prompt` with (`connectors/acp.ts`,
+`goneOr`), and the error it answers `initialize` with (`startError`, above). Without
+it, that text would reach `run.error`, the run log and a chat's or agent's tool result
+masked only with the secrets the run resolved, not with the connector's own. A result
+that is not an error is the connector's deliberate output and passes unchanged, and so
+does an `isError` result the bridge hands an agent (`callTool`), which is a result to
+it. A `managed_by: systemd` connector with ops has no list in the daemon: its unit
+spawned the process and resolved its secrets, so its op errors are masked only with the
+run's secrets.
 
 **A start that fails** (#358). A `stdio` or `acp` program that dies, or never answers,
 before it completes `initialize` leaves the connector `down` with `cannot start: <why>`

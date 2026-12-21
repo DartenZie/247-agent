@@ -1,6 +1,8 @@
 /**
  * A generic fake connector for supervisor tests: `echo` returns its args, `fail` returns an
- * MCP error (marked transient with `transient: true`), `crash` exits the process after answering, `die` exits without answering,
+ * MCP error (marked transient with `transient: true`), `fail_env` one that quotes the values of
+ * the variables of its own environment it names, as a connector that puts its token in an
+ * error does, `crash` exits the process after answering, `die` exits without answering,
  * `env` reports what the core passed in, `slow` takes a while (writing its pid to `mark`
  * first, when given), `freeze` blocks the event
  * loop (so pings go unanswered). With `FAKE_START_GATE=<file>` in its environment it answers
@@ -41,6 +43,15 @@ const server = createConnectorServer({
       input: { message: z.string(), transient: z.boolean().optional() },
       handler: (args) => {
         throw args.transient === true ? new TransientError(args.message) : new Error(args.message);
+      },
+    }),
+    defineTool({
+      name: 'fail_env',
+      input: { names: z.array(z.string()) },
+      handler: (args) => {
+        throw new Error(
+          `refused: ${args.names.map((n) => `${n}=${process.env[n] ?? ''}`).join(' ')}`,
+        );
       },
     }),
     defineTool({

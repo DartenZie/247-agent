@@ -19,6 +19,9 @@
  *   [[slow: ms]]             keep the turn going for ms, checking for session/cancel
  *   [[refuse]]               end the turn with stopReason: refusal
  *   [[crash]]                exit the process with code 3 during the turn
+ *   [[fail-env: NAME,…]]     fail the prompt with a JSON-RPC error whose message quotes the values
+ *                            of those variables of its own environment, as an agent that puts its
+ *                            key in an error does
  *   [[config]]               write the session's {model, effort} to <cwd>/CONFIG.json
  *   [[fetch: http://…]]      GET that URL through $HTTP_PROXY (as a client behind a proxy does) and
  *                            write {proxy, status, body} (or {proxy, error}) to <cwd>/FETCH_RESULT.json
@@ -50,6 +53,7 @@ import {
   methods,
   ndJsonStream,
   PROTOCOL_VERSION,
+  RequestError,
   type AgentContext,
   type McpServer,
   type SessionConfigOption,
@@ -243,6 +247,11 @@ const app = agent({ name: 'fake-acp' })
         : { stopReason, usage: { inputTokens: 1000, outputTokens: 200, totalTokens: 1200 } };
     };
 
+    const failEnv = marker(prompt, 'fail-env');
+    if (failEnv !== undefined) {
+      const said = failEnv.split(',').map((n) => `${n}=${process.env[n.trim()] ?? ''}`);
+      throw new RequestError(-32000, `refused: ${said.join(' ')}`);
+    }
     if (flag(prompt, 'crash')) {
       process.stderr.write('fake-acp crashing\n');
       setTimeout(() => process.exit(3), 10);

@@ -26,6 +26,6 @@ export const stdioLauncher: Launcher = {
     } catch (err) {
       throw await startError(err, req, stderr, redactions);
     }
-    return mcpLaunched(client, transport, 'process exited');
+    return mcpLaunched(client, transport, 'process exited', redactions);
   },
 };

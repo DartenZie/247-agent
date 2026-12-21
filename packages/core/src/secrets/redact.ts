@@ -17,3 +17,18 @@ export function redact(text: string, pairs: readonly (readonly [string, string])
   }
   return out;
 }
+
+/**
+ * `err` with every value of `pairs` replaced in its message, and in its stack, which repeats
+ * the message: for an error whose text a connector or agent program wrote (#375). Changed in
+ * place, so its class and what the retry policy reads from it stay as they were.
+ */
+export function redactError<T>(err: T, pairs: readonly (readonly [string, string])[]): T {
+  if (err instanceof Error && pairs.length > 0) {
+    err.message = redact(err.message, pairs);
+    if (typeof err.stack === 'string') {
+      err.stack = redact(err.stack, pairs);
+    }
+  }
+  return err;
+}

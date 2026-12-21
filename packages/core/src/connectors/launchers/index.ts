@@ -61,6 +61,12 @@ export interface Launched {
   readonly ended: Promise<string>;
   /** Stops the process (or closes the connection) and resolves once it is gone. */
   stop(): Promise<void>;
+  /**
+   * What an op error must not show (#375): the list its spawn built (`connectorRedactions`).
+   * None for a unit's socket: the daemon did not spawn that process and resolved none of
+   * its secrets.
+   */
+  readonly redactions?: Redactions | undefined;
 }
 
 /**

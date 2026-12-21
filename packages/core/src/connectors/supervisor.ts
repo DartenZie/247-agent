@@ -26,6 +26,7 @@ import { parseDuration } from '../config/duration.js';
 import { errorMessage } from '../errors.js';
 import type { Logger } from '../log.js';
 import { Metrics } from '../metrics.js';
+import { redact, redactError } from '../secrets/redact.js';
 import type { SecretsBackend } from '../secrets/secrets.js';
 import type { JsonValue } from '../store/types.js';
 import { withoutMeta } from './acp-meta.js';
@@ -43,7 +44,7 @@ import { processLauncher } from './launchers/process.js';
 import { socketLauncher } from './launchers/socket.js';
 import { stdioLauncher } from './launchers/stdio.js';
 import { openToolBridge, type ConnectorTools } from './mcp-bridge.js';
-import { OutputLimiter } from './output.js';
+import { OutputLimiter, type Redactions } from './output.js';
 import { CONNECTOR_UP_MS } from './up.js';
 
 export { agentHome } from './launchers/acp.js';
@@ -575,12 +576,13 @@ export class ConnectorSupervisor implements ConnectorClients, AgentClients, Conn
     args: Record<string, JsonValue>,
     opts: { signal: AbortSignal; timeoutMs?: number | undefined },
   ): Promise<JsonValue> {
-    return toolResultToJson(connector, op, await this.callTool(connector, op, args, opts));
+    const { result, redactions } = await this.send(connector, op, args, opts);
+    return toolResultToJson(connector, op, result, redactions);
   }
 
   /**
    * One op, its MCP result as returned (an `isError` result is counted as an error but not
-   * thrown). The manifest's `ops` allowlist applies. Serves `call` and the tool bridge.
+   * thrown). The manifest's `ops` allowlist applies. Serves the tool bridge.
    */
   async callTool(
     connector: string,
@@ -588,6 +590,20 @@ export class ConnectorSupervisor implements ConnectorClients, AgentClients, Conn
     args: Record<string, unknown>,
     opts: { signal: AbortSignal; timeoutMs?: number | undefined },
   ): Promise<CallToolResult> {
+    return (await this.send(connector, op, args, opts)).result;
+  }
+
+  /**
+   * One op, for `call` and `callTool`: its MCP result and what an error made of it must not
+   * show, the list of the process that answered (#375). An error the client raises for an
+   * answer (a JSON-RPC error the connector sent) has those values replaced already.
+   */
+  private async send(
+    connector: string,
+    op: string,
+    args: Record<string, unknown>,
+    opts: { signal: AbortSignal; timeoutMs?: number | undefined },
+  ): Promise<{ result: CallToolResult; redactions: Redactions }> {
     const m = this.managed.get(connector);
     if (
       m?.manifest.transport === 'stdio' &&
@@ -606,6 +622,8 @@ export class ConnectorSupervisor implements ConnectorClients, AgentClients, Conn
       await this.untilStarted(connector, op, opts.signal, Math.min(timeoutMs, this.startWaitMs));
     }
     const client = this.opsClient(connector, op);
+    // Of the process this client talks to, so a restart meanwhile cannot mix two lists.
+    const redactions = this.managed.get(connector)?.launched?.redactions ?? [];
     // Aborted before the call is sent: the op never ran, so this stays retryable.
     opts.signal.throwIfAborted();
     const left = deadline - Date.now();
@@ -623,10 +641,10 @@ export class ConnectorSupervisor implements ConnectorClients, AgentClients, Conn
         op,
         result: result.isError === true ? 'error' : 'ok',
       });
-      return result;
+      return { result, redactions };
     } catch (err) {
       this.metrics.connectorOps.inc({ connector, op, result: 'error' });
-      throw noAnswer(connector, op, err, opts.signal, timeoutMs) ?? err;
+      throw noAnswer(connector, op, err, opts.signal, timeoutMs) ?? redactError(err, redactions);
     } finally {
       this.metrics.connectorOpDuration.observe({ connector, op }, (Date.now() - startedAt) / 1000);
     }
@@ -647,14 +665,20 @@ export class ConnectorSupervisor implements ConnectorClients, AgentClients, Conn
       );
     }
     const client = this.opsClient(connector);
-    const ops = this.managed.get(connector)?.manifest.ops ?? [];
+    const m = this.managed.get(connector);
+    const ops = m?.manifest.ops ?? [];
+    const redactions = m?.launched?.redactions ?? [];
     const tools: Tool[] = [];
     let cursor: string | undefined;
     do {
-      const page = await client.listTools(cursor === undefined ? {} : { cursor }, {
-        signal: opts.signal,
-        timeout: this.callTimeoutMs,
-      });
+      const page = await client
+        .listTools(cursor === undefined ? {} : { cursor }, {
+          signal: opts.signal,
+          timeout: this.callTimeoutMs,
+        })
+        .catch((err: unknown) => {
+          throw redactError(err, redactions);
+        });
       tools.push(...page.tools);
       cursor = page.nextCursor;
     } while (cursor !== undefined);
@@ -861,11 +885,12 @@ export class ConnectorSupervisor implements ConnectorClients, AgentClients, Conn
       return;
     }
     const startedAt = Date.now();
+    const redactions = m.launched?.redactions ?? [];
     let error: string | undefined;
     try {
       await client.ping({ timeout: parseDuration(health.timeout) });
     } catch (err) {
-      error = errorMessage(err);
+      error = redact(errorMessage(err), redactions); // a JSON-RPC error quotes the connector
     }
     if (m.launched?.client !== client) {
       return; // the process changed under us; the new one has its own checks
@@ -987,16 +1012,24 @@ interface ToolResult {
 /**
  * An MCP tool result as a JSON value: `structuredContent` when the tool declares an output
  * schema, otherwise the text content (parsed as JSON when it is JSON, one string, or an
- * array of strings). An `isError` result fails the op with its text, retryably when its
- * `_meta` marks it transient.
+ * array of strings). An `isError` result fails the op with its text, every value of
+ * `redactions` (the connector's, #375) replaced, retryably when its `_meta` marks it
+ * transient. A result that is not an error is the connector's deliberate output and is
+ * returned as it is.
  */
-export function toolResultToJson(connector: string, op: string, raw: unknown): JsonValue {
+export function toolResultToJson(
+  connector: string,
+  op: string,
+  raw: unknown,
+  redactions: Redactions = [],
+): JsonValue {
   const result = raw as ToolResult;
   const texts = (result.content ?? []).flatMap((c) =>
     c.type === 'text' && typeof c.text === 'string' ? [c.text] : [],
   );
   if (result.isError === true) {
-    throw new ConnectorOpError(connector, op, texts.join('\n') || 'tool returned an error', {
+    const text = texts.join('\n') || 'tool returned an error';
+    throw new ConnectorOpError(connector, op, redact(text, redactions), {
       transient: result._meta?.[TRANSIENT_META_KEY] === true,
     });
   }
