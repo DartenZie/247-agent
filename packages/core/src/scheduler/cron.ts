@@ -205,6 +205,25 @@ export class CronScheduler {
   }
 }
 
+/** How far back `latestBoundary` looks: past any schedule's longest gap (28-year cycles). */
+const LOOKBACK_MS = 100 * 366 * 24 * 60 * 60_000;
+
+/**
+ * The schedule's latest boundary at or before `now`, as the tick a run at `now` would
+ * have come from; `null` when it had none in the last century. Steps back in doubling
+ * windows to find one boundary, then `lastAtOrBefore` finds the latest.
+ */
+export function latestBoundary(schedule: Schedule, now: Date): Date | null {
+  const end = now.getTime();
+  for (let back = 1000; back <= 2 * LOOKBACK_MS; back *= 2) {
+    const at = schedule.next(new Date(end - back));
+    if (at !== null && at.getTime() <= end) {
+      return lastAtOrBefore(schedule, end, at);
+    }
+  }
+  return null;
+}
+
 /**
  * The schedule's latest boundary at or before `now`, given one (`known`) that is. A binary
  * search over (known, now]: about 40 steps whatever the schedule and the outage.

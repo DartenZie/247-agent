@@ -199,6 +199,31 @@ describe('Executor', () => {
     ]);
   });
 
+  it('keeps stdout that is not JSON out of the stored run, the events and the log', async () => {
+    const canary = 'sk-canary-on-stdout';
+    current = config([
+      {
+        name: 'leaky',
+        trigger: { kind: 'event', type: 'x.leaky' },
+        action: { kind: 'shell', cmd: ['echo', `token=${canary}`], result: 'json_stdout' },
+      },
+    ]);
+    bus.dispatcher.setConfig(current);
+    const ex = make();
+    ex.start();
+    const trigger = publish('x.leaky');
+    bus.dispatcher.drain();
+    await ex.idle();
+    const run = env.store.runs.getByTaskAndEvent('leaky', trigger.id);
+    expect(run).toMatchObject({
+      status: 'failed',
+      error: 'stdout is not JSON: JSON syntax error at line 1, column 2: unexpected token',
+    });
+    expect(JSON.stringify(run)).not.toContain(canary);
+    expect(JSON.stringify(events())).not.toContain(canary);
+    expect(JSON.stringify(env.lines)).not.toContain(canary);
+  });
+
   it('fails runs whose action kind has no runner or whose task was removed', async () => {
     const ex = make();
     ex.start();

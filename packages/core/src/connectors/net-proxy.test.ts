@@ -44,6 +44,7 @@ const HOSTS: Record<string, string[]> = {
   'mapped.test': ['::ffff:10.0.0.1'],
   'mixed.test': ['169.254.169.254', '127.0.0.1'],
   'private-pair.test': ['10.0.0.1', '127.0.0.1'],
+  'dual.test': ['127.0.0.1', '::1'],
 };
 
 let lookups: string[];
@@ -360,6 +361,19 @@ describe('openNetProxy', () => {
     expect(unknown.body).toContain('ENOTFOUND');
     expect(results).toEqual(['failed', 'failed']);
     expect(logged('sandbox.net_failed')).toHaveLength(2);
+  });
+
+  it('names every failed attempt when a name with several addresses cannot be reached', async () => {
+    // Node tries each address and, when all fail, throws an AggregateError with no message.
+    await open([], { allowPrivate: ['dual.test:1'] });
+    const res = await tunnel('dual.test:1');
+    expect(res.status).toBe(502);
+    // ::1 refuses too, or is not configured where IPv6 is off.
+    const reason = /^connect ECONNREFUSED 127\.0\.0\.1:1; connect E[A-Z]+ ::1:1$/;
+    expect(res.body.trimEnd().replace('247-agent: cannot reach dual.test:1: ', '')).toMatch(reason);
+    const failed = logged('sandbox.net_failed');
+    expect(failed).toMatchObject([{ host: 'dual.test', port: 1 }]);
+    expect(failed[0]?.reason).toMatch(reason);
   });
 
   it('forwards a plain http request in origin form, without the hop-by-hop headers', async () => {
