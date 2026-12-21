@@ -434,8 +434,46 @@ export interface ScheduleAction {
   location: string | null;
   teachers: string | null;
   semester: string | null;
+  /** The action does not take place: as a whole, or on its own date. */
   cancelled: boolean;
+  /** The dates on which IS/STAG says the action does not take place ("Nekoná se"). */
+  not_held_on: string[];
   note: string | null;
+}
+
+/** "Nekoná se", "nekoná se", "Zrušeno": the action does not take place. */
+const saysNotHeld = (s: string): boolean =>
+  flag(s) === true ||
+  /^(nekona|zrus|odpada)/.test(
+    s
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toLowerCase(),
+  );
+
+/** One "d.m.yyyy: note" entry of `nekonaSe`, up to the next entry. */
+const DATED_NOTE =
+  /(\d{1,2}\.\s*\d{1,2}\.\s*\d{4})\s*:\s*(.*?)\s*(?=[,;]?\s*\d{1,2}\.\s*\d{1,2}\.\s*\d{4}\s*:|$)/gs;
+
+/**
+ * `nekonaSe` of a timetable action. ZČU sends dated notes, "3.11.2026: Koná se" (it takes
+ * place) or "… Nekoná se" (it does not); a bare flag or note marks the whole action.
+ */
+function notHeld(v: unknown, date: string | null): { cancelled: boolean; dates: string[] } {
+  const t = text(v);
+  if (t === null) {
+    return { cancelled: false, dates: [] };
+  }
+  const entries = [...t.matchAll(DATED_NOTE)];
+  if (entries.length === 0) {
+    return { cancelled: saysNotHeld(t), dates: [] };
+  }
+  const dates = entries
+    .filter(([, , note]) => saysNotHeld(note ?? ''))
+    .map(([, d]) => dateOnly(d))
+    .filter((d): d is string => d !== null);
+  const unique = [...new Set(dates)].sort();
+  return { cancelled: date !== null && unique.includes(date), dates: unique };
 }
 
 const WEEKDAYS: Record<string, number> = {
@@ -489,7 +527,8 @@ export function schedule(body: unknown): ScheduleAction[] {
       const building = text(r.budova);
       const room = text(r.mistnost);
       const idText = text(r.roakIdno);
-      const nekonaSe = text(r.nekonaSe);
+      const date = dateOnly(r.datum);
+      const off = notHeld(r.nekonaSe, date);
       return {
         id: idText === null ? null : /^\d+$/.test(idText) ? Number(idText) : idText,
         subject: [department, code].filter((s): s is string => s !== null).join('/'),
@@ -503,7 +542,7 @@ export function schedule(body: unknown): ScheduleAction[] {
         week: text(r.tyden),
         week_from: int(r.tydenOd),
         week_to: int(r.tydenDo),
-        date: dateOnly(r.datum),
+        date,
         date_from: dateOnly(r.datumOd),
         date_to: dateOnly(r.datumDo),
         building,
@@ -511,7 +550,8 @@ export function schedule(body: unknown): ScheduleAction[] {
         location: [building, room].filter((s): s is string => s !== null).join(' ') || null,
         teachers: text(r.vsichniUciteleJmenaTituly) ?? person(r.ucitel),
         semester: text(r.semestr),
-        cancelled: nekonaSe !== null && flag(nekonaSe) !== false,
+        cancelled: off.cancelled,
+        not_held_on: off.dates,
         note: text(r.poznamkaRozvrhare),
       };
     })

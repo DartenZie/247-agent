@@ -113,14 +113,15 @@ Dates are `YYYY-MM-DD` and times `YYYY-MM-DDTHH:MM`, in the university's local t
 | `key` | `<subject>/<year>/<semester>@<hash>`, such as `KIV/UPS/2026/ZS@3f2a…`. The hash covers the credit result and date, the exam result, date and points, and both attempts. It stays when only the teacher's name changes |
 | `subject`, `department`, `code` | `KIV/UPS`, `KIV`, `UPS` |
 | `year`, `semester` | the academic year and `ZS` or `LS` of the enrolment |
-| `credit_type`, `credit_result`, `credit_date`, `credit_attempt`, `credit_teacher` | the credit (zápočet): its grading scale (empty at ZČU), the result (`S` granted, `N` not granted), when, which attempt, and who entered it |
+| `credit_type`, `credit_result`, `credit_date`, `credit_attempt`, `credit_teacher` | the credit (zápočet): its grading scale (empty at ZČU), the result (`S` granted, `N` not granted), when, which attempt (`0` before the first), and who entered it |
 | `credit_recognized` | the credit was recognized from earlier studies |
-| `exam_type`, `exam_result`, `exam_date`, `exam_attempt`, `exam_points`, `exam_teacher` | the exam: its grading scale, the result on that scale, when, which attempt, the points when the subject gives them, and who entered it |
+| `exam_type`, `exam_result`, `exam_date`, `exam_attempt`, `exam_points`, `exam_teacher` | the exam: its grading scale, the result on that scale, when, which attempt (`0` before the first), the points when the subject gives them, and who entered it |
 | `completion` | the state of the subject: `A` completed (absolvoval), `S` still in progress (studuje), including a subject whose semester has not started |
 | `recognized` | the whole subject was recognized |
 
 A subject you have enrolled in but not yet been graded in is listed with the result fields
-`null`.
+`null` and the attempts `0`. In a template `0` counts as true, so test an attempt with
+`` exam_attempt > `0` `` before you print it.
 
 The grading scale is a code that lists its grades. IS/STAG's own list
 (`znamky/typyHodnoceni`) has these:
@@ -187,9 +188,15 @@ know for that year fails with `no subject KIV/XYZ in IS/STAG for the academic ye
 
 `{ id, subject, name, kind, kind_short, day, weekday, time_from, time_to, week, week_from,
 week_to, date, date_from, date_to, building, room, location, teachers, semester,
-cancelled, note }`. A weekly action has `weekday` (1 is Monday) and `week` (`Každý`,
-`Sudý`, `Lichý`); a one-off action such as an exam has `date`. Weekly actions come first,
-by weekday and time, then the dated ones.
+cancelled, not_held_on, note }`. A weekly action has `weekday` (1 is Monday) and `week`
+(`Každý` every week, `Sudý` even, `Lichý` odd, `Jiný` other weeks); a one-off action such
+as an exam has `date`, and at ZČU no `id`. Weekly actions come first, by weekday and time,
+then the dated ones.
+
+`not_held_on` lists the dates on which IS/STAG says the action does not take place, such
+as a lecture that falls on a holiday. `cancelled` is `true` when the action does not take
+place at all, or when a dated action does not take place on its date; a weekly action
+with a few dates off stays `false`.
 
 ### Failures
 

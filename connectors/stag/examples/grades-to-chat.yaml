@@ -18,9 +18,10 @@ tasks:
         ref: 'stag:${event.payload.key}'
         # IS/STAG gives results as codes: a credit is S (granted) or N; an exam is 1 to 4
         # (4 fails) or S/N, P/N on a pass-fail scale. exam_type holds the scale, `1|2|3|4`
-        # or `S|N`; credit_type is empty at ZČU.
+        # or `S|N`; credit_type is empty at ZČU. An attempt is 0 before the first one, and
+        # 0 counts as true in a template, so the attempt is compared with 0.
         text: |
           ${event.payload.subject} (${event.payload.year} ${event.payload.semester})
           Credit: ${event.payload.credit_result == 'S' && 'granted' || event.payload.credit_result == 'N' && 'not granted' || event.payload.credit_result || '-'}${event.payload.credit_date && join('', [', ', event.payload.credit_date]) || ''}
-          Exam: ${contains(['S', 'P'], event.payload.exam_result) && 'passed' || contains(['N', '4'], event.payload.exam_result) && join('', [event.payload.exam_result, ' (failed)']) || event.payload.exam_result || '-'}${event.payload.exam_date && join('', [', ', event.payload.exam_date]) || ''}${event.payload.exam_attempt && join('', [', attempt ', to_string(event.payload.exam_attempt)]) || ''}
+          Exam: ${contains(['S', 'P'], event.payload.exam_result) && 'passed' || contains(['N', '4'], event.payload.exam_result) && join('', [event.payload.exam_result, ' (failed)']) || event.payload.exam_result || '-'}${event.payload.exam_date && join('', [', ', event.payload.exam_date]) || ''}${event.payload.exam_attempt > `0` && join('', [', attempt ', to_string(event.payload.exam_attempt)]) || ''}
           Subject: ${event.payload.completion == 'A' && 'completed' || 'not completed yet'}

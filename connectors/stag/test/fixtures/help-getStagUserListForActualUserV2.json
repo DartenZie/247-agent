@@ -1,5 +1,5 @@
 {
-  "source": "synthesized: shape from the IS/STAG OpenAPI schema (stag-ws.zcu.cz/ws/services/rest2/openapi.json, WSStagUserListV2) and the service documentation; invented data, no real person",
+  "source": "synthesized: shape from the IS/STAG OpenAPI schema (stag-ws.zcu.cz/ws/services/rest2/openapi.json, WSStagUserListV2) in the value forms ZČU returned to a student login on 2026-12-21 (no aktivni on the role, userName equal to osCislo, a title before the name); invented data, no real person",
   "service": "help/getStagUserListForActualUserV2",
   "query": {},
   "status": 200,
@@ -7,7 +7,7 @@
   "body": {
     "jmeno": "Jana",
     "prijmeni": "Testovací",
-    "titulPred": null,
+    "titulPred": "Bc.",
     "titulZa": null,
     "email": "jana.testovaci@example.invalid",
     "stagUserInfo": [
@@ -19,8 +19,7 @@
         "katedra": null,
         "ucitIdno": null,
         "osCislo": "A99B0001P",
-        "email": "jana.testovaci@example.invalid",
-        "aktivni": "A"
+        "email": "jana.testovaci@example.invalid"
       }
     ]
   }
