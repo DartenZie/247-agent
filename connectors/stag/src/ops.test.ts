@@ -5,6 +5,7 @@ import { describe, expect, it } from 'vitest';
 import { createStagApi, StagError, type FetchLike } from './api.js';
 import { parseConfig } from './config.js';
 import {
+  dateOnly,
   examTerms,
   gradeKey,
   subjectInfo,
@@ -181,12 +182,12 @@ describe('list_exam_terms', () => {
       retake: false,
       date: '2027-01-14',
       time_from: '09:00',
-      time_to: '11:00',
+      time_to: '10:30',
       start: '2027-01-14T09:00',
-      end: '2027-01-14T11:00',
+      end: '2027-01-14T10:30',
       building: 'UN',
-      room: 'UN303',
-      location: 'UN UN303',
+      room: '303',
+      location: 'UN 303',
       capacity: 20,
       occupied: 12,
       registration_opens: '2026-12-01T08:00',
@@ -337,16 +338,21 @@ describe('get_schedule', () => {
       date_from: '2026-09-22',
       date_to: '2026-12-15',
       building: 'UU',
-      room: 'UU303',
-      location: 'UU UU303',
+      room: '303',
+      location: 'UU 303',
       teachers: 'Ing. Učitel Testovací, Ph.D.',
       semester: 'ZS',
+      // "3.11.2026: Koná se": it takes place that day.
       cancelled: false,
+      not_held_on: [],
       note: null,
     });
     expect(r.actions[2]).toMatchObject({
-      date: '2027-01-20',
+      id: null,
+      kind_short: 'Zkouška',
+      date: '2027-02-10',
       cancelled: true,
+      not_held_on: ['2027-02-10'],
       note: 'Termín zrušen',
     });
     expect(fake.calls.at(-1)?.query).toMatchObject({ rok: '2026', semestr: 'ZS' });
@@ -387,7 +393,7 @@ describe('whoami', () => {
     expect(me).toEqual({
       os_cislo: 'A99B0001P',
       user_name: 'A99B0001P',
-      name: 'Jana Testovací',
+      name: 'Bc. Jana Testovací',
       first_name: 'Jana',
       last_name: 'Testovací',
       email: 'jana.testovaci@example.invalid',
@@ -807,6 +813,22 @@ describe('errors', () => {
     expectNoCredential(err);
   });
 
+  it('an invalid ticket at start fails with IS/STAG’s real answer, final, no credential', async () => {
+    const fake = new FakeStag().on(SERVICES.identity, () =>
+      respond(load('invalid-ticket-help-getStagUserListForActualUserV2.json')),
+    );
+    const config = fake.config({ username: undefined, password: undefined, ticket: TICKET });
+    const err = (await fetchStudent(createStagApi(config, fake.fetch), config).catch(
+      (e: unknown) => e,
+    )) as StagError;
+    expect(err).toBeInstanceOf(StagError);
+    expect(err.message).toBe(
+      'help/getStagUserListForActualUserV2: authentication failed: the ticket is invalid or expired; log in again and store a new one (IS/STAG: Unauthorized - invalid authorization data) (401)',
+    );
+    expect(err.transient).toBe(false);
+    expectNoCredential(err);
+  });
+
   it('redacts a credential the server echoes back', async () => {
     const err = await failure(
       () => new Response(`bad login student:${PASSWORD} (Basic ${BASIC})`, { status: 401 }),
@@ -876,14 +898,21 @@ describe('errors', () => {
 });
 
 /**
- * Responses captured with real credentials by scripts/capture-fixtures.mjs, when present:
- * their values are unknown here, so these check only that every bean parses into the shape
- * the ops promise. Skipped until someone has captured them.
+ * Responses captured with real credentials by scripts/capture-fixtures.mjs, when present.
+ * They stay on the machine that captured them (git ignores `captured/`), so their values
+ * are unknown here: these check only that every bean parses into the shape the ops
+ * promise. The whole block is skipped until someone has captured; a check whose file a
+ * login method does not record (a browser or ticket login records no wrong password) is
+ * skipped on its own.
  */
 const CAPTURED = new URL('captured/', FIXTURES);
 const captured = (name: string): Envelope | undefined =>
   existsSync(new URL(name, CAPTURED)) ? load(name, CAPTURED) : undefined;
 const anyCaptured = readdirSync(CAPTURED).some((f) => f.endsWith('.json'));
+const has = (name: string): boolean => captured(name) !== undefined;
+const WRONG_PASSWORD = 'wrong-password-help-getStagUserListForActualUserV2.json';
+const INVALID_TICKET = 'invalid-ticket-help-getStagUserListForActualUserV2.json';
+const RANGE = 'rozvrhy-getRozvrhByStudent-range.json';
 
 describe.skipIf(!anyCaptured)('captured responses (scripts/capture-fixtures.mjs)', () => {
   it('the identity has a student role', () => {
@@ -899,6 +928,11 @@ describe.skipIf(!anyCaptured)('captured responses (scripts/capture-fixtures.mjs)
       expect(t.key, JSON.stringify(t)).toMatch(/^[^@]+@[0-9a-f]{12}$/);
       expect(t.subject, JSON.stringify(t)).toMatch(/^[^/]+\/[^/]+$/);
       expect(t.date, JSON.stringify(t)).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+      for (const v of [t.registration_opens, t.registration_closes, t.unregistration_closes]) {
+        expect(v === null || /^\d{4}-\d{2}-\d{2}(T\d{2}:\d{2})?$/.test(v), JSON.stringify(t)).toBe(
+          true,
+        );
+      }
     }
   });
 
@@ -908,17 +942,33 @@ describe.skipIf(!anyCaptured)('captured responses (scripts/capture-fixtures.mjs)
     }
     for (const a of schedule(captured('rozvrhy-getRozvrhByStudent.json')?.body)) {
       expect(a.date !== null || a.weekday !== null, JSON.stringify(a)).toBe(true);
+      expect(a.time_from === null || /^\d{2}:\d{2}$/.test(a.time_from)).toBe(true);
     }
     expect(period(captured('kalendar-getAktualniObdobiInfo.json')?.body)).not.toBeNull();
+  });
+
+  it.skipIf(!has(RANGE))('a timetable by date range dates every action inside the range', () => {
+    const env = captured(RANGE);
+    const query = (env as { query?: Record<string, string> } | undefined)?.query ?? {};
+    const from = dateOnly(query.datumOd);
+    const to = dateOnly(query.datumDo);
+    expect(env?.status).toBe(200);
+    for (const a of schedule(env?.body)) {
+      const inside =
+        a.date !== null && from !== null && to !== null && a.date >= from && a.date <= to;
+      expect(inside, JSON.stringify(a)).toBe(true);
+    }
   });
 
   it('grades and semester works parse with keys', () => {
     for (const g of grades(captured('znamky-getZnamkyByStudent.json')?.body)) {
       expect(g.key, JSON.stringify(g)).toMatch(/^[^/]+\/[^/]+\/[^@]*@[0-9a-f]{12}$/);
     }
-    for (const w of semesterWorks(captured('podporaVyuky-getStavSP.json')?.body)) {
-      expect(w.key, JSON.stringify(w)).toMatch(/^[^@]+@[0-9a-f]{12}$/);
-      expect(w.subject, JSON.stringify(w)).not.toBe('');
+    for (const f of ['podporaVyuky-getStavSP.json', 'podporaVyuky-getStavSP-mine.json']) {
+      for (const w of semesterWorks(captured(f)?.body)) {
+        expect(w.key, JSON.stringify(w)).toMatch(/^[^@]+@[0-9a-f]{12}$/);
+        expect(w.subject, JSON.stringify(w)).not.toBe('');
+      }
     }
   });
 
@@ -931,7 +981,20 @@ describe.skipIf(!anyCaptured)('captured responses (scripts/capture-fixtures.mjs)
     }
   });
 
-  it('a wrong password is a 401', () => {
-    expect(captured('wrong-password-help-getStagUserListForActualUserV2.json')?.status).toBe(401);
+  it('no login is a 401 that asks for Basic auth', () => {
+    const env = captured('anonymous-help-getStagUserListForActualUserV2.json');
+    expect(env?.status).toBe(401);
+    expect(env?.www_authenticate).toMatch(/^Basic /);
   });
+
+  it.skipIf(!has(INVALID_TICKET))('an invalid ticket is a 401', () => {
+    expect(captured(INVALID_TICKET)?.status).toBe(401);
+  });
+
+  it.skipIf(!has(WRONG_PASSWORD))(
+    'a wrong password is a 401 (recorded by a password login only, not by --login or STAG_TICKET)',
+    () => {
+      expect(captured(WRONG_PASSWORD)?.status).toBe(401);
+    },
+  );
 });
