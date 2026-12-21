@@ -49,7 +49,8 @@ drifts from the real one, and a probe without `--proc` passes under
 `ProtectKernelTunables=yes` where every sandbox fails. A test in
 `bwrap-probe.test.ts` builds an argv with every builder option set and fails on a flag
 the probe does not exercise; `--bind` is exempt, being `--ro-bind` without the read-only
-remount. The systemd rig (`scripts/linux-test.sh --systemd=always`) starts the daemon
+remount. bwrap itself runs with what a sandboxed step's bwrap runs with, the daemon's
+scrubbed environment (`ctx.childEnv`), and is found through its `PATH` (#374). The systemd rig (`scripts/linux-test.sh --systemd=always`) starts the daemon
 under `ProtectKernelTunables=yes` and `RestrictSUIDSGID=yes` and requires the warning and
 the run's error to carry bwrap's message, for a step with `result: exit_code` too. A
 step whose sandbox does not start fails in every `result` mode and is not retried; bwrap's

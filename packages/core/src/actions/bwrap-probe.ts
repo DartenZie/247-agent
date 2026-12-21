@@ -5,6 +5,7 @@ import type { ConnectorConfig } from '../config/connector.js';
 import type { TaskConfig } from '../config/schema.js';
 import { taskActions } from '../config/walk.js';
 import { sandboxOf } from '../connectors/child-env.js';
+import { scrubEnv } from '../secrets/secrets.js';
 import {
   buildSandboxArgv,
   type PathProbe,
@@ -19,10 +20,19 @@ export interface BwrapProbeTarget {
   host?: SandboxHost | undefined;
   /** Adds `--unshare-net`, as an agent program with `sandbox.network` gets (`bwrapNeedsNet`). */
   net?: boolean | undefined;
+  /**
+   * What bwrap itself runs with, as a sandboxed `shell` step's bwrap does: the daemon's
+   * scrubbed environment (`ctx.childEnv`), never its own (#374). bwrap is found through
+   * its `PATH`. Defaults to `scrubEnv(process.env)`, the scrub of the default backend.
+   */
+  env?: Readonly<Record<string, string>> | undefined;
 }
 
-/** Runs the probe; tests pass a stub. */
-export type ProbeRun = (argv: readonly string[]) => Promise<{
+/** Runs the probe with `env` as bwrap's environment; tests pass a stub. */
+export type ProbeRun = (
+  argv: readonly string[],
+  env: Readonly<Record<string, string>>,
+) => Promise<{
   status?: number | null;
   /** The signal that ended bwrap, such as `SIGSYS` from a seccomp filter. */
   signal?: string | null;
@@ -67,10 +77,14 @@ export function bwrapProbeArgv(
 
 const PROBE_TIMEOUT_MS = 10_000;
 
-/** Spawns the probe with the status channel open, as a `shell` step does (`shell.ts`). */
-const defaultRun: ProbeRun = (argv) =>
+/**
+ * Spawns the probe with the status channel open and only `env`, as a `shell` step does
+ * (`shell.ts`).
+ */
+const defaultRun: ProbeRun = (argv, env) =>
   new Promise((resolve) => {
     const child = spawn(argv[0] ?? 'bwrap', argv.slice(1), {
+      env,
       stdio: ['ignore', 'ignore', 'pipe', 'pipe'],
     });
     let stderr = '';
@@ -151,7 +165,7 @@ export async function probeBwrap(opts: BwrapProbeOptions = {}): Promise<BwrapPro
   const sysctl = opts.readSysctl ?? defaultReadSysctl;
   const argv = bwrapProbeArgv(opts);
   const manual = `check by hand as the service user, under the same unit options: ${argv.map(shellQuote).join(' ')}`;
-  const r = await run(argv);
+  const r = await run(argv, opts.env ?? scrubEnv(process.env));
   if (r.error !== undefined) {
     if (r.error.code === 'ENOENT') {
       return {
