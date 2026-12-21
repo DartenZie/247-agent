@@ -92,7 +92,7 @@ no wildcard where a concrete type is emitted), JMESPath compilation of `filter` 
 `secrets.<name>` and only inside `action`, the self-trigger rule (`a task never triggers
 on its own "<pattern>" event`), `on_failure` rejected in favour of a task on
 `task.<name>.failed`, `each` as a single whole template, exactly one of
-`type`/`type_any`, exactly one of `exec`/`builtin`, the manifest refinements per
+`type` present, both names of an aliased field refused (`config/aliases.ts`), exactly one of `exec`/`builtin`, the manifest refinements per
 transport (`health` only on an effective `stdio` process; `sandbox` other than `none`
 only on `acp`; `acp` with empty `ops`/`emits` and no `config`; `managed_by: systemd`
 not on a built-in or an `acp`; `socket` only with `managed_by: systemd` and `stdio`),
@@ -163,6 +163,7 @@ parsed tasks file and prints them with `formatWarnings` as
 `<file>:<line>: <path>: warning: task "<name>": <message>` without changing the exit code; the
 core runs the same lint in `activate()` (`core.ts`), so at start and on every reload,
 and logs each as `core.config_warning` (`task`, `file`, `path`, `line`, `warning`).
+Each use of an older field name is such a warning too ([Older field names](#older-field-names)).
 One more warning needs the manifests: `agentToolWarnings` (`crosscheck.ts`) flags an
 `agent` grant in `mcp_servers` that has no `ops` of its own on a stdio connector whose
 manifest `ops` is empty, so every tool the server lists is reachable. Grants that
@@ -192,7 +193,7 @@ task's action and its sequence steps; the lint, `checkLlmTasks`, `checkAgentTool
 dry-run` and the core's connector-reference and `core.unknown_agent` warnings use it.
 
 Event cycles (`eventCycles`): edges go from a task to every other task whose event
-trigger's `type` or `type_any` matches a type it produces (its `emit` types and its
+trigger's `type` matches a type it produces (its `emit` types and its
 three lifecycle events); filters are ignored, since only the author can tell whether
 one ends the cycle. Each strongly connected group is reported once, at
 `tasks[<i>].trigger` of its first task in config order, with the shortest cycle through
@@ -237,6 +238,37 @@ quoting the number from the source (the lexer keeps only the integer part of `10
 What validation cannot see: a secret's existence (resolved at run time; a missing one
 fails the run non-retryably), a connector's own `config` schema (the connector validates
 it at start and exits 1), whether a `transport: acp` connector really speaks ACP.
+
+## Older field names
+
+`config/aliases.ts` holds every older name of a task field, one table per position
+(`TRIGGER_ALIASES`, `ACTION_ALIASES` by action kind, `POST_GATE_ALIASES`). An older name
+is read until 1.0 as exactly its new name; the user page mirrors this table in
+[`../reference/task.md`](../reference/task.md#older-field-names).
+
+| Older name | Name | Where |
+|---|---|---|
+| `type_any` | `type` (a string or a non-empty list) | an event trigger |
+
+- **Parsing.** `Task` is a `z.preprocess` of `normaliseTask` over `TaskShape`: each older
+  name is moved to its new name before the schema sees it, so the schema, the runners and
+  the rest of the core know only the new names. Both names in one place is an issue at the
+  older one (`aliasConflict`). An event trigger's `type` comes out of the schema as a list
+  whatever was written (`EventTrigger`'s `transform`), and `typePath` gives the issue path
+  of a pattern as written (`type` when it is the only one).
+- **Idempotent.** A normalised value passes the normalisers unchanged, so parsing what the
+  schema returned yields it again. The executor runs what a run pinned (`runs.config`)
+  through `pinnedTask`, and each runner parses its action through `currentAction`, so a run
+  pinned by an older build under older names still runs.
+- **Warnings.** `parseTasks` lists each use in the raw document (`tasksFileAliases`) as
+  `LoadResult.aliases`, located like any issue; `oa validate` adds them to the file's
+  warnings and `activate()` logs them as `core.config_warning`, once per load or reload.
+  A schema issue inside a value given under an older name is reported at the older name
+  (`asWritten` in `load.ts`), so its path and line match the text.
+- **Comparing.** `oa diff` compares the parsed trees, so an older name and its new name
+  are no change.
+
+A new older name is one row in its table here, in `aliases.ts` and on the user page.
 
 ## Comparing two configurations
 

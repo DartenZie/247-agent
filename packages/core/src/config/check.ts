@@ -76,7 +76,7 @@ export function checkConfigFile(path: string): FileCheck[] {
             file: path,
             kind: 'tasks',
             summary: `${String(r.config.tasks.length)} tasks`,
-            warnings: r.locate(lintIssues(r.config.tasks)),
+            warnings: [...r.aliases, ...r.locate(lintIssues(r.config.tasks))],
           }
         : fail(path, 'tasks', r.issues),
     ];
@@ -195,7 +195,7 @@ export function checkConfigFile(path: string): FileCheck[] {
             summary: `${String(f.config.tasks.length)} tasks`,
           }
         : fail(f.file, 'tasks', f.locate(issues))),
-      warnings: f.locate(warnings),
+      warnings: [...f.aliases, ...f.locate(warnings)],
     });
   }
   for (const f of connectors.files) {

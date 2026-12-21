@@ -24,7 +24,7 @@ const cancelled: string[] = [];
 
 const chat = (over: Record<string, unknown> = {}): Record<string, unknown> => ({
   name: 'assistant',
-  trigger: { kind: 'event', type_any: ['chat.message', 'ops.alert', 'task.*.failed'] },
+  trigger: { kind: 'event', type: ['chat.message', 'ops.alert', 'task.*.failed'] },
   retry: { attempts: 2 },
   action: {
     kind: 'chat',

@@ -401,8 +401,8 @@ function triggerFacts(task: TaskConfig): Fact[] {
   if (t.kind !== 'event') {
     return [];
   }
-  const types = ['trigger.kind', 'trigger.type', 'trigger.type_any'];
-  const out: Fact[] = (t.type_any ?? (t.type === undefined ? [] : [t.type])).map((p) => ({
+  const types = ['trigger.kind', 'trigger.type'];
+  const out: Fact[] = t.type.map((p) => ({
     key: `trigger:type:${p}`,
     cls: 'grant' as const,
     kind: 'task.trigger',

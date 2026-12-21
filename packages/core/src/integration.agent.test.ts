@@ -99,7 +99,7 @@ tasks:
       args: { text: "Cannot do it yet: \${event.payload.summary} (missing: \${join(', ', event.payload.missing)})" }
 
   - name: notify
-    trigger: { kind: event, type_any: ["task.*.failed", budget.exceeded] }
+    trigger: { kind: event, type: ["task.*.failed", budget.exceeded] }
     action:
       kind: connector
       connector: chat

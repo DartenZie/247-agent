@@ -13,6 +13,7 @@ import { WaitAction } from '../actions/wait.js';
 import { compileTypePattern } from '../expr/glob.js';
 import { collectTemplateRefs } from '../expr/template.js';
 import { Budget } from '../llm/config.js';
+import { aliasConflict, normaliseTask, typePath } from './aliases.js';
 import { timerDuration } from './duration.js';
 import { ManualParams } from './params.js';
 import {
@@ -55,38 +56,43 @@ export const CronTrigger = z
 export const EventTrigger = z
   .strictObject({
     kind: z.literal('event'),
-    type: z.string().optional(),
-    type_any: z.array(z.string()).min(1).optional(),
+    /** One event type pattern, or a list of them (any one matches); `type_any` is an older name. */
+    type: z.union([z.string(), z.array(z.string()).min(1)]).optional(),
     /** JMESPath evaluated against the whole event (`payload.from == '…'`). */
     filter: z.string().optional(),
   })
   .superRefine((t, ctx) => {
-    if ((t.type === undefined) === (t.type_any === undefined)) {
+    if (t.type === undefined) {
       ctx.addIssue({
         code: 'custom',
         path: ['type'],
-        message: 'exactly one of "type" or "type_any" is required',
+        message: '"type" is required: an event type pattern, or a list of them',
       });
-    }
-    if (t.type !== undefined) {
+    } else if (typeof t.type === 'string') {
       const err = validateTypePattern(t.type);
       if (err !== null) {
         ctx.addIssue({ code: 'custom', path: ['type'], message: err });
       }
+    } else {
+      t.type.forEach((p, i) => {
+        const err = validateTypePattern(p);
+        if (err !== null) {
+          ctx.addIssue({ code: 'custom', path: ['type', i], message: err });
+        }
+      });
     }
-    t.type_any?.forEach((p, i) => {
-      const err = validateTypePattern(p);
-      if (err !== null) {
-        ctx.addIssue({ code: 'custom', path: ['type_any', i], message: err });
-      }
-    });
     if (t.filter !== undefined) {
       const err = validateJmespath(t.filter);
       if (err !== null) {
         ctx.addIssue({ code: 'custom', path: ['filter'], message: `invalid JMESPath: ${err}` });
       }
     }
-  });
+  })
+  // One shape for the rest of the core: the list of patterns. A list parses unchanged.
+  .transform(({ type, ...t }) => ({
+    ...t,
+    type: typeof type === 'string' ? [type] : (type ?? []),
+  }));
 
 /** No automatic trigger. The task can still be started with `oa run <task>`. */
 export const ManualTrigger = z.strictObject({
@@ -207,7 +213,19 @@ const TaskShape = z.strictObject({
   chat: z.boolean().optional(),
 });
 
-export const Task = TaskShape.superRefine((task, ctx) => {
+/**
+ * A task as written: older field names (`config/aliases.ts`) are moved to their new names
+ * first, and both names in one place is an issue at the older one.
+ */
+const TaskInput = z.preprocess((raw, ctx) => {
+  const { value, conflicts } = normaliseTask(raw);
+  for (const c of conflicts) {
+    ctx.addIssue({ code: 'custom', path: c.path, message: aliasConflict(c) });
+  }
+  return value;
+}, TaskShape);
+
+export const Task = TaskInput.superRefine((task, ctx) => {
   if (task.on_failure !== undefined) {
     ctx.addIssue({
       code: 'custom',
@@ -248,22 +266,29 @@ export const Task = TaskShape.superRefine((task, ctx) => {
   if (task.trigger.kind !== 'event') {
     return;
   }
-  const patterns =
-    task.trigger.type !== undefined ? [task.trigger.type] : (task.trigger.type_any ?? []);
-  patterns.forEach((p, i) => {
+  const types = patternsOf(task.trigger.type);
+  types.forEach((p, i) => {
     const m = OWN_LIFECYCLE.exec(p);
     if (m?.[1] === task.name) {
       ctx.addIssue({
         code: 'custom',
-        path:
-          task.trigger.kind === 'event' && task.trigger.type !== undefined
-            ? ['trigger', 'type']
-            : ['trigger', 'type_any', i],
+        path: ['trigger', ...typePath(types, i)],
         message: `a task never triggers on its own "${p}" event`,
       });
     }
   });
 });
+
+/**
+ * The trigger's patterns while the task is refined: a refinement also runs when the trigger
+ * itself had issues, before its `transform` made `type` a list.
+ */
+function patternsOf(type: unknown): readonly string[] {
+  if (typeof type === 'string') {
+    return [type];
+  }
+  return Array.isArray(type) ? type.filter((p): p is string => typeof p === 'string') : [];
+}
 
 /**
  * A `chat` task (docs/internal/chat-action.md): a person's `chat.message` opens a turn, one
@@ -307,10 +332,8 @@ function checkChatTask(task: z.infer<typeof TaskShape>, ctx: z.RefinementCtx): v
     });
     return;
   }
-  const patterns =
-    t.type !== undefined
-      ? [{ p: t.type, path: ['trigger', 'type'] }]
-      : (t.type_any ?? []).map((p, i) => ({ p, path: ['trigger', 'type_any', i] }));
+  const types = patternsOf(t.type);
+  const patterns = types.map((p, i) => ({ p, path: ['trigger', ...typePath(types, i)] }));
   // A person's `chat.message` opens a user turn, any other event an event turn. The chat
   // events the conversation reads as context never open one: `chat.sent` would start a turn
   // on every reply the task posts, `chat.reply` would start one on a person's answer to a

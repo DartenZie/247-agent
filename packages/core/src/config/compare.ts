@@ -372,7 +372,7 @@ function describeNewTask(
     t.kind === 'cron'
       ? `cron ${quote(t.schedule)}`
       : t.kind === 'event'
-        ? `event ${quoteList(t.type_any ?? (t.type === undefined ? [] : [t.type]))}${t.filter === undefined ? '' : ` filtered by ${quoteLong(t.filter)}`}`
+        ? `event ${quoteList(t.type)}${t.filter === undefined ? '' : ` filtered by ${quoteLong(t.filter)}`}`
         : 'manual';
   const can = [...new Set(p.steps.flatMap((x) => x.facts.map((f) => f.text)))];
   const runs = p.steps.filter((x) => x.kind !== 'sequence' && x.kind !== 'chat').map(brief);

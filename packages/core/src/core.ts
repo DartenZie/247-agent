@@ -630,7 +630,7 @@ export function createCore(opts: CoreOptions): Core {
               protected: skillsProtected,
             })),
       ];
-      for (const w of f.locate(warnings)) {
+      for (const w of [...f.aliases, ...f.locate(warnings)]) {
         log.warn('core.config_warning', {
           task: w.task,
           file: f.file,

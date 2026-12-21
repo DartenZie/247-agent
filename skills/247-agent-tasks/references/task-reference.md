@@ -29,7 +29,7 @@ Defaults for `timeout` and `retry` come from `defaults:` in `agent.yaml`
 | kind | fields | behaviour |
 |---|---|---|
 | `cron` | `schedule` (cron with 5, 6 or 7 fields: optional seconds first, optional year last; 6 and 7 fields fire on seconds), `tz` (IANA name, optional), `overlap: skip\|allow` (default `skip`), `missed: skip\|run_once` (default `skip`) | Each tick publishes `cron.tick` with `payload: {task, scheduled_at}` and `dedup_key: cron:<task>:<scheduled_at>`. One run per tick; skipped while a run is queued/running/waiting unless `overlap: allow`. Ticks missed while the daemon was down publish one `cron.missed` `{task, missed, first_missed, last_missed, run}` at startup; with `missed: run_once` the task also gets one `cron.tick` for `last_missed` with `catch_up: true`. |
-| `event` | exactly one of `type` or `type_any: [...]`; optional `filter` (JMESPath over the whole event) | One run per matching event. `*` in a type pattern matches exactly one dot-separated segment. A filter that throws counts as no match and is logged. |
+| `event` | `type`: one pattern or a list `[...]`; optional `filter` (JMESPath over the whole event) | One run per matching event. `*` in a type pattern matches exactly one dot-separated segment. A filter that throws counts as no match and is logged. |
 | `manual` | optional `params`: a map from name to `{type, required, default, enum, description}`; `type` is `string` (default), `number`, `integer`, `boolean`, `object` or `array` | Only `oa run <task>`. With `params`, the daemon refuses a run whose payload misses a required param, has a wrong type or value, or has an undeclared key; it fills defaults and converts strings (`oa run t -p age=36`). |
 
 Any task, whatever its trigger, can be started with `oa run <task>`; that publishes a
@@ -160,7 +160,7 @@ skill.
 
 ```yaml
 - name: assistant
-  trigger: { kind: event, type_any: [chat.message, task.backup.succeeded, task.backup.failed] }   # never chat.sent or chat.reply
+  trigger: { kind: event, type: [chat.message, task.backup.succeeded, task.backup.failed] }   # never chat.sent or chat.reply
   concurrency: 1                                 # required
   retry: { attempts: 3, base: 5s }               # at least 2, so a turn cut by a restart finishes
   action:

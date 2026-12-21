@@ -196,7 +196,7 @@ tasks:
   - name: notify
     trigger:
       kind: event
-      type_any: [task.publish_site.succeeded, "task.*.failed", budget.exceeded]
+      type: [task.publish_site.succeeded, "task.*.failed", budget.exceeded]
     action:
       kind: connector
       connector: chat

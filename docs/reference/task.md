@@ -83,8 +83,7 @@ wildcard. Templates are `${ <JMESPath> }`; see [Templates](../tasks/templates.md
   `agent.yaml`, names are also unique across all tasks files.
 - Every duration, number and enumerated value is in range.
 - A cron schedule parses, its time zone is known, and it fires at least once.
-- An event trigger has exactly one of `type` or `type_any`, every pattern is
-  well-formed, and `filter` is valid JMESPath.
+- An event trigger has `type`, every pattern is well-formed, and `filter` is valid JMESPath.
 - A task does not trigger on its own `task.<name>.succeeded`, `task.<name>.failed` or
   `task.<name>.cancelled`.
 - Every `${…}` template compiles. `secrets` appears only inside `action`, never in a
@@ -185,7 +184,23 @@ chat, every message it sends starts it again, and no chain limit stops that. Nam
 types the task needs instead of the wildcard; a trigger `filter` does not clear the
 warning. See [the chat connector](../connectors/chat.md#chatsent).
 
+Each use of an [older field name](#older-field-names) gets a warning that names the
+field to write instead.
+
 A `chat` task gets a warning when its connector's manifest lists `ops` without `typing`
 (the chat shows no typing indicator during a turn), or its config lacks
 `emit_sent: true` (what other tasks post is not part of the conversation). See
 [`chat`](../tasks/chat.md).
+
+## Older field names
+
+Some fields had another name. The daemon still reads each older name as the field in the
+**Name** column, with the same behaviour. `oa validate` prints a warning for each use,
+with the file, the path and the name to write, and the daemon logs the same warning as
+`core.config_warning` when it starts and on every reload. Both names in the same place,
+such as `type` and `type_any` in one trigger, is an error. `oa diff` shows no change
+when only the name changed.
+
+| Older name | Name | Where |
+|---|---|---|
+| `type_any` | `type`, which takes a list | an event [trigger](../tasks/triggers.md) |

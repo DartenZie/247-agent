@@ -664,7 +664,7 @@ describe('oa diff: tasks by what they can do', () => {
     const filtered = (f: string): string =>
       `{ kind: event, type: deploy.requested, filter: "payload.env == '${f}'" }`;
     expect(
-      await between({}, notify('{ kind: event, type_any: [deploy.requested, deploy.forced] }')),
+      await between({}, notify('{ kind: event, type: [deploy.requested, deploy.forced] }')),
     ).toEqual(['widened   task "notify": now starts on events "deploy.forced"']);
     expect(await between(notify(filtered('prod')), {})).toEqual([
       'widened   task "notify": now starts on every event of its types: no filter',
@@ -694,7 +694,7 @@ describe('oa diff: tasks by what they can do', () => {
 `),
     );
     expect(lines).toContain(
-      'widened   task "wipe": added: trigger event "chat.message"; runs shell commands without a sandbox; runs "sh -c rm -rf ${event.payload.path}"; a message in a chat can start it; in full: {"action":{"cmd":["sh","-c","rm -rf ${event.payload.path}"],"kind":"shell","result":"text_stdout","sandbox":{"backend":"none","extra_args":[],"ro_binds":[],"rw_binds":[]}},"concurrency":1,"name":"wipe","trigger":{"kind":"event","type":"chat.message"}}',
+      'widened   task "wipe": added: trigger event "chat.message"; runs shell commands without a sandbox; runs "sh -c rm -rf ${event.payload.path}"; a message in a chat can start it; in full: {"action":{"cmd":["sh","-c","rm -rf ${event.payload.path}"],"kind":"shell","result":"text_stdout","sandbox":{"backend":"none","extra_args":[],"ro_binds":[],"rw_binds":[]}},"concurrency":1,"name":"wipe","trigger":{"kind":"event","type":["chat.message"]}}',
     );
     expect(
       lines.some((l) =>
@@ -1452,5 +1452,31 @@ describe('oa diff: round 2 of the review', () => {
       expect(all).toContain('"op24"');
       expect(all).not.toMatch(/and \d+ more/);
     });
+  });
+});
+
+describe('oa diff: an older field name (#132)', () => {
+  /** `BASE` with the `notify` task's trigger written as `trigger`. */
+  const notify = (trigger: string): Record<string, string> => ({
+    'tasks.d/ops.yaml': edit(
+      'tasks.d/ops.yaml',
+      '  - name: notify\n    trigger: { kind: event, type: deploy.requested }\n',
+      `  - name: notify\n    trigger: ${trigger}\n`,
+    ),
+  });
+
+  it('is no change against its new name', async () => {
+    expect(
+      await between(
+        notify('{ kind: event, type_any: [deploy.requested, deploy.forced] }'),
+        notify('{ kind: event, type: [deploy.requested, deploy.forced] }'),
+      ),
+    ).toEqual([]);
+    expect(
+      await between(
+        notify('{ kind: event, type: deploy.requested }'),
+        notify('{ kind: event, type_any: [deploy.requested] }'),
+      ),
+    ).toEqual([]);
   });
 });

@@ -206,7 +206,7 @@ tasks:
 
   - name: automation_failed
     description: Tells the chat when a run of the automation builder failed.
-    trigger: { kind: event, type_any: [task.automation_build.failed, task.automation_review.failed] }
+    trigger: { kind: event, type: [task.automation_build.failed, task.automation_review.failed] }
     retry: { attempts: 3, backoff: fixed, base: 10s }
     action:
       kind: connector

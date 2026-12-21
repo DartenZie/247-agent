@@ -297,7 +297,7 @@ describe('eventCycles', () => {
   const sh = { kind: 'shell', cmd: ['true'] };
   const on = (name: string, type: string | string[], emits: string[] = []) => ({
     name,
-    trigger: { kind: 'event', ...(Array.isArray(type) ? { type_any: type } : { type }) },
+    trigger: { kind: 'event', type },
     action: sh,
     ...(emits.length === 0 ? {} : { emit: emits.map((t) => ({ type: t })) }),
   });

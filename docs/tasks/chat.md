@@ -259,7 +259,7 @@ tasks:
   - name: assistant
     trigger:
       kind: event
-      type_any: [chat.message, task.backup.succeeded, task.backup.failed, task.backup.cancelled, chat.refused]
+      type: [chat.message, task.backup.succeeded, task.backup.failed, task.backup.cancelled, chat.refused]
     concurrency: 1
     retry: { attempts: 3, base: 5s }
     action:

@@ -207,7 +207,7 @@ describe('chat tasks', () => {
       expect.stringMatching(/"chat\.\*" matches chat\.sent/),
     ]);
     expect(
-      messages(parse({ trigger: { kind: 'event', type_any: ['chat.message', 'chat.sent'] } })),
+      messages(parse({ trigger: { kind: 'event', type: ['chat.message', 'chat.sent'] } })),
     ).toEqual([expect.stringMatching(/"chat\.sent" matches chat\.sent/)]);
     expect(messages(parse({ trigger: { kind: 'event', type: 'chat.reply' } }))).toEqual([
       expect.stringMatching(/"chat\.reply" matches chat\.reply: an answer to a task's question/),
@@ -221,13 +221,13 @@ describe('chat tasks', () => {
         parse({
           trigger: {
             kind: 'event',
-            type_any: ['chat.message', 'deploy.failed', 'task.*.failed', 'chat.refused'],
+            type: ['chat.message', 'deploy.failed', 'task.*.failed', 'chat.refused'],
           },
         }),
       ),
     ).toEqual([]);
     expect(messages(parse({ trigger: { kind: 'event', type: '*.message' } }))).toEqual([]);
-    expect(messages(parse({ trigger: { kind: 'event', type_any: ['chat.message'] } }))).toEqual([]);
+    expect(messages(parse({ trigger: { kind: 'event', type: ['chat.message'] } }))).toEqual([]);
   });
 
   it('takes tasks and events lists, refusing core types and bad patterns', () => {

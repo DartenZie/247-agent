@@ -62,7 +62,7 @@ a `blocked` agent result and a rejected approval both succeed.
 - name: notify
   trigger:
     kind: event
-    type_any: [task.publish_site.succeeded, "task.*.failed", budget.exceeded, retention.workspace_kept]
+    type: [task.publish_site.succeeded, "task.*.failed", budget.exceeded, retention.workspace_kept]
   action:
     kind: connector
     connector: chat

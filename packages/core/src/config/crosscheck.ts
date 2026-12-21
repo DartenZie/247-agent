@@ -39,6 +39,7 @@ import { checkSkillDirs, skillDirWarnings } from '../skills/skills.js';
 import type { ConnectorConfig } from './connector.js';
 import type { ConfigIssue } from './load.js';
 import type { RetryConfig, TaskConfig } from './schema.js';
+import { typePath } from './aliases.js';
 import { taskActions } from './walk.js';
 
 export interface LlmCheckContext {
@@ -499,10 +500,12 @@ export function sentEventWarnings(
     if (t.kind !== 'event') {
       return;
     }
-    const patterns =
-      t.type !== undefined
-        ? [{ p: t.type, path: 'type' }]
-        : (t.type_any ?? []).map((p, j) => ({ p, path: `type_any[${String(j)}]` }));
+    const patterns = t.type.map((p, j) => ({
+      p,
+      path: typePath(t.type, j)
+        .join('.')
+        .replace(/\.(\d+)$/, '[$1]'),
+    }));
     for (const { p, path } of patterns) {
       if (!isTypePattern(p) || !compileTypePattern(p)(SENT_EVENT)) {
         continue;

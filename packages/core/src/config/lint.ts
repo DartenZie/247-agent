@@ -139,8 +139,8 @@ export interface CycleHop {
 
 /**
  * Cycles in the static graph from what a task's runs publish (its `emit` types and
- * `task.<name>.succeeded|failed|cancelled`) to the event triggers whose `type` or
- * `type_any` match it. Filters are ignored: they may end a cycle at run time, which only
+ * `task.<name>.succeeded|failed|cancelled`) to the event triggers whose `type` patterns
+ * match it. Filters are ignored: they may end a cycle at run time, which only
  * the author can tell. A task never triggers on its own events, so a cycle has at least
  * two tasks. One cycle per strongly connected group: the shortest through the group's
  * task that comes first in `tasks`, starting there. Other cycles of the group go unnamed.
@@ -150,8 +150,7 @@ export function eventCycles(tasks: readonly TaskConfig[]): CycleHop[][] {
     if (t.trigger.kind !== 'event') {
       return [];
     }
-    const patterns = t.trigger.type !== undefined ? [t.trigger.type] : (t.trigger.type_any ?? []);
-    return patterns.map(compileTypePattern);
+    return t.trigger.type.map(compileTypePattern);
   });
   /** `edges[from]`: each task `to` it triggers, with the first type that does. */
   const edges = tasks.map((from, f) => {

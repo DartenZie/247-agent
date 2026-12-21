@@ -722,7 +722,7 @@ describe('the conversations port', () => {
     current = config([
       {
         name: 'assistant',
-        trigger: { kind: 'event', type_any: ['chat.message', 'x.notice'] },
+        trigger: { kind: 'event', type: ['chat.message', 'x.notice'] },
         action: shell,
         concurrency: 1,
       },
