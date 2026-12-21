@@ -2,8 +2,8 @@
 # key, so anyone can run it. It runs with its own config and data under .state/opencode,
 # so your OpenCode setup (providers, plugins, MCP servers) stays out of the run, and
 # OPENCODE_CONFIG_CONTENT makes it ask before edits and commands, so the task's policy
-# judges them up front. The free roster changes over time: when a model below is gone,
-# pick another (`opencode models opencode`), keeping a $0 pricing entry for it.
+# judges them up front. The free roster changes over time: when big-pickle is gone, pick
+# another (`opencode models opencode`), keeping a $0 pricing entry for it.
 connector:
   exec: ['npx', '-y', 'opencode-ai@1.18.34', 'acp']
   transport: acp
@@ -15,8 +15,10 @@ connector:
     OPENCODE_CONFIG_CONTENT: '{"model":"opencode/big-pickle","autoupdate":false,"share":"disabled","permission":{"edit":"ask","bash":"ask"}}'
   restart: { base: 1s, max: 60s }
 tasks: { model: opencode/big-pickle }
-# big-pickle has no effort levels; beam-free has low, medium, high, xhigh and max.
-override: { model: opencode/beam-free, effort: medium }
+# smoke_override: big-pickle has no effort levels, and the free models that have them come
+# and go, so no model is named here: run.mjs picks the first free one (`match`) the agent
+# offers at session/new with `medium`, and prices it with `pricing`. Name one with `model:`
+# (and a pricing entry below) to pin it.
+override: { effort: medium, match: '^opencode/.+-free$', pricing: { input: 0, output: 0 } }
 pricing:
   opencode/big-pickle: { input: 0, output: 0 }
-  opencode/beam-free: { input: 0, output: 0 }

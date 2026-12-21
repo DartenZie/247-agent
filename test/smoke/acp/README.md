@@ -17,7 +17,7 @@ npm run smoke:acp -- opencode-acp   # OpenCode on free Zen models: no login at a
 | -------------- | ------------------------------------------ | ---------------------------- | ---------------------- |
 | `claude-acp`   | `@agentclientprotocol/claude-agent-acp@0.80.0` | `claude-haiku-4-5`           | `claude-sonnet-5`, low |
 | `codex-acp`    | `@agentclientprotocol/codex-acp@1.12.0`    | `gpt-5.6-luna`, low effort   | `gpt-5.6-terra`, medium |
-| `opencode-acp` | `opencode-ai@1.18.34 acp`                  | `opencode/big-pickle` (free) | `opencode/beam-free`, medium |
+| `opencode-acp` | `opencode-ai@1.18.34 acp`                  | `opencode/big-pickle` (free) | the first free model offered with medium |
 
 Claude and Codex run on your subscription, not an API key, so a run costs nothing on top
 of your plan; OpenCode's models are free. A connector inherits only a minimal environment
@@ -25,7 +25,13 @@ of your plan; OpenCode's models are free. A connector inherits only a minimal en
 
 Each agent is a profile in `agents/<name>.yaml`: its login, its connector manifest, the
 fields set on every task (`model`, `unasked_execute`), the model and effort of
-`smoke_override`, and pricing for models the built-in table lacks. `run.mjs` builds the
+`smoke_override`, and pricing for models the built-in table lacks. A profile whose
+`override` names no `model` (opencode-acp) lets the rig pick one before the daemon starts:
+it opens a session on the agent with the core's ACP client and takes the first model
+offered at `session/new` that is not the tasks' model, matches `override.match` and offers
+`override.effort` once selected, and prices it with `override.pricing`. The free models
+come and go, so this keeps the rig off a model the provider has dropped. If none
+qualifies, the rig exits 2 and lists what each candidate offers. `run.mjs` builds the
 daemon config from `agent.base.yaml`, `tasks.yaml`, `probe.yaml` and the profile into
 `.state/<name>/`, validates it, recreates `.state/repo` from `repo/` (a sorted word list
 and its `npm run check`), starts the daemon, waits for the agent and `probe` connectors,
@@ -109,5 +115,7 @@ Known quirks, found by this rig:
 - OpenCode sometimes reports a shell call `in_progress` before it asks permission for it;
   the core then treats a command outside `bash_allow` as run without asking and cancels
   the session instead of refusing the one call, so `smoke_done` can fail on it.
-- Free OpenCode models come and go; when one is gone, pick another with
-  `opencode models opencode` and keep a $0 pricing entry for it.
+- Free OpenCode models come and go (`opencode/beam-free` was dropped): smoke_override
+  picks its model from what the agent offers, but the tasks' `opencode/big-pickle` is
+  named; when it is gone, pick another with `opencode models opencode` and keep a $0
+  pricing entry for it.
