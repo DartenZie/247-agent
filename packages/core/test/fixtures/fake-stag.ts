@@ -39,13 +39,12 @@ import {
   type JsonValue,
 } from '../../../connector-sdk/src/index.ts';
 
+/** As ZČU answers: the student role carries no `aktivni`, and its userName is the osCislo. */
 const DEFAULT_USER = {
   jmeno: 'Jana',
   prijmeni: 'Testovací',
   email: 'jana.testovaci@example.invalid',
-  stagUserInfo: [
-    { userName: 'A99B0001P', role: 'ST', fakulta: 'FAV', osCislo: 'A99B0001P', aktivni: 'A' },
-  ],
+  stagUserInfo: [{ userName: 'A99B0001P', role: 'ST', fakulta: 'FAV', osCislo: 'A99B0001P' }],
 };
 
 await runConnector({

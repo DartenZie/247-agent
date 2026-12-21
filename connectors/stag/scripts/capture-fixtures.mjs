@@ -11,7 +11,10 @@
 // https://stag-ws.zcu.cz/ws/services/rest2), STAG_OS_CISLO (pick one of several studies).
 //
 // The script never prints, logs or writes a password or a ticket: it prints the file names
-// and HTTP statuses only, and every value it writes passes through the anonymizer.
+// and HTTP statuses only, and every value it writes passes through the anonymizer
+// (scripts/anonymize.mjs). The answers hold the student's record and data about teachers:
+// they stay local (git ignores the default --out), and one meant for the repository is
+// moved to test/fixtures/ by hand after review.
 // Exit 0 when the identity call succeeded, 1 otherwise, 2 on bad usage.
 
 import { Buffer } from 'node:buffer';
@@ -21,6 +24,8 @@ import { createServer } from 'node:http';
 import { dirname, join, resolve } from 'node:path';
 import process from 'node:process';
 import { fileURLToPath, URL } from 'node:url';
+
+import { createAnonymizer, teachersOf } from './anonymize.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const args = process.argv.slice(2);
@@ -42,62 +47,10 @@ const out = resolve(option('--out') ?? join(here, '..', 'test', 'fixtures', 'cap
 const lang = 'cs';
 const today = new Date().toISOString().slice(0, 10);
 
-/** Keys whose values are personal: replaced by a stand-in, or dropped. */
-const REPLACE = {
-  jmeno: 'Jana',
-  prijmeni: 'Testovací',
-  email: 'student@example.invalid',
-  kontakt: '<contact>',
-  vsichniUciteleJmenaTituly: 'Ing. Učitel Testovací, Ph.D.',
-  vsichniUciteleJmenaTitulySPodily: 'Ing. Učitel Testovací, Ph.D. (100)',
-  vsichniUcitelePrijmeni: 'Testovací',
-  poznamka: '<note>',
-  poznamkaRozvrhare: '<note>',
-  titul: 'Bc.',
-  // Grades: who entered the credit and the exam.
-  zk_ucit_jmeno: 'Ing. Učitel Testovací, Ph.D.',
-  zppzk_ucit_jmeno: 'Ing. Učitel Testovací, Ph.D.',
-  zk_ucit_idno: '90001',
-  zppzk_ucit_idno: '90001',
-  // Semester works: the teacher's evaluation, team members, proposals, uploaded files.
-  opravaUcitel: 'Ing. Učitel Testovací, Ph.D.',
-  opravaUcitIdno: 90001,
-  opravaPoznamka: '<note>',
-  opravaSouborNazev: '<file>',
-  opravaSouborCesta: '<file>',
-  stavPoznamka: '<note>',
-  navrhDetaily: '<note>',
-  navrhlOsCislo: 'A99B0002P',
-  navrhNazevTymu: '<team>',
-  prihlTymNazev: '<team>',
-  prihlTymClenove: '<team members>',
-  skupAdminSkupiny: '<admin>',
-  skupAdminSp: '<admin>',
-  // Subject info (public, but the fixtures keep no real names).
-  garanti: "'Ing. Učitel Testovací, Ph.D.'",
-  garantiSPodily: "'Ing. Učitel Testovací, Ph.D. (100)'",
-  prednasejici: "'Ing. Učitel Testovací, Ph.D.'",
-  prednasejiciSPodily: "'Ing. Učitel Testovací, Ph.D. (100)'",
-  cvicici: "'Ing. Učitel Testovací, Ph.D.'",
-  cviciciSPodily: "'Ing. Učitel Testovací, Ph.D. (100)'",
-  seminarici: "'Ing. Učitel Testovací, Ph.D.'",
-  seminariciSPodily: "'Ing. Učitel Testovací, Ph.D. (100)'",
-  examinatori: "'Ing. Učitel Testovací, Ph.D.'",
-  schvalujiciUznani: "'Ing. Učitel Testovací, Ph.D.'",
-  garantiUcitIdno: '90001',
-  prednasejiciUcitIdno: '90001',
-  cviciciUcitIdno: '90001',
-  seminariciUcitIdno: '90001',
-  examinatoriUcitIdno: '90001',
-  schvalujiciUznaniUcitIdno: '90001',
-};
-const DROP =
-  /^(rodneCislo|rodCislo|datumNarozeni|mistoNarozeni|cisloKarty|telefon|mobil|adresa.*|ulice|obec|psc|cisloOp|cisloPasu|bankovniUcet)$/i;
-
 /** Everything secret, scrubbed from any text before it is printed. */
 const secrets = [];
-/** Real names and numbers with their stand-ins, filled from the identity answer. */
-let personal = [];
+/** Personal data out, stand-ins in; learns the account's names from the identity answer. */
+const anon = createAnonymizer();
 const hide = (text) =>
   secrets.reduce((t, s) => (s ? t.split(s).join('<credential>') : t), String(text));
 
@@ -133,7 +86,7 @@ if (identity.status !== 200 || typeof identity.body !== 'object' || identity.bod
   );
   process.exit(1);
 }
-personal = collectPersonal(identity.body);
+anon.learnIdentity(identity.body, env.STAG_USERNAME);
 const roles = Array.isArray(identity.body.stagUserInfo) ? identity.body.stagUserInfo : [];
 const students = roles.filter((r) => r && r.role === 'ST' && r.osCislo);
 const student =
@@ -205,7 +158,7 @@ for (const s of (Array.isArray(enrolled) ? enrolled : []).slice(0, 3)) {
     `captured-predmety-getPredmetInfo-${s.katedra}-${s.zkratka}.json`,
     info,
     query,
-    teachers(info.body),
+    teachersOf(info.body),
   );
 }
 
@@ -225,7 +178,10 @@ save(
   {},
 );
 if (auth.kind === 'password' && !flag('--no-wrong-password')) {
-  const wrong = `Basic ${b64(`${env.STAG_USERNAME}:not-the-password-${Date.now()}`)}`;
+  // Not a secret, but it carries the login in base64, so an echo of it is scrubbed too.
+  const wrongPair = b64(`${env.STAG_USERNAME}:not-the-password-${Date.now()}`);
+  secrets.push(wrongPair);
+  const wrong = `Basic ${wrongPair}`;
   save(
     'wrong-password-help-getStagUserListForActualUserV2.json',
     await call('help/getStagUserListForActualUserV2', {}, wrong),
@@ -299,91 +255,15 @@ function save(file, res, query, extra = []) {
   const envelope = {
     source,
     service: res.service,
-    query: anonymize(query),
+    query: anon.value(query),
     status: res.status,
     content_type: res.content_type,
     ...(res.www_authenticate === undefined ? {} : { www_authenticate: res.www_authenticate }),
-    body: anonymize(res.body),
+    body: anon.value(res.body),
   };
-  let text = JSON.stringify(envelope, null, 2);
-  for (const [real, fake] of [...extra, ...personal]) {
-    text = text.split(real).join(fake);
-  }
+  const text = anon.text(JSON.stringify(envelope, null, 2), extra);
   writeFileSync(join(out, file), `${hide(text)}\n`);
   console.log(`${String(res.status).padStart(3)} ${file}`);
-}
-
-/** Real names, numbers and e-mails from the identity answer, each with its stand-in. */
-function collectPersonal(body) {
-  const pairs = new Map();
-  const add = (real, fake) => {
-    if (typeof real === 'string' && real.trim().length >= 3 && !pairs.has(real)) {
-      pairs.set(real, fake);
-    }
-  };
-  add(env.STAG_USERNAME, 'student-login');
-  add(body.jmeno, 'Jana');
-  add(body.prijmeni, 'Testovací');
-  add(body.email, 'student@example.invalid');
-  for (const [i, r] of (Array.isArray(body.stagUserInfo) ? body.stagUserInfo : []).entries()) {
-    add(r?.osCislo, `A99B${String(i + 1).padStart(4, '0')}P`);
-    add(r?.userName, `STAGUSER${i + 1}`);
-    add(r?.email, 'student@example.invalid');
-  }
-  // Longest first, so a name inside another is not replaced half.
-  return [...pairs].sort((a, b) => b[0].length - a[0].length);
-}
-
-/** Teachers named in a subject-info answer, full names and surnames, with stand-ins. */
-function teachers(body) {
-  const pairs = new Map();
-  const fields = [
-    'garanti',
-    'prednasejici',
-    'cvicici',
-    'seminarici',
-    'examinatori',
-    'schvalujiciUznani',
-  ];
-  for (const f of fields) {
-    const v = typeof body?.[f] === 'string' ? body[f] : '';
-    for (const [, name] of v.matchAll(/'([^']+)'/g)) {
-      const full = name.replace(/\s*\(\d+\)$/, '').trim();
-      pairs.set(full, 'Ing. Učitel Testovací, Ph.D.');
-      const words = full
-        .replace(/\b(doc|prof|Ing|Mgr|RNDr|PhDr|MUDr|JUDr|Dr|Bc|Ph\.D|CSc|Th\.D|DrSc|MBA)\.?/g, '')
-        .replace(/,/g, ' ')
-        .split(/\s+/)
-        .filter((w) => w.length >= 3);
-      for (const w of words) {
-        pairs.set(w, 'Testovací');
-      }
-    }
-  }
-  return [...pairs].sort((a, b) => b[0].length - a[0].length);
-}
-
-/** Replaces the values of personal keys, keeping their type and presence. */
-function anonymize(value, key) {
-  if (Array.isArray(value)) {
-    return value.map((v) => anonymize(v, key));
-  }
-  if (typeof value === 'object' && value !== null) {
-    return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, anonymize(v, k)]));
-  }
-  if (value === null || value === undefined || key === undefined) {
-    return value;
-  }
-  if (DROP.test(key)) {
-    return '<redacted>';
-  }
-  if (key in REPLACE && typeof value === 'string' && value.trim() !== '') {
-    return String(REPLACE[key]);
-  }
-  if (key in REPLACE && typeof value === 'number' && typeof REPLACE[key] === 'number') {
-    return REPLACE[key];
-  }
-  return value;
 }
 
 /** Opens IS/STAG's login page and waits for the ticket on a local callback. */
