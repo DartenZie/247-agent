@@ -42,8 +42,8 @@ tasks:
         </email>
       result: { path: RESULT.json, schema: schemas/site_change.json }
       post:
-        - shell: ["npm", "run", "build"]
-        - shell: ["git", "commit", "-am", "events: ${result.summary}"]
+        - cmd: ["npm", "run", "build"]
+        - cmd: ["git", "commit", "-am", "events: ${result.summary}"]
     emit:
       - type: site.change_blocked
         when: "result.status == 'blocked'"
@@ -242,10 +242,10 @@ through the [`shell`](shell.md) runner, templated over the result:
 
 ```yaml
 post:
-  - shell: ["npm", "run", "build"]
-  - shell: ["npm", "test"]
+  - cmd: ["npm", "run", "build"]
+  - cmd: ["npm", "test"]
     when: "result.files_changed"
-  - shell: ["git", "commit", "-am", "site: ${result.summary}"]
+  - cmd: ["git", "commit", "-am", "site: ${result.summary}"]
     env: { GIT_AUTHOR_NAME: 247-agent }
 ```
 
@@ -339,4 +339,4 @@ reads a failed agent run step by step.
 | `prompt` | yes | | the task; templated |
 | `result.path` | no | `RESULT.json` | where the agent writes its result, relative to the workspace, inside it |
 | `result.schema` | no | | a JSON Schema file under the configuration directory, checked on top of `status` and `summary` |
-| `post` | no | `[]` | gates after `done`: each `{ shell: [argv], env?, when? }` |
+| `post` | no | `[]` | gates after `done`: each `{ cmd: [argv], env?, when? }` |

@@ -2,6 +2,7 @@ import { isAbsolute } from 'node:path';
 
 import { z } from 'zod';
 
+import { currentAction } from '../config/aliases.js';
 import { validateJmespath } from '../config/validators.js';
 import {
   PERMISSION_CANCELLED,
@@ -42,10 +43,13 @@ import { NonRetryableError, withScope, type ActionContext } from './types.js';
 
 const NAME = /^[a-z][a-z0-9_-]*$/;
 
-/** One deterministic gate after a `done` result: argv run in the workspace, templated over `result`. */
+/**
+ * One deterministic gate after a `done` result: argv run in the workspace, templated over
+ * `result`. `cmd` as in a `shell` action; `shell` is its older name (`config/aliases.ts`).
+ */
 const PostGate = z
   .strictObject({
-    shell: z.array(z.string().min(1)).min(1),
+    cmd: z.array(z.string().min(1)).min(1),
     env: z.record(z.string(), z.string()).optional(),
     /** JMESPath over `{event, result, state, env, run}`; a falsy value skips the gate. */
     when: z.string().min(1).optional(),
@@ -464,7 +468,7 @@ async function runPostGates(
   ws.assertIntact();
   const scoped = withScope(ctx, { result });
   for (const [i, gate] of gates.entries()) {
-    const label = `post[${String(i)}] (${gate.shell.join(' ').slice(0, 80)})`;
+    const label = `post[${String(i)}] (${gate.cmd.join(' ').slice(0, 80)})`;
     if (gate.when !== undefined && !isJmesTruthy(evaluateExpr(gate.when, scoped.scope))) {
       ctx.log.info('agent.post_gate', { index: i, skipped: true });
       continue;
@@ -474,7 +478,7 @@ async function runPostGates(
       await runShell(
         {
           kind: 'shell',
-          cmd: gate.shell,
+          cmd: gate.cmd,
           cwd: ws.path,
           env: { ...gitNoProgramsEnv(), ...gate.env },
         },
@@ -497,7 +501,8 @@ async function runPostGates(
 }
 
 export async function runAgent(action: unknown, ctx: ActionContext): Promise<JsonValue> {
-  const cfg = AgentAction.parse(action);
+  // A run pinned by an older build may hold older field names.
+  const cfg = AgentAction.parse(currentAction(action));
   const agents = ctx.agents;
   if (agents === undefined) {
     throw new NonRetryableError(

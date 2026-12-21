@@ -68,8 +68,8 @@ tasks:
         </email>
       result: { path: RESULT.json, schema: schemas/site_change.json }
       post:
-        - shell: [sh, -c, 'test -f data/events.yaml && echo gated > gate.txt']
-        - shell: [sh, -c, 'echo "\${result.summary}" > summary.txt']
+        - cmd: [sh, -c, 'test -f data/events.yaml && echo gated > gate.txt']
+        - cmd: [sh, -c, 'echo "\${result.summary}" > summary.txt']
     emit:
       - type: site.change_ready
         when: "result.status == 'done'"
@@ -364,7 +364,7 @@ describe('agent task during a stop whose signal also reaches the children (#348)
       tools: [read]
       prompt: "\${event.payload.body}"
       post:
-        - shell: ${JSON.stringify(gate)}
+        - cmd: ${JSON.stringify(gate)}
 `,
     );
     expect(await daemon.reload()).toMatchObject({ ok: true });
@@ -462,7 +462,7 @@ describe('agent task during a stop whose signal also reaches the children (#348)
       tools: [read]
       prompt: "\${event.payload.body}"
       post:
-        - shell: ${JSON.stringify(['sh', '-c', postGate])}
+        - cmd: ${JSON.stringify(['sh', '-c', postGate])}
 `,
     );
     const start = async (): Promise<void> => {

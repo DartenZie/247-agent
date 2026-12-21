@@ -21,7 +21,7 @@ a tool-call cap and a budget, ending in a RESULT.json that routing reads.
 | `system_file` | static text prepended to the prompt (ACP has no separate system channel); relative to agent.yaml |
 | `prompt` | templated; the task |
 | `result` | `{ path: RESULT.json, schema: schemas/x.json }`, both optional; `path` is relative to the workspace |
-| `post` | ordered gates after `status: done`: `- shell: [argv]`, optional `env`, optional `when` (JMESPath over `{event, result, state, env, run}`) |
+| `post` | ordered gates after `status: done`: `- cmd: [argv]`, optional `env`, optional `when` (JMESPath over `{event, result, state, env, run}`) |
 
 ## Scoping an agent
 

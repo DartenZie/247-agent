@@ -218,7 +218,7 @@ the limit. Still missing or invalid after the nudge fails the attempt. Both fail
 are plain `Error`, so `retry` repeats the run in a fresh workspace with the error in
 the prompt.
 
-`done`: the `post` gates run in order, each a `shell` argv in the workspace with the
+`done`: the `post` gates run in order, each a `cmd` argv (as in a `shell` action) in the workspace with the
 scope gaining `result`, skipped when its `when` is falsy (`agent.post_gate`); a
 non-zero exit is rethrown as `post[i] (<cmd>) failed: exit code N: <stderr tail>`,
 retryable. Before the first gate, `WorkspaceHandle.assertIntact()` fails the run

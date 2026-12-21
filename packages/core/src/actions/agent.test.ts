@@ -320,8 +320,8 @@ describe('runAgent', () => {
         system_file: 'prompts/sys.md',
         budget: { max_usd: 0.5 },
         post: [
-          { shell: ['sh', '-c', 'test -f data.txt && echo "${result.summary}" > gate.txt'] },
-          { shell: ['false'], when: 'result.nothing_here' },
+          { cmd: ['sh', '-c', 'test -f data.txt && echo "${result.summary}" > gate.txt'] },
+          { cmd: ['false'], when: 'result.nothing_here' },
         ],
       },
       c,
@@ -379,12 +379,25 @@ describe('runAgent', () => {
     expect(lines.find((l) => l.msg === 'agent.result')).toMatchObject({ status: 'done' });
   });
 
+  it('runs an action an older build stored, with a post gate under its older name shell', async () => {
+    const agents = fakeAgents(async function* (env) {
+      writeResult(env.cwd, { status: 'done', summary: 'ok' });
+      return stop();
+    }, workDir);
+    const stored = {
+      ...action,
+      post: [{ shell: ['sh', '-c', 'echo "${result.summary}" > gate.txt'] }],
+    };
+    await expect(runAgent(stored, ctx(agents))).resolves.toEqual({ status: 'done', summary: 'ok' });
+    expect(readFileSync(join(workDir, 'run_test', 'gate.txt'), 'utf8')).toBe('ok\n');
+  });
+
   it('skips the post gates on a blocked result and still succeeds, so emit can route it', async () => {
     const agents = fakeAgents(async function* (env) {
       writeResult(env.cwd, { status: 'blocked', summary: 'no date given', missing: ['date'] });
       return stop();
     }, workDir);
-    const result = await runAgent({ ...action, post: [{ shell: ['false'] }] }, ctx(agents));
+    const result = await runAgent({ ...action, post: [{ cmd: ['false'] }] }, ctx(agents));
     expect(result).toEqual({ status: 'blocked', summary: 'no date given', missing: ['date'] });
     expect(existsSync(join(workDir, 'run_test'))).toBe(true);
     expect(lines.filter((l) => l.msg === 'agent.post_gate')).toEqual([]);
@@ -1026,7 +1039,7 @@ describe('runAgent', () => {
       return stop();
     }, workDir);
     const err = await runAgent(
-      { ...action, post: [{ shell: ['sh', '-c', 'echo boom >&2; exit 7'] }] },
+      { ...action, post: [{ cmd: ['sh', '-c', 'echo boom >&2; exit 7'] }] },
       ctx(agents),
     ).catch((e: unknown) => e);
     expect(err).toBeInstanceOf(Error);
@@ -1082,7 +1095,7 @@ describe('runAgent', () => {
     const cfg = {
       ...action,
       workspace: { kind: 'git-worktree', repo, branch: 'main' },
-      post: [{ shell: ['git', 'commit', '-qam', 'agent: ${result.summary}'] }],
+      post: [{ cmd: ['git', 'commit', '-qam', 'agent: ${result.summary}'] }],
     };
     await expect(runAgent(cfg, ctx(agents))).resolves.toMatchObject({ status: 'done' });
     const ws = join(workDir, 'run_test');
@@ -1115,7 +1128,7 @@ describe('runAgent', () => {
     const cfg = {
       ...action,
       workspace: { kind: 'git-worktree', repo, branch: 'main' },
-      post: [{ shell: ['git', 'commit', '-qam', 'agent: ${result.summary}'] }],
+      post: [{ cmd: ['git', 'commit', '-qam', 'agent: ${result.summary}'] }],
     };
     await expect(runAgent(cfg, ctx(agents))).resolves.toMatchObject({ status: 'done' });
     const ws = join(workDir, 'run_test');
@@ -1147,7 +1160,7 @@ describe('runAgent', () => {
     const cfg = {
       ...action,
       workspace: { kind: 'git-worktree', repo, branch: 'main' },
-      post: [{ shell: ['git', 'commit', '-qam', 'agent: ${result.summary}'] }],
+      post: [{ cmd: ['git', 'commit', '-qam', 'agent: ${result.summary}'] }],
     };
     const err = await runAgent(cfg, ctx(agents)).catch((e: unknown) => e);
     expect(err).toBeInstanceOf(Error);
@@ -1175,7 +1188,7 @@ describe('runAgent', () => {
         ...action,
         post: [
           {
-            shell: [
+            cmd: [
               'sh',
               '-c',
               'test -z "$OA_SECRET_X" && test "$MARK" = given && test "$FOO" = bar',

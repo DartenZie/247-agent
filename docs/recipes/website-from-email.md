@@ -106,9 +106,9 @@ tasks:
         </email>
       result: { path: RESULT.json, schema: schemas/site_change.json }
       post:
-        - shell: ["git", "diff", "--quiet", "--", ".", ":(exclude)data/events.yaml"]
-        - shell: ["npm", "run", "build"]
-        - shell: ["git", "commit", "-am", "events: ${result.summary}"]
+        - cmd: ["git", "diff", "--quiet", "--", ".", ":(exclude)data/events.yaml"]
+        - cmd: ["npm", "run", "build"]
+        - cmd: ["git", "commit", "-am", "events: ${result.summary}"]
     emit:
       - type: site.change_committed
         when: "result.status == 'done'"
@@ -179,8 +179,8 @@ tasks:
         </email>
       result: { path: RESULT.json, schema: schemas/site_change.json }
       post:
-        - shell: ["npm", "run", "build"]
-        - shell: ["git", "commit", "-am", "site: ${result.summary}"]
+        - cmd: ["npm", "run", "build"]
+        - cmd: ["git", "commit", "-am", "site: ${result.summary}"]
     emit:
       - type: site.change_ready
         when: "result.status == 'done'"

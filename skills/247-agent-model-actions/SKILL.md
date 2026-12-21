@@ -144,8 +144,8 @@ action:
     </email>
   result: { path: RESULT.json, schema: schemas/site_change.json }
   post:                                 # only after status: done
-    - shell: ["npm", "run", "build"]
-    - shell: ["git", "commit", "-am", "events: ${result.summary}"]
+    - cmd: ["npm", "run", "build"]
+    - cmd: ["git", "commit", "-am", "events: ${result.summary}"]
 emit:
   - type: site.change_done              # route the approval on this, never on task.<name>.succeeded
     when: "result.status == 'done'"

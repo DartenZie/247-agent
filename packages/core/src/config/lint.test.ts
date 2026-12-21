@@ -33,7 +33,7 @@ describe('lintTasks', () => {
           workspace: { kind: 'temp' },
           tools: ['read'],
           prompt: 'fix it',
-          post: [{ shell: ['make', 'test'], when: "result.files > '0'" }],
+          post: [{ cmd: ['make', 'test'], when: "result.files > '0'" }],
         },
       },
       {
@@ -141,7 +141,7 @@ describe('lintTasks', () => {
           workspace: { kind: 'temp' },
           tools: ['read'],
           prompt: 'fix ${result.x} in ${sort_by(event.payload.files, &name)[0].name}',
-          post: [{ shell: ['test', '${result.status}'], when: "result.status == 'done'" }],
+          post: [{ cmd: ['test', '${result.status}'], when: "result.status == 'done'" }],
         },
       },
       {
@@ -231,7 +231,7 @@ describe('lintTasks', () => {
               workspace: { kind: 'temp' },
               tools: ['read'],
               prompt: 'x ${steps[0]}',
-              post: [{ shell: ['test', '${steps[0]}'], when: "steps[0] == 'hi' && result.ok" }],
+              post: [{ cmd: ['test', '${steps[0]}'], when: "steps[0] == 'hi' && result.ok" }],
             },
           ],
         },

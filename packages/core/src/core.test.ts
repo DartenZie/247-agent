@@ -367,11 +367,11 @@ describe('createCore with the reference workflow', () => {
       connector: () => Promise.resolve(null),
       // A fresh worktree from `main` already has a pushed change: nothing to commit.
       agent: async (action, ctx) => {
-        for (const gate of (action as { post?: { shell: string[] }[] }).post ?? []) {
-          if (gate.shell.includes('commit') && main.changed) {
+        for (const gate of (action as { post?: { cmd: string[] }[] }).post ?? []) {
+          if (gate.cmd.includes('commit') && main.changed) {
             throw new Error('post[1] (git commit) failed: nothing to commit');
           }
-          if (isPush(gate.shell)) {
+          if (isPush(gate.cmd)) {
             await push(ctx);
           }
         }

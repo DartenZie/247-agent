@@ -264,14 +264,14 @@ function shellFacts(sb: SandboxLike, cwd: string | undefined): Fact[] {
 
 /** A post gate in words: its command, its env names and its condition, masked. */
 function gateText(gate: {
-  shell: string[];
+  cmd: string[];
   env?: Record<string, string> | undefined;
   when?: string | undefined;
 }): string {
   const env = Object.entries(gate.env ?? {})
     .sort(([x], [y]) => (x < y ? -1 : 1))
     .map(([k, v]) => `${quote(k)}=${quoteLong(secretName(k) ? maskValue(v) : maskText(v))}`);
-  return `${quoteLong(maskArgv(gate.shell).join(' '))}${env.length > 0 ? ` with env ${env.join(', ')}` : ''}${gate.when === undefined ? '' : ` when ${quoteLong(gate.when)}`}`;
+  return `${quoteLong(maskArgv(gate.cmd).join(' '))}${env.length > 0 ? ` with env ${env.join(', ')}` : ''}${gate.when === undefined ? '' : ` when ${quoteLong(gate.when)}`}`;
 }
 
 const GATE_RUNS = 'after the agent: unsandboxed, as the daemon user, over what the agent wrote';

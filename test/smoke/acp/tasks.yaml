@@ -24,8 +24,8 @@ tasks:
       system_file: prompts/list_editor.md
       result: { path: RESULT.json, schema: schemas/change.json }
       post:
-        - shell: ['npm', 'run', 'check']
-        - shell: ['git', 'commit', '-am', 'items: ${result.summary}'] # identity: repo config
+        - cmd: ['npm', 'run', 'check']
+        - cmd: ['git', 'commit', '-am', 'items: ${result.summary}'] # identity: repo config
     emit:
       - type: smoke.done
         when: "result.status == 'done'"
@@ -50,7 +50,7 @@ tasks:
       system_file: prompts/list_editor.md
       result: { path: RESULT.json, schema: schemas/change.json }
       post:
-        - shell: ['npm', 'run', 'check']
+        - cmd: ['npm', 'run', 'check']
     emit:
       - type: smoke.blocked
         when: "result.status == 'blocked'"

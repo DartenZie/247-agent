@@ -54,7 +54,7 @@ describe('Task schema: budget and llm actions', () => {
       'action.mcp_servers[1]: connector "email" is listed twice',
     ]);
     expect(
-      issues({ ...base, action: { ...agent, post: [{ shell: ['true'], when: 'result.[' }] } }),
+      issues({ ...base, action: { ...agent, post: [{ cmd: ['true'], when: 'result.[' }] } }),
     ).toEqual([expect.stringMatching(/^action\.post\[0\]\.when: invalid JMESPath/)]);
   });
 });

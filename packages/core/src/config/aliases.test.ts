@@ -62,6 +62,24 @@ describe('older field names', () => {
     ).toEqual({ name: 'a', trigger: { kind: 'event', type: ['a.b', 'c.d'] }, action: shell });
   });
 
+  it('moves shell to cmd in the post gates of an agent action and of an agent step', () => {
+    const agent = { kind: 'agent', prompt: 'x', post: [{ cmd: ['a'] }, { shell: ['b'] }] };
+    const r = normaliseAction({ kind: 'sequence', steps: [shell, agent] }, ['action']);
+    expect(r.value).toEqual({
+      kind: 'sequence',
+      steps: [shell, { kind: 'agent', prompt: 'x', post: [{ cmd: ['a'] }, { cmd: ['b'] }] }],
+    });
+    expect(r.uses.map((u) => [u.path.join('.'), u.old, u.name])).toEqual([
+      ['action.steps.1.post.1.shell', 'shell', 'cmd'],
+    ]);
+    expect(normaliseAction(r.value).value).toBe(r.value);
+    expect(
+      normaliseAction({ kind: 'agent', post: [{ cmd: ['a'], shell: ['b'] }] }).conflicts,
+    ).toEqual([
+      { path: ['post', 0, 'shell'], old: 'shell', name: 'cmd', newPath: ['post', 0, 'cmd'] },
+    ]);
+  });
+
   it('lists the uses of a tasks file by task', () => {
     const doc = {
       tasks: [
