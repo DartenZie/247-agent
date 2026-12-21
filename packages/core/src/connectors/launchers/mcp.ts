@@ -75,8 +75,16 @@ export async function connectUntil(
   }
 }
 
-/** A connected client as a `Launched`, ended with `closed` once its transport closes. */
-export function mcpLaunched(client: Client, transport: McpTransport, closed: string): Launched {
+/**
+ * A connected client as a `Launched`, ended with `closed` once its transport closes; its op
+ * errors lose the values of `redactions` (the spawn's, `connectorRedactions`).
+ */
+export function mcpLaunched(
+  client: Client,
+  transport: McpTransport,
+  closed: string,
+  redactions: Redactions = [],
+): Launched {
   const ended = new Promise<string>((resolve) => {
     // Chain, not replace: the client's own handler rejects the ops in flight, which would
     // otherwise wait out their whole timeout on a connection that is gone.
@@ -94,5 +102,6 @@ export function mcpLaunched(client: Client, transport: McpTransport, closed: str
     acp: undefined,
     ended,
     stop: () => transport.close().catch(() => undefined),
+    redactions,
   };
 }

@@ -56,7 +56,11 @@ answered `cancelled`. A request or turn that fails because the connection to the
 program closed (it exited, or was stopped) throws `AgentGoneError` (`connectors/acp.ts`),
 which keeps the message of the error it wraps and carries `processLost`: during a stop the
 executor gives the attempt back instead of failing it, as for a killed `post` gate
-([`architecture.md`](architecture.md)). The agent runs the model with its own key from the manifest's
+([`architecture.md`](architecture.md)). An error the agent answers `session/new`,
+`session/set_config_option` or `session/prompt` with has every secret its manifest names
+and every value of its environment replaced, from the list built at its spawn
+(`goneOr`, [`connectors.md`](connectors.md)), before it becomes the turn's error and
+`run.error` (#375). The agent runs the model with its own key from the manifest's
 `env`; the core never talks to a provider for an `agent` action.
 
 ## Tools the task does not grant
@@ -170,7 +174,9 @@ one-line hello (10 s, 4 KiB); a wrong token or server name is `agent.mcp_refused
 the connection is destroyed. The bridge lists only the granted tools (filtered again
 by the manifest's `ops`, with the connector's own schemas), forwards each call through
 `supervisor.callTool` (so the op metrics count it), returns a call outside the grant
-or a connector failure as an `isError` tool result the agent can react to, logs every
+or a connector failure as an `isError` tool result the agent can react to (a failure's
+text with the connector's values replaced; a connector's own `isError` result passes
+unchanged, [`connectors.md`](connectors.md)), logs every
 call as `agent.mcp_call {connector, op, ok, duration_ms}`, aborts calls with the run
 and removes the socket when the session closes. The agent reports these as ordinary
 tool calls (claude-agent-acp: kind `other`, titled `mcp__<connector>__<op>`; codex-acp:

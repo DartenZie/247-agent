@@ -652,7 +652,11 @@ describe('createCore checks bubblewrap when something is sandboxed', () => {
   const startWith = async (
     tasks: string,
     result: BwrapProbeResult,
-    extra: { defaultSandbox?: SandboxConfig; sandboxHost?: SandboxHost } = {},
+    extra: {
+      defaultSandbox?: SandboxConfig;
+      sandboxHost?: SandboxHost;
+      childEnv?: Record<string, string>;
+    } = {},
   ) => {
     const file = join(dir, 'boxed.yaml');
     writeFileSync(file, tasks);
@@ -724,9 +728,11 @@ describe('createCore checks bubblewrap when something is sandboxed', () => {
       masks: ['/etc/247-agent'],
       ro_binds: ['/opt/247-agent'],
     };
-    const { c, targets } = await startWith(boxed, { ok: true }, { sandboxHost });
+    // bwrap runs with what a sandboxed step's bwrap gets, never the daemon's environment.
+    const childEnv = { PATH: '/usr/bin:/bin', HOME: '/var/lib/247-agent' };
+    const { c, targets } = await startWith(boxed, { ok: true }, { sandboxHost, childEnv });
     await c.stop();
-    expect(targets).toEqual([{ host: sandboxHost, net: false }]);
+    expect(targets).toEqual([{ host: sandboxHost, net: false, env: childEnv }]);
   });
 
   it('probes again on a reload that adds a sandbox', async () => {

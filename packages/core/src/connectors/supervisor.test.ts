@@ -504,6 +504,97 @@ describe('ConnectorSupervisor', () => {
     });
   });
 
+  describe("an op error without the connector's secret or env values (#375)", () => {
+    const tok = 'tok-canary-375';
+    const url = 'https://internal.canary375.test/v1';
+    const CANARY = /tok-canary|internal\.canary/;
+    const env = { API_TOKEN: '${secrets.tok}', API_URL: url };
+    /** An MCP server that answers every request but `initialize` with a JSON-RPC error quoting its env. */
+    const rawServer = [
+      "const send = (m) => process.stdout.write(JSON.stringify(m) + '\\n');",
+      "require('readline').createInterface({ input: process.stdin }).on('line', (l) => {",
+      'const m = JSON.parse(l);',
+      'if (m.id === undefined) return;',
+      "if (m.method === 'initialize') send({ jsonrpc: '2.0', id: m.id, result: { protocolVersion: m.params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: 'raw', version: '0' } } });",
+      "else send({ jsonrpc: '2.0', id: m.id, error: { code: -32000, message: 'bad token ' + process.env.API_TOKEN + ' at ' + process.env.API_URL } });",
+      '});',
+    ].join(' ');
+
+    it('replaces them in the error a stdio connector returns', async () => {
+      const s = make([manifest({ name: 'mcp', env })], { tok });
+      await s.start();
+      const err = await s
+        .call('mcp', 'fail_env', { names: ['API_TOKEN', 'API_URL'] }, { signal: signal() })
+        .catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(ConnectorOpError);
+      expect(String(err)).toBe(
+        'ConnectorOpError: mcp.fail_env: refused: API_TOKEN=[secret:tok] API_URL=[env:API_URL]',
+      );
+      expect(isRetryable(err)).toBe(false);
+    });
+
+    it('replaces them in the JSON-RPC error a stdio connector answers, for an op and a tool call', async () => {
+      const s = make([manifest({ name: 'raw', exec: ['node', '-e', rawServer], env })], { tok });
+      await s.start();
+      expect(s.status()[0]?.state).toBe('up');
+      const err = await s.call('raw', 'any', {}, { signal: signal() }).catch((e: unknown) => e);
+      expect(String(err)).toMatch(/bad token \[secret:tok\] at \[env:API_URL\]$/);
+      expect(String(err)).not.toMatch(CANARY);
+      // Still the error the client raised: the retry policy sees what it saw before.
+      expect(isRetryable(err)).toBe(true);
+      const viaTool = await s
+        .callTool('raw', 'any', {}, { signal: signal() })
+        .catch((e: unknown) => e);
+      expect(String(viaTool)).toMatch(/bad token \[secret:tok\] at \[env:API_URL\]$/);
+      const listed = await s.listTools('raw', { signal: signal() }).catch((e: unknown) => e);
+      expect(String(listed)).toMatch(/bad token \[secret:tok\] at \[env:API_URL\]$/);
+    });
+
+    it('replaces them in the error a health ping is answered with', async () => {
+      const health = { interval: '20ms', timeout: '500ms', failures: 100 };
+      const s = make([manifest({ name: 'raw', exec: ['node', '-e', rawServer], env, health })], {
+        tok,
+      });
+      await s.start();
+      await until(() => lines.some((l) => l.msg === 'connector.unhealthy'));
+      expect(lines.find((l) => l.msg === 'connector.unhealthy')?.error).toMatch(
+        /bad token \[secret:tok\] at \[env:API_URL\]$/,
+      );
+      expect(JSON.stringify(lines)).not.toMatch(CANARY);
+    });
+
+    it("replaces them in the error an agent's prompt fails with", async () => {
+      const s = make(
+        [
+          manifest({
+            name: 'claude',
+            transport: 'acp',
+            exec: ['node', `${FIXTURES}fake-acp.ts`],
+            env,
+          }),
+        ],
+        { tok },
+      );
+      await s.start();
+      const session = await s.open('claude', {
+        cwd: tempDir('oa-sup-375-'),
+        signal: signal(),
+        log: createLogger({ sink: () => undefined }),
+        onPermission: () => 'cancelled',
+      });
+      const gen = session.prompt('[[fail-env: API_TOKEN,API_URL]]');
+      const err = await (async () => {
+        for (;;) {
+          if ((await gen.next()).done) {
+            return undefined;
+          }
+        }
+      })().catch((e: unknown) => e);
+      session.close();
+      expect(String(err)).toMatch(/refused: API_TOKEN=\[secret:tok\] API_URL=\[env:API_URL\]$/);
+    });
+  });
+
   it('restart() respawns one connector with freshly resolved secrets and resets backoff', async () => {
     const secrets = { tok: 'v1' };
     const s = make([manifest({ config: { token: '${secrets.tok}' } })], secrets);

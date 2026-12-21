@@ -49,7 +49,8 @@ drifts from the real one, and a probe without `--proc` passes under
 `ProtectKernelTunables=yes` where every sandbox fails. A test in
 `bwrap-probe.test.ts` builds an argv with every builder option set and fails on a flag
 the probe does not exercise; `--bind` is exempt, being `--ro-bind` without the read-only
-remount. The systemd rig (`scripts/linux-test.sh --systemd=always`) starts the daemon
+remount. bwrap itself runs with what a sandboxed step's bwrap runs with, the daemon's
+scrubbed environment (`ctx.childEnv`), and is found through its `PATH` (#374). The systemd rig (`scripts/linux-test.sh --systemd=always`) starts the daemon
 under `ProtectKernelTunables=yes` and `RestrictSUIDSGID=yes` and requires the warning and
 the run's error to carry bwrap's message, for a step with `result: exit_code` too. A
 step whose sandbox does not start fails in every `result` mode and is not retried; bwrap's
@@ -105,8 +106,14 @@ Where a value goes, and nowhere else:
   its start error replace every secret its manifest names with `[secret:<name>]` and
   every value of its environment and of bwrap's, but paths and names, with
   `[env:<NAME>]`, from a list built at each spawn (`connectorChild`,
-  [`connectors.md`](connectors.md)). This is best effort: a value the program splits
-  across two lines, or transforms (base64, URL-encoding), is not recognised.
+  [`connectors.md`](connectors.md)). The same list masks the error the supervisor makes
+  of a connector's answer (an op, a tool list, a health ping) and of an agent's (a
+  session, a prompt), before it reaches `run.error`, the log or a tool result; a
+  `managed_by: systemd` connector has no list in the daemon, so only the run's own
+  secrets are masked in its op errors. This is best effort: a value the program splits
+  across two lines, or transforms (base64, URL-encoding), is not recognised. The ACP SDK
+  prints some malformed messages from an agent's stdout to the daemon's stderr with
+  nothing replaced ([`connectors.md`](connectors.md)).
 - The agent transcript replaces resolved values of 4 characters or more with
   `[secret:<name>]` before a row is written ([`agent-action.md`](agent-action.md)).
 - A `chat` run's model inputs (`model_inputs`, [`store.md`](store.md#model-inputs)) and

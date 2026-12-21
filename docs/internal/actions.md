@@ -191,7 +191,8 @@ a stop still fails. The MCP client sends
 `notifications/cancelled` on a timeout or abort; a handler that ignores it keeps
 running. A signal already aborted before the call throws its own reason, so the
 executor's attempt-timeout rule applies. The MCP result maps through
-`toolResultToJson()`: `isError` → `ConnectorOpError` (message = the text; retryable only
+`toolResultToJson()`: `isError` → `ConnectorOpError` (message = the text, the values of
+the connector's secrets and environment replaced, [`connectors.md`](connectors.md); retryable only
 with the result's `_meta["oa/transient"] === true`, [`connectors.md`](connectors.md));
 else `structuredContent`; else one text block parsed as JSON when it parses, the
 string otherwise; several texts → an array; none → `null`. Every call counts in
