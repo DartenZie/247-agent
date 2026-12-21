@@ -5,8 +5,9 @@ A release is a tag; CI builds and attaches everything (`../packaging.md`).
 1. **Check the signing key.** The release workflow fails without the repository secret
    `RELEASE_SIGNING_KEY`, the private half of `packaging/release-signing.pub.pem`
    (`../packaging.md`, "Signed releases"). Done when
-   `gh secret list --repo DartenZie/247-agent` lists it. A secret that does not match the
-   public key fails the release at the signing step, before anything is published.
+   `gh secret list --repo DartenZie/247-agent` lists it. Without it, the `preflight` job
+   fails before anything is built. A secret that does not match the public key fails the
+   `publish` job at the signing step, before anything is published.
 2. **Start from a green `main`.** The CI run of the commit you will tag passed. Done
    when `gh run list --branch main --limit 1` shows success for that commit.
 3. **Bump the version** in `packages/core/src/version.ts` and the root `package.json`,
@@ -24,10 +25,16 @@ A release is a tag; CI builds and attaches everything (`../packaging.md`).
 6. **Commit the bump** with the message `Release v<version>` and push it. Done when CI
    is green on that commit.
 7. **Tag and push the tag**: `git tag v<version> && git push origin v<version>`. The
-   release workflow refuses a tag that does not match `package.json`. Done when the
-   `release` workflow finishes and the GitHub release of that tag lists, for both
-   `linux-x64` and `linux-arm64`, the tarball, the `.deb`, the `.rpm`, their `.sha256`
-   and `.sig` files, and once `install.sh` and `uninstall.sh`, and
+   `release` workflow runs three jobs. `preflight` checks that the secret is set. `build`
+   runs once per target with no secret and a read-only token, so a dependency's install
+   script never runs next to the key. `publish` checks the artifacts against their
+   `.sha256` files, signs, attests and publishes (`../packaging.md`, "Signed releases").
+   `build` refuses a tag that does not match `package.json`. If only `publish` failed,
+   re-run the failed jobs (`gh run rerun <id> --failed`) within 7 days, while the build
+   artifacts are kept. Done when the `release` workflow finishes and the GitHub release
+   of that tag lists, for both `linux-x64` and `linux-arm64`, the tarball, the `.deb`,
+   the `.rpm`, their `.sha256` and `.sig` files, and once `install.sh` and `uninstall.sh`,
+   and
    `gh attestation verify <file> --repo DartenZie/247-agent` passes on a downloaded
    tarball.
 8. **Prove the artefacts.** On a Linux host or in the container

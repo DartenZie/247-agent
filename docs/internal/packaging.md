@@ -174,7 +174,7 @@ checked with `openssl dgst -sha256 -verify <pub.pem> -signature <artifact>.sig
 Where the key lives:
 
 - The private key is the repository secret `RELEASE_SIGNING_KEY`, a PEM private key. Only
-  the release workflow reads it.
+  the release workflow reads it, in its `preflight` and `publish` jobs (below).
 - The public key is `packaging/release-signing.pub.pem`. `scripts/install.sh` embeds the
   same bytes as `release_key`, and `docs/operations/production.md` prints them with
   their fingerprint, the SHA-256 of the DER form. `release-key.test.ts` keeps all three
@@ -187,16 +187,37 @@ match fails the script and leaves no `.sig` behind. `sign-release-script.test.ts
 it with throwaway keys. `build-release.sh` and `build-package.sh` never sign and need no
 key.
 
-The release workflow fails at its first step when the secret is empty: there are no
-unsigned releases. After the build it writes the secret to a file under `$RUNNER_TEMP`
-(outside the workspace) with umask 077, runs `sign-release.sh` against the committed
-public key, and removes the file in an `if: always()` step; nothing echoes the key. A
-secret that is not the private half of the committed key fails the job before anything is
-published. Each matrix target signs its own artifacts. The workflow also creates a GitHub
-build-provenance attestation for each artifact (`actions/attest-build-provenance`, which
-needs `id-token: write` and `attestations: write`). The installer does not read
-attestations; `gh attestation verify <file> --repo DartenZie/247-agent` is the second,
-independent check the user docs show.
+The release workflow (`.github/workflows/release.yml`) has three jobs, and the key exists
+only in the last:
+
+- `preflight` fails when the secret is empty, before anything is built: there are no
+  unsigned releases. It has no checkout, no action and no permissions.
+- `build`, one per target, runs `npm ci`, the build, the tests, `build-release.sh` and
+  `build-package.sh`, and uploads the tarball, the packages and their `.sha256` files as
+  the workflow artifact `release-<target>`. It gets no secret, and its token is read-only.
+- `publish`, one job, checks out the tag for `sign-release.sh`, the public key and the
+  installer scripts, and installs nothing: no Node, no `npm ci`. It downloads both
+  artifacts into `dist-release/`. It requires two of each kind, a `.sha256` for each
+  artifact, and `sha256sum -c` to pass, so an artifact that changed between the jobs is
+  never signed. Then it writes the secret to a file under `$RUNNER_TEMP` (outside the
+  workspace) with umask 077, runs `sign-release.sh` against the committed public key, and
+  removes the file in an `if: always()` step. Nothing echoes the key. A secret that is not
+  the private half of the committed key fails the job before anything is published. Last,
+  the job attests and publishes. Only this job has `contents: write`, `id-token: write`
+  and `attestations: write`.
+
+The key is confined to `publish` because `npm ci` runs every dependency's install script,
+and so does whatever the build and the tests load. That code runs in `build`, where there
+is no key to read and no token that can change the release. The split does not protect
+the build: a malicious dependency can still change the artifacts before `build` writes
+their `.sha256`, and `publish` then signs what it was given. The checksums catch a change
+between the jobs, not one inside `build`.
+
+`publish` also creates a GitHub build-provenance attestation for each `.tar.gz`, `.deb`
+and `.rpm` (`actions/attest-build-provenance`, which needs `id-token: write` and
+`attestations: write`). The installer does not read attestations;
+`gh attestation verify <file> --repo DartenZie/247-agent` is the second, independent check
+the user docs show.
 
 `install.sh` checks the same way for every source, a release download, `--from <url>`
 and `--from <file>`, before it unpacks anything: the `.sha256` must match, and the `.sig`
@@ -265,21 +286,28 @@ the unit is active, `oa health` exits 0, a stopped daemon is restarted by the wa
 drains it, and, under a drop-in `KillMode=control-group`, a `shell` run whose `sleep` the
 restart kills is given back and finishes after the start; then it purges the package.
 
-`.github/workflows/release.yml` on a `v*` tag: a matrix of `linux-x64` and
-`linux-arm64` runners fails at once without the `RELEASE_SIGNING_KEY` secret, checks the
-tag against `package.json`, builds, tests, builds the tarball and the packages for the
-target, signs them and attests their provenance (signed releases, above), and attaches
-the tarballs, packages, their `.sha256` and `.sig` files and the installer scripts to the
-GitHub release with generated notes. `ci.yml` never signs and never reads the secret.
-In the release job, the secret reaches two steps only: the check that it is set, and the
-signing step, which writes the key file and runs `sign-release.sh`. The next step removes
-the file, so no action runs while it exists; the attestation and the upload come after.
+`.github/workflows/release.yml` on a `v*` tag. `preflight` fails at once without the
+`RELEASE_SIGNING_KEY` secret. `build` runs on a `linux-x64` and a `linux-arm64` runner. It
+checks the tag against `package.json`, builds, tests, builds the tarball and the packages
+for the target, and uploads them. `publish` checks them against their `.sha256` files,
+signs them, attests their provenance, and attaches the tarballs, the packages, their
+`.sha256` and `.sig` files and the installer scripts to the GitHub release, once, with
+generated notes ("Signed releases", above). The secret reaches two steps:
+`preflight`'s check that it is set, and `publish`'s signing step, which writes the key
+file and runs `sign-release.sh`. The next step removes the file, so no action runs while
+it exists. The attestation and the upload come after. `ci.yml` never signs and never
+reads the secret. Every `actions/checkout` in both workflows sets
+`persist-credentials: false`: no step pushes, so the token does not stay in
+`.git/config` for the steps after it.
 
 Every `uses:` in `.github/workflows/` names a full 40-character commit SHA, with the
 release tag it was resolved from in a trailing comment (`actions/checkout@<sha> #
-v4.4.0`). A tag can be moved to other code, and the release job runs these actions with
-`contents: write` and the signing key in the same job; a commit cannot be moved. To update a pin, resolve the
-new tag in the action's repository and change the SHA and the comment together:
+v4.4.0`): `actions/checkout`, `actions/setup-node`, `actions/upload-artifact`,
+`actions/download-artifact`, `actions/attest-build-provenance` and
+`softprops/action-gh-release`. A tag can be moved to other code, and `publish` runs its
+actions with `contents: write` in the job that held the signing key; a commit cannot be
+moved. To update a pin, resolve the new tag in the action's repository and change the SHA
+and the comment together:
 
 ```sh
 gh api repos/actions/checkout/git/ref/tags/v4.4.0 --jq '.object.type + " " + .object.sha'
