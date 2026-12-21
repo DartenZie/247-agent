@@ -30,7 +30,7 @@ async function feed(
   name = 'stderr',
 ): Promise<Record<string, unknown>[]> {
   const stream = new PassThrough();
-  const done = pipeLines(stream, name, log(), limiter);
+  const done = pipeLines(stream, name, log(), { limiter });
   for (const c of chunks) {
     stream.write(c);
   }
@@ -98,7 +98,7 @@ describe('pipeLines', () => {
     let now = 0;
     const limiter = new OutputLimiter({ lines: 2, windowMs: 1000, clock: () => now });
     const stream = new PassThrough();
-    const done = pipeLines(stream, 'stderr', log(), limiter);
+    const done = pipeLines(stream, 'stderr', log(), { limiter });
     const write = async (s: string) => {
       stream.write(s);
       await new Promise((r) => setImmediate(r));
@@ -136,7 +136,7 @@ describe('pipeLines', () => {
     try {
       const limiter = new OutputLimiter({ lines: 1, windowMs: 1000 });
       const stream = new PassThrough();
-      void pipeLines(stream, 'stderr', log(), limiter);
+      void pipeLines(stream, 'stderr', log(), { limiter });
       stream.write('a\nb\nc\n');
       await vi.advanceTimersByTimeAsync(10);
       expect(lines.map((l) => l.msg)).toEqual(['connector.output']);
@@ -157,23 +157,92 @@ describe('pipeLines', () => {
   });
 });
 
+describe('pipeLines with redactions (#372)', () => {
+  const secret = 'tok-canary-372';
+  const hide: [string, string][] = [
+    [secret, '[secret:tok]'],
+    ['https://internal.canary.test', '[env:API_URL]'],
+  ];
+  const redacted = async (chunks: string[]): Promise<Record<string, unknown>[]> => {
+    const stream = new PassThrough();
+    const done = pipeLines(stream, 'stderr', log(), { redactions: hide });
+    for (const c of chunks) {
+      stream.write(c);
+    }
+    stream.end();
+    await done;
+    return outputs();
+  };
+
+  it('replaces every value in a line, whichever chunks it came in', async () => {
+    await redacted(['auth tok-can', 'ary-372 at https://internal.canary.test\n']);
+    expect(outputs()).toMatchObject([{ line: 'auth [secret:tok] at [env:API_URL]' }]);
+  });
+
+  it('replaces before the cut, so a value across it is never cut in two first', async () => {
+    const at = MAX_LINE_CHARS - 5;
+    await redacted(['x'.repeat(at) + secret + 'y'.repeat(100) + '\n']);
+    const line = String(outputs()[0]?.line);
+    expect(line).toHaveLength(MAX_LINE_CHARS);
+    expect(line).toBe(('x'.repeat(at) + '[secret:tok]').slice(0, MAX_LINE_CHARS));
+    expect(outputs()[0]).toMatchObject({ truncated: true, chars: at + secret.length + 100 });
+  });
+
+  it('shows nothing past the cut, even where a replacement is shorter than its value', async () => {
+    // A long value replaced early pulls the text after the cut forward: a value that
+    // starts past the cut must not leak a fragment into the line.
+    const long = 'L'.repeat(1500);
+    const hideLong: [string, string][] = [[long, '[secret:long]'], ...hide];
+    const stream = new PassThrough();
+    const done = pipeLines(stream, 'stderr', log(), { redactions: hideLong });
+    stream.end(long + 'z'.repeat(MAX_LINE_CHARS - 1500) + secret + 'q'.repeat(3000) + '\n');
+    await done;
+    const line = String(outputs()[0]?.line);
+    expect(line).toBe('[secret:long]' + 'z'.repeat(MAX_LINE_CHARS - 1500));
+    expect(line).not.toMatch(/tok|canary/);
+    expect(outputs()[0]).toMatchObject({ truncated: true });
+  });
+
+  it('cuts a line that replacements made longer than the cut', async () => {
+    const stream = new PassThrough();
+    const done = pipeLines(stream, 'stderr', log(), {
+      redactions: [['abcd', '[env:A_VERY_LONG_VARIABLE_NAME]']],
+    });
+    stream.end('abcd '.repeat(400) + '\n');
+    await done;
+    const line = String(outputs()[0]?.line);
+    expect(line).toHaveLength(MAX_LINE_CHARS);
+    expect(line).not.toContain('abcd');
+    expect(outputs()[0]).toMatchObject({ truncated: true, chars: 2000 });
+  });
+
+  it('hands the start error the line as logged', async () => {
+    const tail = new LastLines();
+    const stream = new PassThrough();
+    const done = pipeLines(stream, 'stderr', log(), { redactions: hide, tail });
+    stream.end(`bad token ${secret}\n`);
+    await done;
+    expect(tail.text()).toBe('bad token [secret:tok]');
+  });
+});
+
 describe('LastLines, the stderr tail of a start error (#358)', () => {
   it('keeps the last lines the log showed, joined on one line', async () => {
     const tail = new LastLines();
     const stream = new PassThrough();
-    const done = pipeLines(stream, 'stderr', log(), new OutputLimiter(), tail);
+    const done = pipeLines(stream, 'stderr', log(), { tail });
     stream.end("starting\n\nbwrap: Can't mount proc on /proc: Operation not permitted\n");
     await done;
-    expect(tail.text([])).toBe(
+    expect(tail.text()).toBe(
       "starting | bwrap: Can't mount proc on /proc: Operation not permitted",
     );
   });
 
   it('is empty when the program wrote nothing but blank lines', () => {
     const tail = new LastLines();
-    expect(tail.text([])).toBeUndefined();
+    expect(tail.text()).toBeUndefined();
     tail.push('   ');
-    expect(tail.text([])).toBeUndefined();
+    expect(tail.text()).toBeUndefined();
   });
 
   it(`keeps at most ${String(START_ERROR_TAIL_CHARS)} characters, the end of the last lines`, () => {
@@ -182,7 +251,7 @@ describe('LastLines, the stderr tail of a start error (#358)', () => {
       tail.push(`line ${String(i)} ${'x'.repeat(40)}`);
     }
     tail.push('y'.repeat(1000) + ' the end');
-    const text = tail.text([]) ?? '';
+    const text = tail.text() ?? '';
     expect(text).toHaveLength(START_ERROR_TAIL_CHARS);
     expect(text.startsWith('…')).toBe(true);
     expect(text.endsWith('y the end')).toBe(true);
@@ -196,12 +265,17 @@ describe('LastLines, the stderr tail of a start error (#358)', () => {
     expect(tail.heldChars()).toBeLessThan(2 * START_ERROR_TAIL_CHARS + MAX_LINE_CHARS);
   });
 
-  it('redacts before it cuts, so no fragment of a value is left at the start', () => {
+  it('cuts only lines already redacted, so no fragment of a value is left at the start', async () => {
     const secret = 's3cr3t-'.repeat(10);
     const tail = new LastLines();
-    tail.push(`token ${secret}`);
-    tail.push('q'.repeat(START_ERROR_TAIL_CHARS - 20));
-    const text = tail.text([[secret, '[secret:tok]']]) ?? '';
+    const stream = new PassThrough();
+    const done = pipeLines(stream, 'stderr', log(), {
+      redactions: [[secret, '[secret:tok]']],
+      tail,
+    });
+    stream.end(`token ${secret}\n${'q'.repeat(START_ERROR_TAIL_CHARS - 20)}\n`);
+    await done;
+    const text = tail.text() ?? '';
     expect(text).not.toMatch(/s3cr3t/);
     expect(text).toMatch(/\[secret:tok\]/);
   });
@@ -209,20 +283,23 @@ describe('LastLines, the stderr tail of a start error (#358)', () => {
   it('takes only the lines the rate limit let into the log', async () => {
     const tail = new LastLines();
     const stream = new PassThrough();
-    const done = pipeLines(stream, 'stderr', log(), new OutputLimiter({ lines: 2 }), tail);
+    const done = pipeLines(stream, 'stderr', log(), {
+      limiter: new OutputLimiter({ lines: 2 }),
+      tail,
+    });
     stream.end('one\ntwo\nthree\n');
     await done;
-    expect(tail.text([])).toBe('one | two');
+    expect(tail.text()).toBe('one | two');
   });
 
   it('settles when the stream ends, or after the wait', async () => {
     const tail = new LastLines();
     const stream = new PassThrough();
-    const done = pipeLines(stream, 'stderr', log(), new OutputLimiter(), tail);
+    const done = pipeLines(stream, 'stderr', log(), { tail });
     const settled = tail.settled(5_000);
     stream.end('last words\n');
     await settled;
-    expect(tail.text([])).toBe('last words');
+    expect(tail.text()).toBe('last words');
     await done;
     await new LastLines().settled(10);
   });

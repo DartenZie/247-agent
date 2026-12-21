@@ -414,6 +414,96 @@ describe('ConnectorSupervisor', () => {
     await s.stop();
   });
 
+  describe('connector.output without secret or env values (#372)', () => {
+    const tok = 'tok-canary-372';
+    const pem = 'pem-canary-line-one\npem-canary-line-two';
+    const url = 'https://internal.canary.test/v1';
+    /** Every value a connector below prints; none may reach the log. */
+    const CANARY = /tok-canary|pem-canary|internal\.canary/;
+    const env = {
+      FAKE_ECHO_ENV: 'API_TOKEN,KEY_PEM,API_URL',
+      API_TOKEN: '${secrets.tok}',
+      KEY_PEM: '${secrets.pem}',
+      API_URL: url,
+    };
+    const outputs = (connector: string): string[] =>
+      lines
+        .filter((l) => l.msg === 'connector.output' && l.connector === connector)
+        .map((l) => String(l.line));
+    const echoed = [
+      'echo API_TOKEN=[secret:tok]',
+      'echo KEY_PEM=[secret:pem]',
+      '[secret:pem]',
+      'echo API_URL=[env:API_URL]',
+    ];
+
+    it('replaces them on every stream of stdio, acp and none connectors', async () => {
+      // A `none` program prints its config's secret on stdout, a line of the multi-line
+      // secret and an env value on stderr, then idles.
+      const script = [
+        'const c = JSON.parse(process.env.OA_CONFIG_JSON);',
+        "console.log('token ' + c.token);",
+        "console.error('pem ' + process.env.KEY_PEM.split('\\n')[1] + ' at ' + process.env.API_URL);",
+        'setInterval(() => 0, 60000);',
+      ].join(' ');
+      const s = make(
+        [
+          manifest({ name: 'mcp', env }),
+          manifest({
+            name: 'agent',
+            transport: 'acp',
+            exec: ['node', `${FIXTURES}fake-acp.ts`],
+            env,
+          }),
+          manifest({
+            name: 'plain',
+            transport: 'none',
+            exec: ['node', '-e', script],
+            config: { token: '${secrets.tok}' },
+            env: { KEY_PEM: '${secrets.pem}', API_URL: url },
+          }),
+        ],
+        { tok, pem },
+      );
+      await s.start();
+      await until(
+        () =>
+          outputs('mcp').includes(echoed[3] ?? '') &&
+          outputs('agent').includes(echoed[3] ?? '') &&
+          outputs('plain').length >= 2,
+      );
+      expect(outputs('mcp')).toEqual(expect.arrayContaining(echoed));
+      expect(outputs('agent')).toEqual(expect.arrayContaining(echoed));
+      expect(outputs('plain').sort()).toEqual([
+        'pem [secret:pem] at [env:API_URL]',
+        'token [secret:tok]',
+      ]);
+      expect(JSON.stringify(lines)).not.toMatch(CANARY);
+    });
+
+    it('rebuilds the list when a restart resolves a rotated secret', async () => {
+      const secrets = { tok, pem };
+      const s = make([manifest({ name: 'mcp', env })], secrets);
+      await s.start();
+      await until(() => outputs('mcp').includes(echoed[0] ?? ''));
+      secrets.tok = 'tok-canary-rotated';
+      lines.length = 0;
+      await s.restart('mcp');
+      await until(() => outputs('mcp').includes(echoed[3] ?? ''));
+      expect(outputs('mcp')).toContain('echo API_TOKEN=[secret:tok]');
+      expect(JSON.stringify(lines)).not.toMatch(CANARY);
+    });
+
+    it('spawns nothing, so logs nothing, when a secret cannot be resolved', async () => {
+      const s = make([manifest({ name: 'mcp', env })], { pem });
+      await s.start();
+      expect(s.status()[0]).toMatchObject({ state: 'down' });
+      expect(s.status()[0]?.error).toMatch(/^cannot prepare environment: /);
+      expect(outputs('mcp')).toEqual([]);
+      expect(JSON.stringify(lines)).not.toMatch(CANARY);
+    });
+  });
+
   it('restart() respawns one connector with freshly resolved secrets and resets backoff', async () => {
     const secrets = { tok: 'v1' };
     const s = make([manifest({ config: { token: '${secrets.tok}' } })], secrets);
@@ -1495,6 +1585,7 @@ describe('ConnectorSupervisor with a sandboxed acp connector', () => {
   const makeSandboxed = (
     sandbox: unknown = { backend: 'bwrap', ro_binds: ['/srv/repos/site'] },
     bwrapEnv: Record<string, string> = {},
+    agentEnv: Record<string, string> = {},
   ): ConnectorSupervisor => {
     lines = [];
     sup = new ConnectorSupervisor({
@@ -1503,7 +1594,7 @@ describe('ConnectorSupervisor with a sandboxed acp connector', () => {
           name: 'claude',
           transport: 'acp',
           exec: ['node', `${FIXTURES}fake-acp.ts`],
-          env: { FAKE_MODEL_KEY: '${secrets.model_key}' },
+          env: { FAKE_MODEL_KEY: '${secrets.model_key}', ...agentEnv },
           sandbox,
         }),
       ],
@@ -1558,6 +1649,32 @@ describe('ConnectorSupervisor with a sandboxed acp connector', () => {
       state: 'down',
       error: `cannot start: the process exited with code 1 before completing initialize; stderr: bwrap: ${said}`,
     });
+  });
+
+  it("logs the agent's and bwrap's output without secret or env values (#372)", async () => {
+    const outputs = (): string[] =>
+      lines.filter((l) => l.msg === 'connector.output').map((l) => String(l.line));
+    const s = makeSandboxed(
+      undefined,
+      {},
+      { FAKE_ECHO_ENV: 'FAKE_MODEL_KEY,REGION', REGION: 'eu-canary-7' },
+    );
+    await s.start();
+    await until(() => outputs().some((l) => l.startsWith('echo REGION=')));
+    expect(outputs()).toEqual(
+      expect.arrayContaining([
+        'echo FAKE_MODEL_KEY=[secret:model_key]',
+        'echo REGION=[env:REGION]',
+      ]),
+    );
+    await s.stop();
+
+    // bwrap itself runs with the daemon's environment: a value of it it prints is replaced too.
+    const b = makeSandboxed(undefined, { FAKE_BWRAP_FAIL: 'bwrap-env-canary-value' });
+    await b.start();
+    expect(outputs()).toContain('bwrap: [env:FAKE_BWRAP_FAIL]');
+    expect(b.status()[0]?.error).toMatch(/; stderr: bwrap: \[env:FAKE_BWRAP_FAIL\]$/);
+    expect(JSON.stringify(lines)).not.toMatch(/sk-not-real|eu-canary|bwrap-env-canary/);
   });
 
   it('runs the agent program in bwrap with work_dir writable, its home inside and only its own env', async () => {
