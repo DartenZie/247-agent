@@ -202,6 +202,19 @@ closed=$closed$(dpkg-deb -c dist-release/247-agent_*.deb | awk -v m="$modes" "\$
 step "the tarball records root as the owner (issue #86)"
 foreign=$(tar --numeric-owner -tvzf dist-release/247-agent-*-linux-*.tar.gz | awk "\$2 != \"0/0\"")
 [ -z "$foreign" ] || { echo "entries not owned by 0/0:"; echo "$foreign" | head -n 20; exit 1; }
+step "sign the build with a throwaway key, as the release workflow signs with the release key (issue #85)"
+# A local build has no project signature: sign it with a key of its own and install it with
+# --pubkey, which takes the same path as a release.
+openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out /home/ci/release-test.key
+openssl pkey -in /home/ci/release-test.key -pubout -out /home/ci/release-test.pub
+if scripts/sign-release.sh /home/ci/release-test.key dist-release 2> /tmp/sign.err; then
+  echo "sign-release.sh accepted a key that is not the release key"; exit 1
+fi
+grep "does not verify against .*packaging/release-signing.pub.pem" /tmp/sign.err
+scripts/sign-release.sh --pubkey /home/ci/release-test.pub /home/ci/release-test.key dist-release
+for f in dist-release/*.tar.gz dist-release/*.deb dist-release/*.rpm; do
+  openssl dgst -sha256 -verify /home/ci/release-test.pub -signature "$f.sig" "$f"
+done
 '
   in_container root '
 step "the .deb installs, starts the service and runs the starter task"
@@ -407,18 +420,25 @@ rm -r /etc/systemd/system/247-agent.service.d
 dpkg --configure -a
 oa health
 apt-get purge -y 247-agent
-step "install.sh checks that the daemon came up (issue #61)"
+step "install.sh refuses a build the release key did not sign (issue #85)"
 tarball=$(ls dist-release/247-agent-*-linux-*.tar.gz)
-sh scripts/install.sh --from "$tarball" | tee /tmp/install.log
+pub=/home/ci/release-test.pub
+if sh scripts/install.sh --from "$tarball" 2> /tmp/install.err; then echo "install.sh installed a build the release key did not sign"; exit 1; fi
+grep "bad signature: $tarball.sig is not a signature of $tarball by the 247-agent release key" /tmp/install.err
+if ls -d /opt/247-agent-* 2> /dev/null; then echo "install.sh unpacked a build it refused"; exit 1; fi
+step "install.sh checks that the daemon came up (issue #61)"
+sh scripts/install.sh --from "$tarball" --pubkey "$pub" | tee /tmp/install.log
+grep "checksum ok" /tmp/install.log
+grep "signature ok (the key in $pub)" /tmp/install.log
 grep "247-agent is up: ok" /tmp/install.log
 etc_owner
 # As an install.sh before issue #117 left it: a rerun gives the config back to root.
 chown -R 247-agent:247-agent /etc/247-agent
-sh scripts/install.sh --from "$tarball" > /tmp/install.log
+sh scripts/install.sh --from "$tarball" --pubkey "$pub" > /tmp/install.log
 etc_owner
 mkdir -p /etc/systemd/system/247-agent.service.d
 printf "[Service]\nRuntimeMaxSec=2\n" > /etc/systemd/system/247-agent.service.d/crash-test.conf
-if sh scripts/install.sh --from "$tarball" 2> /tmp/install.err; then echo "install.sh missed a daemon that went down"; exit 1; fi
+if sh scripts/install.sh --from "$tarball" --pubkey "$pub" 2> /tmp/install.err; then echo "install.sh missed a daemon that went down"; exit 1; fi
 cat /tmp/install.err
 grep "did not stay up after the restart" /tmp/install.err
 rm -r /etc/systemd/system/247-agent.service.d

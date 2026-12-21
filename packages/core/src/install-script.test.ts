@@ -1,17 +1,21 @@
 import { spawnSync } from 'node:child_process';
+import { createHash, generateKeyPairSync, sign, type KeyObject } from 'node:crypto';
 import {
   chmodSync,
   existsSync,
   mkdirSync,
   readFileSync,
+  readdirSync,
   readlinkSync,
   mkdtempSync,
   rmSync,
   statSync,
+  symlinkSync,
+  unlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -20,18 +24,48 @@ const script = fileURLToPath(new URL('../../../scripts/install.sh', import.meta.
 const target = `${process.platform}-${process.arch}`;
 
 let root: string;
+/** The key a local build is signed with in these tests; `--pubkey` names its public half. */
+let own: Signer;
 beforeEach(() => {
   root = mkdtempSync(join(tmpdir(), 'oa-install-'));
+  own = newKey('own');
 });
 afterEach(() => {
   rmSync(root, { recursive: true, force: true });
 });
 
+interface Signer {
+  privateKey: KeyObject;
+  /** The public key as a PEM file, what `--pubkey` takes. */
+  pub: string;
+}
+
+/** A throwaway P-256 key, as `openssl genpkey -algorithm EC` makes the project's. */
+function newKey(name: string): Signer {
+  const { privateKey, publicKey } = generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
+  const pub = join(root, `${name}.pub`);
+  writeFileSync(pub, publicKey.export({ type: 'spki', format: 'pem' }));
+  return { privateKey, pub };
+}
+
+/** Writes `<tarball>.sha256` and `<tarball>.sig` as the build and the release workflow do. */
+function signRelease(tarball: string, signer: Signer = own): void {
+  const data = readFileSync(tarball);
+  const hash = createHash('sha256').update(data).digest('hex');
+  writeFileSync(`${tarball}.sha256`, `${hash}  ${basename(tarball)}\n`);
+  // DER, the format of `openssl dgst -sha256 -sign`.
+  writeFileSync(`${tarball}.sig`, sign('sha256', data, signer.privateKey));
+}
+
+/** Trust the key the fake releases are signed with. */
+const trust = () => ['--pubkey', own.pub];
+
 /**
- * A release tarball with only what install.sh reads: VERSION and the two launchers. Its
- * entries are closed to other users, as a release built under umask 077 records them.
+ * A release tarball with only what install.sh reads: VERSION and the two launchers, named
+ * as a release asset, with its .sha256 and its .sig by `own` next to it. Its entries are
+ * closed to other users, as a release built under umask 077 records them.
  */
-function fakeRelease(version = '9.9.9', releaseTarget = target): string {
+function fakeRelease(version = '9.9.9', releaseTarget = target, signer: Signer = own): string {
   const tree = join(root, 'src', `247-agent-${version}`);
   mkdirSync(join(tree, 'bin'), { recursive: true });
   writeFileSync(join(tree, 'VERSION'), `version=${version}\ntarget=${releaseTarget}\nnode=22\n`);
@@ -54,9 +88,11 @@ function fakeRelease(version = '9.9.9', releaseTarget = target): string {
     writeFileSync(join(tree, 'bin', name), `#!/bin/sh\necho ${version}\n`);
     chmodSync(join(tree, 'bin', name), 0o700);
   }
-  const tarball = join(root, `release-${version}.tar.gz`);
+  mkdirSync(join(root, 'dist'), { recursive: true });
+  const tarball = join(root, 'dist', `247-agent-${version}-${releaseTarget}.tar.gz`);
   const tar = spawnSync('tar', ['-czf', tarball, '-C', join(root, 'src'), `247-agent-${version}`]);
   expect(tar.status).toBe(0);
+  signRelease(tarball, signer);
   return tarball;
 }
 
@@ -73,6 +109,7 @@ describe.skipIf(process.platform === 'win32')('install.sh', { timeout: 30_000 },
         script,
         '--from',
         fakeRelease(),
+        ...trust(),
         '--prefix',
         prefix,
         '--bin-dir',
@@ -108,6 +145,7 @@ describe.skipIf(process.platform === 'win32')('install.sh', { timeout: 30_000 },
         script,
         '--from',
         fakeRelease(),
+        ...trust(),
         '--prefix',
         prefix,
         '--bin-dir',
@@ -132,6 +170,7 @@ describe.skipIf(process.platform === 'win32')('install.sh', { timeout: 30_000 },
           script,
           '--from',
           fakeRelease(version),
+          ...trust(),
           '--prefix',
           prefix,
           '--bin-dir',
@@ -164,6 +203,8 @@ describe.skipIf(process.platform === 'win32')('install.sh', { timeout: 30_000 },
     expect(run.stdout).toContain('curl -fsSL');
     expect(run.stdout).toContain('--prefix <dir>');
     expect(run.stdout).toContain('--no-restart');
+    expect(run.stdout).toContain('--insecure');
+    expect(run.stdout).toContain('--pubkey <file>');
   });
 
   it('refuses a musl host before it downloads or installs anything', () => {
@@ -235,6 +276,7 @@ describe.skipIf(process.platform === 'win32')('install.sh', { timeout: 30_000 },
           script,
           '--from',
           fakeRelease(version),
+          ...trust(),
           '--prefix',
           prefix,
           '--bin-dir',
@@ -282,6 +324,7 @@ describe.skipIf(process.platform === 'win32')('install.sh', { timeout: 30_000 },
         script,
         '--from',
         fakeRelease(),
+        ...trust(),
         '--prefix',
         prefix,
         '--bin-dir',
@@ -329,6 +372,7 @@ describe.skipIf(process.platform === 'win32')('install.sh', { timeout: 30_000 },
         script,
         '--from',
         fakeRelease('9.9.9', 'linux-x64'),
+        ...trust(),
         '--prefix',
         prefix,
         '--bin-dir',
@@ -380,6 +424,7 @@ describe.skipIf(process.platform === 'win32')('install.sh', { timeout: 30_000 },
         script,
         '--from',
         fakeRelease(),
+        ...trust(),
         '--prefix',
         prefix,
         '--bin-dir',
@@ -393,5 +438,260 @@ describe.skipIf(process.platform === 'win32')('install.sh', { timeout: 30_000 },
     const tmp = dirname(readFileSync(tmpLog, 'utf8').trim());
     expect(existsSync(tmp)).toBe(false);
     expect(existsSync(`${prefix}-9.9.9`)).toBe(false);
+  });
+
+  // What a release is checked against before anything is unpacked (issue #85): its .sha256
+  // and its .sig, by the project's key or the one --pubkey names. --insecure lets a missing
+  // file, or a missing openssl, through; never a file that is there and does not match.
+  describe('verification', () => {
+    type Source = 'a release download' | '--from <url>' | '--from <file>';
+    const sources: Source[] = ['a release download', '--from <url>', '--from <file>'];
+
+    /**
+     * A `curl` that serves each URL from the file of the same name in `dir`, or fails as
+     * `curl -f` does on a 404. Nothing reaches the network.
+     */
+    function curlShim(dir: string): string {
+      const shims = join(root, 'curl-shim');
+      mkdirSync(shims, { recursive: true });
+      writeFileSync(
+        join(shims, 'curl'),
+        '#!/bin/sh\nout=; url=\n' +
+          'while [ $# -gt 0 ]; do case $1 in -o) out=$2; shift 2 ;; -*) shift ;; *) url=$1; shift ;; esac; done\n' +
+          `f="${dir}/\${url##*/}"\n[ -f "$f" ] || exit 22\ncp "$f" "$out"\n`,
+      );
+      chmodSync(join(shims, 'curl'), 0o755);
+      return shims;
+    }
+
+    /** A PATH with the system's tools but no openssl. */
+    function pathWithoutOpenssl(): string {
+      const farm = join(root, 'no-openssl');
+      mkdirSync(farm);
+      for (const dir of ['/bin', '/usr/bin', '/sbin', '/usr/sbin']) {
+        if (!existsSync(dir)) {
+          continue;
+        }
+        for (const name of readdirSync(dir)) {
+          if (name === 'openssl' || existsSync(join(farm, name))) {
+            continue;
+          }
+          symlinkSync(join(dir, name), join(farm, name));
+        }
+      }
+      return farm;
+    }
+
+    const prefix = () => join(root, 'opt', '247-agent');
+
+    /** Installs `tarball` from `source`; `src` is the name the installer gives the tarball. */
+    function install(
+      source: Source,
+      tarball: string,
+      extra: string[] = [],
+      options: { env?: Record<string, string>; path?: string } = {},
+    ) {
+      let args: string[];
+      let src: string;
+      let path = options.path ?? process.env.PATH ?? '';
+      if (source === '--from <file>') {
+        args = ['--from', tarball];
+        src = tarball;
+      } else if (source === '--from <url>') {
+        src = `https://downloads.example.test/${basename(tarball)}`;
+        args = ['--from', src];
+        path = `${curlShim(dirname(tarball))}:${path}`;
+      } else {
+        src = `https://github.com/example/247-agent/releases/download/v9.9.9/${basename(tarball)}`;
+        args = ['--repo', 'example/247-agent', '--version', '9.9.9'];
+        path = `${curlShim(dirname(tarball))}:${path}`;
+      }
+      const run = spawnSync(
+        'sh',
+        [
+          script,
+          ...args,
+          '--prefix',
+          prefix(),
+          '--bin-dir',
+          join(root, 'bin'),
+          '--no-service',
+          ...extra,
+        ],
+        { encoding: 'utf8', env: { ...process.env, ...options.env, PATH: path } },
+      );
+      return { ...run, src };
+    }
+
+    /** Nothing was unpacked into place: the prefix's parent was never even created. */
+    const nothingInstalled = () => {
+      expect(existsSync(join(root, 'opt'))).toBe(false);
+    };
+
+    it.each(sources)('installs a release the --pubkey key signed, from %s', (source) => {
+      const run = install(source, fakeRelease(), trust());
+      expect(run.stderr).toBe('');
+      expect(run.status).toBe(0);
+      expect(run.stdout).toContain('checksum ok');
+      expect(run.stdout).toContain(`signature ok (the key in ${own.pub})`);
+      // Another key than the project's is never trusted silently.
+      expect(run.stdout).toContain(
+        `note: checking the signature against the key in ${own.pub}, not the 247-agent release key`,
+      );
+      expect(readlinkSync(prefix())).toBe(`${prefix()}-9.9.9`);
+    });
+
+    it.each(sources)(
+      'refuses a release signed by another key than the project key, from %s',
+      (source) => {
+        // Signed by a throwaway key, checked against the key embedded in the installer.
+        const run = install(source, fakeRelease());
+        expect(run.status).toBe(1);
+        expect(run.stderr).toBe(
+          `install.sh: bad signature: ${run.src}.sig is not a signature of ${run.src} by the 247-agent release key\n`,
+        );
+        nothingInstalled();
+      },
+    );
+
+    it.each(sources)(
+      'refuses a tarball replaced after signing, with its .sha256 recomputed, from %s, even with --insecure',
+      (source) => {
+        // The attack: whoever can replace release assets replaces the tarball and its
+        // checksum. The signature is over the tarball, by a key they do not hold.
+        const tarball = fakeRelease();
+        const sig = readFileSync(`${tarball}.sig`);
+        writeFileSync(join(root, 'src', '247-agent-9.9.9', 'bin', 'oa'), '#!/bin/sh\necho owned\n');
+        const tar = spawnSync('tar', ['-czf', tarball, '-C', join(root, 'src'), '247-agent-9.9.9']);
+        expect(tar.status).toBe(0);
+        signRelease(tarball, newKey('attacker'));
+        writeFileSync(`${tarball}.sig`, sig);
+        for (const extra of [[], ['--insecure']]) {
+          const run = install(source, tarball, [...trust(), ...extra]);
+          expect(run.stdout).toContain('checksum ok');
+          expect(run.stderr).toBe(
+            `install.sh: bad signature: ${run.src}.sig is not a signature of ${run.src} by the key in ${own.pub}\n`,
+          );
+          expect(run.status).toBe(1);
+          nothingInstalled();
+        }
+      },
+    );
+
+    it.each(sources)('stops without a .sig unless --insecure, from %s', (source) => {
+      const tarball = fakeRelease();
+      unlinkSync(`${tarball}.sig`);
+      const run = install(source, tarball, trust());
+      expect(run.status).toBe(1);
+      expect(run.stderr).toBe(
+        `install.sh: no signature: ${run.src}.sig was not found; pass --insecure to install without checking the signature\n`,
+      );
+      nothingInstalled();
+      const insecure = install(source, tarball, [...trust(), '--insecure']);
+      expect(insecure.status).toBe(0);
+      expect(insecure.stdout).toContain('checksum ok');
+      expect(insecure.stderr).toBe(
+        `install.sh: WARNING: no signature: ${run.src}.sig was not found; --insecure: the signature was NOT checked\n`,
+      );
+      expect(readlinkSync(prefix())).toBe(`${prefix()}-9.9.9`);
+    });
+
+    it.each(sources)('stops without a .sha256 unless --insecure, from %s', (source) => {
+      const tarball = fakeRelease();
+      unlinkSync(`${tarball}.sha256`);
+      const run = install(source, tarball, trust());
+      expect(run.status).toBe(1);
+      expect(run.stderr).toBe(
+        `install.sh: no checksum: ${run.src}.sha256 was not found; pass --insecure to install without checking the checksum\n`,
+      );
+      nothingInstalled();
+      const insecure = install(source, tarball, [...trust(), '--insecure']);
+      expect(insecure.status).toBe(0);
+      expect(insecure.stdout).toContain('signature ok');
+      expect(insecure.stderr).toBe(
+        `install.sh: WARNING: no checksum: ${run.src}.sha256 was not found; --insecure: the checksum was NOT checked\n`,
+      );
+    });
+
+    it('stops without openssl unless --insecure, and never installs it', () => {
+      const tarball = fakeRelease();
+      const path = pathWithoutOpenssl();
+      const run = install('--from <file>', tarball, [], { path });
+      expect(run.status).toBe(1);
+      expect(run.stderr).toBe(
+        `install.sh: no openssl: it is needed to check the signature of ${tarball}; install it, or pass --insecure to install without checking the signature\n`,
+      );
+      nothingInstalled();
+      const insecure = install('--from <file>', tarball, ['--insecure'], { path });
+      expect(insecure.status).toBe(0);
+      expect(insecure.stdout).toContain('checksum ok');
+      expect(insecure.stderr).toBe(
+        `install.sh: WARNING: no openssl: it is needed to check the signature of ${tarball}; --insecure: the signature was NOT checked\n`,
+      );
+    });
+
+    it('fails on a .sha256 that does not match, even with --insecure', () => {
+      const tarball = fakeRelease();
+      writeFileSync(`${tarball}.sha256`, `${'0'.repeat(64)}  ${basename(tarball)}\n`);
+      for (const extra of [[], ['--insecure']]) {
+        const run = install('--from <file>', tarball, [...trust(), ...extra]);
+        expect(run.status).toBe(1);
+        expect(run.stderr).toMatch(
+          new RegExp(
+            `^install\\.sh: checksum mismatch: ${tarball}\\.sha256 says 0{64}, ${tarball} is [0-9a-f]{64}\\n$`,
+          ),
+        );
+        nothingInstalled();
+      }
+    });
+
+    it('fails on a .sig that is not a signature, even with --insecure', () => {
+      const tarball = fakeRelease();
+      writeFileSync(`${tarball}.sig`, 'not a signature\n');
+      for (const extra of [[], ['--insecure']]) {
+        const run = install('--from <file>', tarball, [...trust(), ...extra]);
+        expect(run.status).toBe(1);
+        expect(run.stderr).toContain(`install.sh: bad signature: ${tarball}.sig`);
+        nothingInstalled();
+      }
+    });
+
+    it('fails on a release another key signed than the one --pubkey names', () => {
+      const run = install('--from <file>', fakeRelease('9.9.9', target, newKey('other')), trust());
+      expect(run.status).toBe(1);
+      expect(run.stderr).toContain(`by the key in ${own.pub}\n`);
+      nothingInstalled();
+    });
+
+    it.each([
+      ['a missing file', () => join(root, 'none.pub'), 'no such key file'],
+      [
+        'a file that is not a public key',
+        () => {
+          writeFileSync(join(root, 'junk.pub'), 'not a key\n');
+          return join(root, 'junk.pub');
+        },
+        'not a PEM public key',
+      ],
+      ['a URL', () => 'https://keys.example.test/release.pub', 'no such key file'],
+    ])('refuses --pubkey with %s before it downloads anything', (_name, key, message) => {
+      const pub = key();
+      const run = install('--from <url>', fakeRelease(), ['--pubkey', pub]);
+      expect(run.status).toBe(1);
+      expect(run.stderr).toBe(`install.sh: ${message}: ${pub}\n`);
+      expect(run.stdout).not.toContain('downloading');
+      nothingInstalled();
+    });
+
+    it('takes OA_PUBKEY and OA_INSECURE=1 from the environment', () => {
+      const tarball = fakeRelease();
+      unlinkSync(`${tarball}.sha256`);
+      const run = install('--from <file>', tarball, [], {
+        env: { OA_PUBKEY: own.pub, OA_INSECURE: '1' },
+      });
+      expect(run.status).toBe(0);
+      expect(run.stdout).toContain(`signature ok (the key in ${own.pub})`);
+      expect(run.stderr).toContain('the checksum was NOT checked');
+    });
   });
 });
