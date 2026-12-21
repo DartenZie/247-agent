@@ -86,8 +86,15 @@ export function connectorEnv(env: NodeJS.ProcessEnv = process.env): ConnectorEnv
   }
   const raw = env.OA_CONFIG_JSON;
   delete env.OA_CONFIG_JSON;
-  const config =
-    raw === undefined || raw === '' ? {} : (JSON.parse(raw) as Record<string, JsonValue>);
+  let config: Record<string, JsonValue> = {};
+  if (raw !== undefined && raw !== '') {
+    try {
+      config = JSON.parse(raw) as Record<string, JsonValue>;
+    } catch {
+      // V8's message would quote the config, which holds the connector's secrets.
+      throw new Error('OA_CONFIG_JSON is not valid JSON');
+    }
+  }
   return { socket, name, config };
 }
 

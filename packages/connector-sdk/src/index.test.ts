@@ -45,6 +45,13 @@ describe('connectorEnv', () => {
     expect(env).toEqual({ OA_CORE_SOCKET: '/s', OA_CONNECTOR_NAME: 'email' });
     expect(connectorEnv(env).config).toEqual({});
   });
+
+  it('refuses a config that is not JSON without quoting it', () => {
+    const env = { OA_CORE_SOCKET: '/s', OA_CONNECTOR_NAME: 'email' };
+    expect(() => connectorEnv({ ...env, OA_CONFIG_JSON: '{"password": sekrit}' })).toThrow(
+      /^OA_CONFIG_JSON is not valid JSON$/,
+    );
+  });
 });
 
 describe('createConnectorServer', () => {

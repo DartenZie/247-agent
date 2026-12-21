@@ -2,6 +2,7 @@ import { execa } from 'execa';
 import { z } from 'zod';
 
 import { errorMessage } from '../errors.js';
+import { parseJsonText } from '../parse-text.js';
 import { killGroup } from '../process-group.js';
 import type { JsonValue } from '../store/types.js';
 import { buildSandboxArgv, Sandbox, SANDBOX_STATUS_FD, sandboxExitCode } from './sandbox.js';
@@ -233,8 +234,9 @@ export async function runShell(action: unknown, ctx: ActionContext): Promise<Jso
     );
   }
   if (cfg.result === 'json_stdout') {
+    // The error is stored with the run and stdout may hold a secret: it never quotes it.
     try {
-      return JSON.parse(proc.stdout) as JsonValue;
+      return parseJsonText(proc.stdout) as JsonValue;
     } catch (err) {
       const msg = errorMessage(err);
       throw new ShellError(`stdout is not JSON: ${msg}`, proc.exitCode, proc.stderr);

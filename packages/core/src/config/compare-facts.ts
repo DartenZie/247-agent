@@ -111,7 +111,6 @@ interface SandboxLike {
   extra_args: string[];
   ro_binds: string[];
   rw_binds: string[];
-  network?: { allow: string[] } | undefined;
 }
 
 /** A bwrap argument that only takes something away from the sandbox: `--unshare-net`. */
@@ -211,29 +210,16 @@ function shellFacts(sb: SandboxLike, cwd: string | undefined): Fact[] {
       quietCover: true,
     });
   }
-  if (sb.network === undefined) {
-    out.push({
-      key: 'shell:bwrap:net:*',
-      cls: 'grant',
-      kind: 'task.shell',
-      text: 'runs shell commands with the host network',
-      src: ['sandbox.network'],
-      ...quiet,
-    });
-  } else {
-    for (const h of sb.network.allow) {
-      out.push({
-        key: `shell:bwrap:net:${h}`,
-        cls: 'grant',
-        kind: 'task.shell',
-        text: `runs shell commands with network access to ${quote(h)}`,
-        src: ['sandbox.network'],
-        items: [h],
-        coveredBy: (o) => byNone(o) || o.some((f) => f.key === 'shell:bwrap:net:*'),
-        quietCover: true,
-      });
-    }
-  }
+  // A shell step's sandbox has no network allowlist (only an `acp` manifest's has):
+  // it shares the host's network unless `extra_args` cuts it (`--unshare-net`, below).
+  out.push({
+    key: 'shell:bwrap:net:*',
+    cls: 'grant',
+    kind: 'task.shell',
+    text: 'runs shell commands with the host network',
+    src: ['sandbox.network'],
+    ...quiet,
+  });
   // Arguments to bwrap itself can undo any of the above: every change of them widens, but
   // one that only adds `--unshare-*` takes something away.
   const rest = sb.extra_args.filter((a) => !narrowingArg(a));

@@ -87,7 +87,8 @@ fails the attempt.
 `actions/shell.ts`. `cmd` is argv, run with `execa` and no shell; `cwd`, `env` values
 and `cmd` render to strings; `stdin` is sent verbatim when a string, else as JSON.
 `result` selects the outcome: `text_stdout` (default; one trailing newline stripped),
-`json_stdout` (parse failure fails the attempt), `exit_code` (the number, never a
+`json_stdout` (parsed with `parseJsonText`: a parse failure fails the attempt with the
+line, column and kind, never a quote of stdout), `exit_code` (the number, never a
 failure for a non-zero exit). In the first two modes a non-zero exit is `ShellError`
 with the last 1024 characters of stderr; the executor replaces the run's secret values
 in every failure message before it stores one. A spawn failure or a signal fails in every
