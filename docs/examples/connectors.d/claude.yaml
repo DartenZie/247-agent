@@ -15,8 +15,10 @@
 # below one), through a filtering proxy the daemon runs for it: the model API, and the npm
 # registry that `npx` fetches the agent from. A claude.ai login instead of an API key also
 # needs `platform.claude.com`. Whatever else the agent asks for is refused and logged as
-# `sandbox.net_denied` with the host; add what you agree with. Without `network` the
-# sandbox shares the host's network.
+# `sandbox.net_denied` with the host; add what you agree with. A name under `allow` reaches
+# public addresses only: a host on your own network (a name that resolves to a loopback or
+# private address) goes under `allow_private: ["gitea.internal:*"]` instead. Without
+# `network` the sandbox shares the host's network.
 name: claude
 exec: ["npx", "-y", "@agentclientprotocol/claude-agent-acp"]
 transport: acp

@@ -121,15 +121,25 @@ daemon runs for this sandbox, to the listed targets only. An entry is `host[:por
 | `api.anthropic.com` | that host, port 443 (the default) |
 | `*.npmjs.org` | every name below `npmjs.org` (not `npmjs.org` itself), port 443 |
 | `mirror.example.com:80` | that host on that port; plain HTTP needs its port named |
-| `gitea.internal:*` | that host on any port |
+| `registry.example.com:*` | that host on any port |
 | `10.0.0.5:8080`, `[fd00::5]:8080` | an address |
+
+A name under `allow` reaches public addresses only. For a host on your own network, such
+as a Git server whose name resolves to `10.0.0.5`, list the name under `allow_private`.
+It takes the same entries as `allow`, except addresses, and admits the host by itself:
+
+```yaml
+network:
+  allow: [api.anthropic.com, registry.npmjs.org]
+  allow_private: ["gitea.internal:*"]
+```
 
 Everything else is answered with a 403 and logged as `sandbox.net_denied` with the
 connector, host and port. That log line is how you find out what an agent wants: start
 with the model API and the package registry, run a task, and add what the log shows you
-agree with. `allow: []` means no network at all. A changed list takes effect on
-`oa reload`, which respawns the agent; `oa connector list` shows `net=allowlist` or
-`net=none`.
+agree with. `allow: []` without `allow_private` means no network at all. A changed list
+takes effect on `oa reload`, which respawns the agent; `oa connector list` shows
+`net=allowlist` or `net=none`.
 
 What Claude Code needs: `api.anthropic.com`; started with `npx`, also
 `registry.npmjs.org`; logged in with a claude.ai account instead of an API key, also
@@ -140,9 +150,15 @@ What to know before relying on it:
 - The proxy sees host and port, never the content: HTTPS stays encrypted end to end. An
   allowed host that takes uploads (a paste site, a storage bucket, the model API with
   someone else's key) is still a way out, so list hosts, not whole clouds.
-- A wildcard entry never reaches a loopback, private or link-local address, whatever the
-  name resolves to. An entry that names the host or the address itself does. To let the
-  agent reach a service on the daemon's own machine, name it (`build-cache.internal:8080`).
+- The daemon resolves each name itself and connects to the address it checked. A name
+  under `allow` that resolves to a loopback or private address is refused; list it under
+  `allow_private`. The 403 and the `sandbox.net_denied` line say so.
+- No name reaches a link-local address (`169.254.0.0/16`, `fe80::/10`), where cloud
+  metadata endpoints live, also not under `allow_private`. The full table of address
+  ranges is in the [manifest reference](../reference/manifest.md#networkallow-entries).
+- To let the agent reach a service on the daemon's own machine, list its name under
+  `allow_private` (`build-cache.internal:8080`), or its address under `allow`
+  (`127.0.0.1:8080`).
 - A sandbox holds at most 256 connections open through its proxy; one more is closed
   unanswered and logged as `sandbox.net_dropped`.
 - Only programs that honour `HTTPS_PROXY` and `HTTP_PROXY` get out: Claude Code, Node,

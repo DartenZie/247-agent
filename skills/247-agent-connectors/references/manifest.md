@@ -94,7 +94,15 @@ filtering HTTP proxy the daemon runs for this connector, to the listed targets:
 
 - An entry is `host[:port]`: a hostname, `*.suffix` (every name below it, not the suffix
   itself), an IPv4 address or `[IPv6]`; the port is a number or `*`, default 443. So
-  plain HTTP needs `host:80`. `allow: []` is no network at all.
+  plain HTTP needs `host:80`. `allow: []` with no `allow_private` is no network at all.
+- A name under `allow` reaches public addresses only. A host on the internal network or
+  on the daemon's machine (a name that resolves to `127.0.0.0/8`, `::1`, `10/8`,
+  `172.16/12`, `192.168/16`, `100.64/10` or `fc00::/7`) goes under
+  `allow_private: ["gitea.internal:*"]`: same entries, names only, and it admits the
+  host by itself. A name under `allow` that resolves privately is refused with a
+  `sandbox.net_denied` reason that says `list the name under network.allow_private`. No
+  name reaches a link-local address (`169.254.0.0/16`, `fe80::/10`, cloud metadata),
+  under either list; an IP-address entry under `allow` reaches that address as it is.
 - Start small: the model API (`api.anthropic.com`; `platform.claude.com` too for a
   claude.ai login) and, for an `npx` exec, `registry.npmjs.org`. A refused request is
   logged as `sandbox.net_denied` with host and port and counted in
@@ -104,8 +112,7 @@ filtering HTTP proxy the daemon runs for this connector, to the listed targets:
   `connector.output`.
 - It limits where the agent talks, not what it says: HTTPS is tunnelled unread, so an
   allowed host that takes uploads is still a way out. List hosts, not whole clouds, and
-  keep wildcards to suffixes you control; a wildcard never reaches a loopback, private
-  or link-local address, an entry naming the host does.
+  keep wildcards to suffixes you control.
 - Only proxy-aware programs get out (Claude Code, Node, npm, curl, git over HTTPS; not
   git over SSH). `localhost` inside the sandbox is the sandbox's own.
 

@@ -335,8 +335,8 @@ connector on a Unix socket in `<socket>.net/` (`connectors/net-proxy.ts`, pooled
 `connectors/launchers/net-proxy-pool.ts`), binds it
 into the sandbox at `/tmp/.247-agent-net.sock`, and starts the agent behind an in-sandbox
 bridge (`actions/sandbox-net.ts`) that exposes the proxy on loopback and sets
-`HTTP_PROXY`/`HTTPS_PROXY`; `allow: []` gets neither proxy nor bridge, an empty network
-namespace. The proxy lives as long as the process; a respawn gets a new one, and a
+`HTTP_PROXY`/`HTTPS_PROXY`; `allow` and `allow_private` both empty (`netReachesAny`)
+gets neither proxy nor bridge, an empty network namespace. The proxy lives as long as the process; a respawn gets a new one, and a
 changed list is a changed manifest. What each sandbox hides and the allowlist rules are
 in [`security.md`](security.md); the metrics are `oa_sandbox_net_requests_total`.
 
