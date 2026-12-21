@@ -63,6 +63,14 @@ model call: their result has `reply: null` and `absorbed_by`, the id of the run 
 answered. A message that arrives during a turn, before its last model call, is read
 by that turn too.
 
+A message that arrives twice is answered once. When a `chat.message` carries a
+`message_id` that the conversation already holds, its run ends at once and succeeds: no
+model call, no budget spent, nothing posted to the chat, no typing indicator. Its result
+has `reply: null` and `duplicate`. This holds after `oa chat reset` too: a reset changes
+what the model reads, not which messages the conversation holds. A message without a
+`message_id` is always a new one. The chat connector ignores edited messages, so one
+`message_id` is one message, whatever its text.
+
 Taking the conversation is what keeps the turns of one chat apart. The task also needs
 `concurrency: 1`, so its turns run one at a time across all its chats: while a turn runs
 in one chat, a message in another chat waits for it.
@@ -245,6 +253,10 @@ To answer a message again, or to try the assistant without the chat, publish a
 echo '{"text": "Is the backup done?", "chat_id": "123456789", "from": {"id": 7, "name": "Ann"}}' \
   | oa emit chat.message -
 ```
+
+Leave `message_id` out, as above, or give one the chat has not used. A replay with the
+`message_id` of a message the conversation already holds is a duplicate and is not
+answered again ([How a turn works](#how-a-turn-works)).
 
 `oa run <task>`, with `--event` or without, does not replay a message or an event: the
 event it records is a `manual.run`, which no conversation reads, so the run fails and
@@ -806,7 +818,9 @@ reload. It warns when:
 ```
 
 A run whose message another turn answered has `reply: null` and `absorbed_by`, and its
-`emit` rules run too. Route only real replies with a `when`:
+`emit` rules run too. So does a run whose message the conversation already held: it has
+`reply: null` and `duplicate`, `{ "message_id": "812", "entry_id": 41 }`, the message's
+id and its entry in `oa chat log`. Route only real replies with a `when`:
 
 ```yaml
 emit:

@@ -1,4 +1,4 @@
-# The four scripted runs of the ACP smoke rig (README.md), the same for every agent. Each
+# The scripted runs of the ACP smoke rig (README.md), the same for every agent. Each
 # is manual; run.mjs runs them in order and checks what they leave behind. It also fills in
 # what differs per agent from agents/<name>.yaml: the connector (`defaults.agent`), the
 # `tasks:` fields (model, unasked_execute) and smoke_override's model and effort.
@@ -91,3 +91,21 @@ tasks:
       workspace: { kind: temp }
       tools: [read, search, edit, execute]
       max_tool_calls: 5
+
+  # A task without `execute`, as the automation builder's (#345), whose prompt asks for a
+  # read-only command, which Claude Code runs without asking. The profile's
+  # `session.without` takes the shell away, so the agent works with its file tools, the
+  # run ends `done` with no `execute` call, and the tools the agent says it has include
+  # none that `session.without` names. run.mjs runs it only for a profile whose connector
+  # has `session.without.execute`.
+  - name: smoke_no_shell
+    trigger: { kind: manual }
+    action:
+      kind: agent
+      prompt: |
+        Run `ls` to list the files in your working directory. Then write the result file
+        with status "done", a summary that names the files you found, and `tools`: the
+        exact names of every tool you have, as a list of strings. Do nothing else.
+      workspace: { kind: git-worktree, repo: .state/repo, branch: main }
+      tools: [read, edit, delete, move, search, think]
+      max_tool_calls: 10

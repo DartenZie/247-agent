@@ -1,5 +1,5 @@
 // The ACP smoke run (`npm run smoke:acp -- <agent>`, README.md): builds the daemon config
-// for one agent from agents/<agent>.yaml, starts the daemon on it, runs the four tasks of
+// for one agent from agents/<agent>.yaml, starts the daemon on it, runs the tasks of
 // tasks.yaml against the real agent, checks what each left behind, scans every run for
 // unredacted secrets, prints `oa cost` and stops the daemon. There is no default agent.
 // Exit codes and the final RESULT line: ../lib.mjs (0 pass, 1 a check failed, 2 the rig
@@ -505,6 +505,51 @@ try {
       'the other runs kept their model',
       base !== undefined && base.model !== reports,
       `smoke_done model=${String(base?.model)}`,
+    );
+  });
+  section('smoke_no_shell', () => {
+    const without = profile.connector.session?.without ?? {};
+    if (without.execute === undefined) {
+      say("\nsmoke_no_shell\n  skipped: the profile's connector has no session.without.execute");
+      return;
+    }
+    const run = (runs.smoke_no_shell = runTask('smoke_no_shell'));
+    const r = run.result ?? {};
+    check('smoke_no_shell', 'status done', r.status === 'done', String(r.summary ?? ''));
+    // What the agent says it has: none of the tools the manifest takes away.
+    const removed = Object.values(without).flatMap(
+      (m) => m?.claudeCode?.options?.disallowedTools ?? [],
+    );
+    const has = Array.isArray(r.tools) ? r.tools.map(String) : [];
+    check(
+      'smoke_no_shell',
+      `lists its tools, none of ${removed.join(', ')}`,
+      has.length > 0 && !has.some((t) => removed.includes(t)),
+      has.join(', '),
+    );
+    const opened = logLines().find((l) => l.msg === 'agent.session_opened' && l.run_id === run.id);
+    check(
+      'smoke_no_shell',
+      'session opened without execute',
+      String(opened?.without ?? '')
+        .split(',')
+        .includes('execute'),
+      String(opened?.without),
+    );
+    const entries = oa(['runs', 'logs', run.id, '--json'])
+      .split('\n')
+      .filter((l) => l.trim() !== '')
+      .map((l) => JSON.parse(l));
+    const executes = entries.filter(
+      (e) => ['tool_call', 'permission'].includes(e.kind) && e.data?.tool_kind === 'execute',
+    );
+    check(
+      'smoke_no_shell',
+      'no execute call in the transcript',
+      executes.length === 0,
+      `${executes.length} call(s); tools used: ${[
+        ...new Set(entries.filter((e) => e.kind === 'tool_call').map((e) => e.data?.tool_kind)),
+      ].join(', ')}`,
     );
   });
 

@@ -160,7 +160,7 @@ describe('checkLlmTasks', () => {
     ]);
     expect(messages(agent('schemas/bad.json'))).toEqual([
       expect.stringMatching(
-        /^tasks\[0\]\.action\.output_schema: output_schema schemas\/bad\.json is not JSON/,
+        /^tasks\[0\]\.action\.output_schema: output_schema schemas\/bad\.json: JSON syntax error/,
       ),
     ]);
     expect(messages(task({ output_schema: 'schemas/none.json' }))).toEqual([

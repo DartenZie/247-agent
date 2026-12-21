@@ -1,11 +1,10 @@
 import { existsSync } from 'node:fs';
 import { dirname, isAbsolute, resolve } from 'node:path';
 
-import { parse as parseYaml } from 'yaml';
-
 import type { ProtectedPath } from '../actions/sandbox.js';
 import type { ConfigIssue } from '../config/load.js';
 import { errorMessage } from '../errors.js';
+import { parseYamlText } from '../parse-text.js';
 import {
   decodeText,
   guardFor,
@@ -120,7 +119,7 @@ export function parseSkill(text: string): ParsedSkill {
   }
   let meta: unknown;
   try {
-    meta = parseYaml(lines.slice(1, end).join('\n'), { uniqueKeys: false, logLevel: 'silent' });
+    meta = parseYamlText(lines.slice(1, end).join('\n'), { uniqueKeys: false, lenient: true });
   } catch (err) {
     return { ok: false, message: `${SKILL_FILE} front matter: ${errorMessage(err)}` };
   }

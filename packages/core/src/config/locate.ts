@@ -1,3 +1,5 @@
+// Only for line numbers: a document with errors is left alone, and its errors are never shown.
+// eslint-disable-next-line no-restricted-imports
 import { isMap, isScalar, isSeq, LineCounter, parseDocument, type Node } from 'yaml';
 
 import type { ConfigIssue } from './load.js';

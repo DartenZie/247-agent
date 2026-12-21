@@ -1,6 +1,7 @@
 import { z } from 'zod';
 
 import { errorMessage } from '../errors.js';
+import { parseJsonText } from '../parse-text.js';
 import { NonRetryableError } from './types.js';
 
 /**
@@ -28,9 +29,10 @@ export function parseSchemaText(
 ): { ok: true; schema: Record<string, unknown> } | { ok: false; error: string } {
   let doc: unknown;
   try {
-    doc = JSON.parse(text);
+    // A syntax error names the line and column, never the text (#341).
+    doc = parseJsonText(text);
   } catch (err) {
-    return { ok: false, error: `output_schema ${file} is not JSON: ${errorMessage(err)}` };
+    return { ok: false, error: `output_schema ${file}: ${errorMessage(err)}` };
   }
   if (doc === null || typeof doc !== 'object' || Array.isArray(doc)) {
     return { ok: false, error: `output_schema ${file} must be a JSON Schema object` };

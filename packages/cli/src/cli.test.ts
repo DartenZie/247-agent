@@ -177,7 +177,7 @@ describe('oa emit', () => {
     expect(err[0]).toMatch(/invalid event type/);
     stdin = '{oops';
     expect(await oa('emit', 'a.b', '-')).toBe(2);
-    expect(err.at(-2)).toMatch(/stdin: invalid JSON/);
+    expect(err.at(-2)).toMatch(/^stdin: JSON syntax error at line 1, column 2: /);
   });
 });
 

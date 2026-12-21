@@ -40,6 +40,27 @@ export default tseslint.config(
     },
   },
   {
+    // A file a person names may be a secrets file named by mistake, and the yaml library's
+    // errors and warnings quote the lines around a syntax error (#341).
+    files: ['packages/*/src/**/*.ts', 'connectors/*/src/**/*.ts'],
+    ignores: ['**/*.test.ts', 'packages/core/src/parse-text.ts'],
+    rules: {
+      'no-restricted-imports': [
+        'error',
+        {
+          paths: [
+            {
+              name: 'yaml',
+              importNames: ['parse', 'parseDocument', 'parseAllDocuments'],
+              message:
+                'Parse with parseYamlText (packages/core/src/parse-text.ts): its errors never quote the text.',
+            },
+          ],
+        },
+      ],
+    },
+  },
+  {
     // Test fixtures are run by Node straight from source (`node fixture.ts`) and import the
     // connector SDK by relative `.ts` path, so they sit outside every tsconfig project.
     files: ['packages/*/test/fixtures/**/*.ts'],

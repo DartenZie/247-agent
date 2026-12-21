@@ -286,6 +286,7 @@ The names worth searching for:
 | `llm.cost_below_table` | warn | a provider or agent reported less than half of what the tokens cost at the table price; the reported cost was ledgered (`task`, `provider`, `model`, `reported_usd`, `table_usd`) |
 | `budget.exceeded` | warn | the daily cap was crossed (`day`, `limit_usd`, `spent_usd`) |
 | `llm.batch_submitted`, `llm.batch_ended` | info | a Message Batches request went out, or settled (`batch_id`, `status`) |
+| `agent.session_opened` | info | a session was opened on the agent program (`session_id`, `agent`, `mcp_servers`, `without`: the tool kinds `session.without` took away, or null) |
 | `agent.permission` | info | a permission request was decided (`tool_kind`, `title`, `allowed`, `reason`) |
 | `agent.policy_violation` | warn | the agent used a tool outside the policy without asking; the session was cancelled |
 | `agent.config` | info | the model and effort the session ended up with |

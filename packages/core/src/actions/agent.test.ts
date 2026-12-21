@@ -36,6 +36,7 @@ import { createLogger } from '../log.js';
 import { staticSecrets } from '../secrets/secrets.js';
 import type { NewTranscriptEntry } from '../store/transcripts.js';
 import { AgentAction, previousFailure, runAgent } from './agent.js';
+import { policyInstructions } from './agent-policy.js';
 import { MAX_RESULT_BYTES, readAgentResult, resultInstructions } from './agent-result.js';
 import { testContext } from './testing.js';
 import {
@@ -354,9 +355,24 @@ describe('runAgent', () => {
     expect(transcript[7]?.data).toMatchObject({ status: 'done', summary: 'edited (y/n)' });
     expect(transcript.every((e) => e.run_id === 'run_test')).toBe(true);
     expect(seen).toHaveLength(1);
-    expect(seen[0]).toContain('You are careful.\n\nChange the banner\n\n');
-    expect(seen[0]).toContain(resultInstructions('RESULT.json', undefined));
-    expect(agents.opened[0]).toMatchObject({ cwd: ws, tools: [] });
+    expect(seen[0]).toBe(
+      [
+        'You are careful.',
+        'Change the banner',
+        policyInstructions({
+          tools: ['read', 'edit', 'execute'],
+          bashAllow: ['npm run build'],
+          unaskedExecute: 'judge',
+        }),
+        resultInstructions('RESULT.json', undefined),
+      ].join('\n\n'),
+    );
+    // The supervisor opens the session without the tools of every kind not granted.
+    expect(agents.opened[0]).toMatchObject({
+      cwd: ws,
+      tools: [],
+      granted: ['read', 'edit', 'execute'],
+    });
     expect(llm.turns).toEqual([
       expect.objectContaining({
         turn: {
@@ -634,7 +650,22 @@ describe('runAgent', () => {
     );
     await expect(
       runAgent({ ...action, output_schema: 'schemas/y.json' }, ctx(agents)),
-    ).rejects.toThrow(/^output_schema schemas\/y\.json is not JSON/);
+    ).rejects.toThrow(/^output_schema schemas\/y\.json: JSON syntax error/);
+  });
+
+  it('names the line and column of an output_schema that is not JSON, never its text (#341)', async () => {
+    llm = fakeLlmPort({ systemFiles: { 'schemas/x.json': '{"type": canary-value-123}' } });
+    const agents = fakeAgents(async function* () {
+      return stop();
+    }, workDir);
+    const err = await runAgent({ ...action, output_schema: 'schemas/x.json' }, ctx(agents))
+      .then(() => undefined)
+      .catch((e: unknown) => e);
+    expect((err as Error).message).toMatch(
+      /^output_schema schemas\/x\.json: JSON syntax error at line 1, column 10: /,
+    );
+    expect(isRetryable(err)).toBe(false);
+    expect([(err as Error).message, (err as Error).stack].join()).not.toContain('canary');
   });
 
   it('cancels the session past max_tool_calls and fails non-retryably', async () => {
@@ -1382,7 +1413,7 @@ describe('readAgentResult', () => {
     expect(readAgentResult(ws, 'RESULT.json', undefined)).toMatchObject({
       ok: false,
       missing: false,
-      error: expect.stringMatching(/not JSON/) as string,
+      error: expect.stringMatching(/JSON syntax error/) as string,
     });
     writeFileSync(join(ws, 'RESULT.json'), '{"status":"done"}');
     expect(readAgentResult(ws, 'RESULT.json', undefined)).toMatchObject({
@@ -1430,9 +1461,13 @@ describe('readAgentResult', () => {
   it('does not quote the file in a JSON parse error', () => {
     const ws = join(dir, 'ws');
     mkdirSync(ws);
-    writeFileSync(join(ws, 'RESULT.json'), 'TOPSECRET line');
+    writeFileSync(join(ws, 'RESULT.json'), '{\n  "status": TOPSECRET line');
     const read = readAgentResult(ws, 'RESULT.json', undefined);
-    expect(read).toMatchObject({ error: expect.stringMatching(/not JSON/) as string });
+    expect(read).toMatchObject({
+      error: expect.stringMatching(
+        /^RESULT\.json: JSON syntax error at line 2, column 13: /,
+      ) as string,
+    });
     expect(JSON.stringify(read)).not.toContain('TOPSECRET');
   });
 

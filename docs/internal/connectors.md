@@ -57,6 +57,12 @@ stderr) and nothing else.
 - `sandbox` with a backend other than `none` only on `acp`: every other connector needs
   the core socket, which the sandbox hides. `network` needs `backend: bwrap` and refuses
   `--share-net` in `extra_args`.
+- `session` only on `acp`. `session.without` maps a tool kind (`TOOL_KINDS`) to a JSON
+  object; `withoutConflict` (`connectors/acp-meta.ts`) merges every entry at once and
+  refuses a key two entries set to different values, so no task's set of withheld kinds
+  can conflict at run time. The supervisor reads it from the current manifest at each
+  `open`, so a reload applies it from the next session (a changed manifest respawns the
+  program, as for any field). What it sends is in [`agent-action.md`](agent-action.md).
 - `managed_by: systemd` not on a built-in (no process) nor on `acp` (confine the agent
   with `sandbox` instead); `socket` only with it and only on `stdio`, default
   `/run/247-agent-connector/<name>/mcp.sock`.

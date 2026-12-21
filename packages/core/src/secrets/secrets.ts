@@ -1,9 +1,9 @@
 import { readFileSync, statSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 
-import { parse as parseYaml } from 'yaml';
 import { z } from 'zod';
 import { errorMessage } from '../errors.js';
+import { parseYamlText } from '../parse-text.js';
 
 const DEFAULT_PREFIX = 'OA_SECRET_';
 /**
@@ -106,7 +106,7 @@ function fileBackend(path: string): SecretsBackend {
         if (isWideOpen(statSync(path).mode)) {
           throw new Error('mode must be 0600 (readable by the service user only)');
         }
-        doc = parseYaml(readFileSync(path, 'utf8'));
+        doc = parseYamlText(readFileSync(path, 'utf8'));
       } catch (err) {
         throw new SecretError(
           names[0] ?? '',

@@ -30,7 +30,11 @@ Scope is what limits damage, so make it explicit and small:
 
 - Name the files the agent may touch in the prompt, and say "and nothing else".
 - `tools` without `edit` when only reading is expected; without `execute` when no
-  command is needed. `delete` and `move` only when the task really needs them.
+  command is needed. `delete` and `move` only when the task really needs them. A task
+  without `execute` on Claude Code needs the connector's `session.without` (in
+  `connectors.d/claude.yaml`), which takes the shell away from its sessions: otherwise
+  one read-only command, which Claude Code runs without asking, fails the run. The
+  runner also tells the agent, after the prompt, which tool kinds and commands it has.
 - `bash_allow` lists whole commands (`"npm run build"`), not binaries; `"git"` would
   allow `git push`. Arguments may follow an entry, and a chain passes only when every
   segment is allowed on its own: `git status && npm run build` needs both entries,
