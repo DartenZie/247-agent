@@ -207,9 +207,10 @@ deploy anything". After turn 1 the runner reads it. Only a **missing** file
 (`ENOENT`/`ENOTDIR`, including a missing parent directory) gets one nudge turn in the
 same session ("You have not written RESULT.json. Write it now and do nothing else."
 plus the contract); a file that exists but is not JSON, lacks `status` or `summary`, or
-fails the schema fails the attempt at once. The JSON parse error gives only the
-position, never the text. A path that is not a regular file with one link, or whose
-real directory is not inside the real workspace, also fails the attempt. The reader
+fails the schema fails the attempt at once. The JSON parse error gives only the line
+and column, never the text (`parseJsonText`, [`security.md`](security.md#secrets)). A
+path that is not a regular file with one link, or whose real directory is not inside
+the real workspace, also fails the attempt. The reader
 opens it with `O_NOFOLLOW | O_NONBLOCK`, checks `fstat`, then resolves the directory
 again and requires the same `dev`/`ino` there, so a planted symlink, hard link, FIFO or
 a directory swapped during the open is refused before any content is read. A file
