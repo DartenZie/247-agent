@@ -71,7 +71,10 @@ poller. A `none` connector cannot list `ops`; an `acp` connector lists neither `
   permitted`.
 - Whatever the connector writes to its standard error ends up in the daemon's log as
   `connector.output` lines, so `journalctl -u 247-agent -o cat | jq 'select(.msg=="connector.output")'`
-  shows its own messages.
+  shows its own messages. The values are replaced as in the error above: a secret by
+  `[secret:<name>]`, each line of a multi-line one too, and an environment value by
+  `[env:<NAME>]`. A value the program splits across two lines or encodes, such as in
+  base64, shows as written, so do not rely on the replacement to print secrets safely.
 - A changed manifest takes effect on `oa reload` (or `systemctl reload 247-agent`): that
   connector is respawned with the new manifest and freshly resolved secrets. New
   manifests are started, removed ones stopped, unchanged ones left alone.

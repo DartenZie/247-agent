@@ -42,14 +42,16 @@ afterEach(async () => {
 function request(m: ConnectorConfig, over: Partial<LaunchRequest> = {}): LaunchRequest {
   return {
     manifest: m,
-    env: () => ({
-      PATH: process.env.PATH ?? '',
-      OA_CORE_SOCKET: '/nonexistent/core.sock',
-      OA_CONNECTOR_NAME: m.name,
+    child: () => ({
+      env: {
+        PATH: process.env.PATH ?? '',
+        OA_CORE_SOCKET: '/nonexistent/core.sock',
+        OA_CONNECTOR_NAME: m.name,
+      },
+      redactions: () => [],
     }),
     log: createLogger({ sink: () => undefined }),
     outputLimiter: () => new OutputLimiter(),
-    redactions: () => [],
     signal: new AbortController().signal,
     wanted: () => true,
     ...over,
@@ -110,6 +112,38 @@ describe('processLauncher', () => {
     expect(alive(pid)).toBe(false);
   });
 
+  it('logs stdout and stderr with the values of the spawn replaced (#372)', async () => {
+    const logged: Record<string, unknown>[] = [];
+    const script =
+      "console.log('out tok-canary-372'); console.error('err tok-canary-372'); process.exit(0)";
+    const l = await keep(
+      processLauncher.launch(
+        request(manifest({ transport: 'none', exec: ['node', '-e', script] }), {
+          log: createLogger({
+            sink: (line) => logged.push(JSON.parse(line) as Record<string, unknown>),
+          }),
+          child: () => ({
+            env: { PATH: process.env.PATH ?? '' },
+            redactions: () => [['tok-canary-372', '[secret:tok]']],
+          }),
+        }),
+      ),
+    );
+    await l.ended;
+    const lines = (): unknown[] =>
+      logged.filter((e) => e.msg === 'connector.output').map((e) => [e.stream, e.line]);
+    for (let i = 0; i < 100 && lines().length < 2; i++) {
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    expect(lines()).toEqual(
+      expect.arrayContaining([
+        ['stdout', 'out [secret:tok]'],
+        ['stderr', 'err [secret:tok]'],
+      ]),
+    );
+    expect(JSON.stringify(logged)).not.toContain('tok-canary');
+  });
+
   it('refuses an empty exec and an environment that cannot be prepared', async () => {
     await expect(
       processLauncher.launch(request({ ...manifest({ transport: 'none' }), exec: [] })),
@@ -117,7 +151,7 @@ describe('processLauncher', () => {
     await expect(
       processLauncher.launch(
         request(manifest({ transport: 'none' }), {
-          env: () => {
+          child: () => {
             throw new Error('no secret "tok"');
           },
         }),
@@ -148,7 +182,10 @@ describe('stdioLauncher', () => {
     const err = await stdioLauncher
       .launch(
         request(manifest({ exec: ['node', '-e', script] }), {
-          redactions: () => [['tok-not-real-1234', '[secret:tok]']],
+          child: () => ({
+            env: { PATH: process.env.PATH ?? '' },
+            redactions: () => [['tok-not-real-1234', '[secret:tok]']],
+          }),
         }),
       )
       .catch((e: unknown) => e);
@@ -156,6 +193,58 @@ describe('stdioLauncher', () => {
       /^Error: cannot start: .*; stderr: loading \| bad token \[secret:tok\] for https:\/\/example\.test$/,
     );
     expect(String(err)).not.toContain('tok-not-real-1234');
+  });
+});
+
+describe('connector.transport_error (#372)', () => {
+  it('quotes nothing of a stdout line that is not JSON, and replaces values in any other', async () => {
+    const logged: Record<string, unknown>[] = [];
+    // A stdio program that prints its token on stdout, the MCP channel, alone and in JSON.
+    const script =
+      "console.log('tok-canary-372'); console.log(JSON.stringify({ jsonrpc: '2.0', token: 'tok-canary-372' })); setTimeout(() => process.exit(1), 300)";
+    await stdioLauncher
+      .launch(
+        request(manifest({ exec: ['node', '-e', script] }), {
+          log: createLogger({
+            sink: (line) => logged.push(JSON.parse(line) as Record<string, unknown>),
+          }),
+          child: () => ({
+            env: { PATH: process.env.PATH ?? '' },
+            redactions: () => [['tok-canary-372', '[secret:tok]']],
+          }),
+        }),
+      )
+      .catch(() => undefined);
+    const errors = logged.filter((e) => e.msg === 'connector.transport_error');
+    expect(errors.length).toBeGreaterThanOrEqual(1);
+    expect(errors[0]).toMatchObject({
+      error:
+        'a line on stdout is not JSON (stdout carries MCP messages only; a connector logs to stderr)',
+    });
+    expect(JSON.stringify(logged)).not.toMatch(/tok-c/);
+  });
+});
+
+describe('a start error that quotes the program (#372)', () => {
+  it('replaces the values in the error the program answered initialize with', async () => {
+    const script = [
+      "require('readline').createInterface({ input: process.stdin }).on('line', (l) => {",
+      'const id = JSON.parse(l).id;',
+      "console.log(JSON.stringify({ jsonrpc: '2.0', id, error: { code: -32000, message: 'bad token tok-canary-372' } }));",
+      '});',
+    ].join(' ');
+    const err = await stdioLauncher
+      .launch(
+        request(manifest({ exec: ['node', '-e', script] }), {
+          child: () => ({
+            env: { PATH: process.env.PATH ?? '' },
+            redactions: () => [['tok-canary-372', '[secret:tok]']],
+          }),
+        }),
+      )
+      .catch((e: unknown) => e);
+    expect(String(err)).toMatch(/^Error: cannot start: .*bad token \[secret:tok\]/);
+    expect(String(err)).not.toContain('tok-canary');
   });
 });
 

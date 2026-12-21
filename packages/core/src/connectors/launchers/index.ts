@@ -3,8 +3,10 @@ import type { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import type { ConnectorConfig } from '../../config/connector.js';
 import { errorMessage } from '../../errors.js';
 import type { Logger } from '../../log.js';
+import { redact } from '../../secrets/redact.js';
 import type { AcpAgent } from '../acp.js';
-import type { LastLines, OutputLimiter } from '../output.js';
+import type { ConnectorChild } from '../child-env.js';
+import type { LastLines, OutputLimiter, Redactions } from '../output.js';
 
 /**
  * How the supervisor brings a connector up, by its manifest: `stdio` spawns an MCP server
@@ -24,18 +26,16 @@ export function launcherKind(m: ConnectorConfig): LauncherKind {
 /** One start of a connector, as the supervisor asks for it. */
 export interface LaunchRequest {
   readonly manifest: ConnectorConfig;
-  /** The child's whole environment, secrets rendered; throws when one cannot be. */
-  env(): Record<string, string>;
+  /**
+   * The child's whole environment, secrets rendered, and what its output must not show,
+   * from one resolution of its secrets (`connectorChild`); called once per spawn, so a
+   * restart picks up a rotated secret. Throws when a secret cannot be resolved.
+   */
+  child(): ConnectorChild;
   /** Already bound to the connector's name. */
   readonly log: Logger;
   /** A fresh one per process: its streams share the budget of logged lines (#91). */
   outputLimiter(): OutputLimiter;
-  /**
-   * What a start error's stderr tail must not show (`connectorRedactions`), given what
-   * else the spawn ran with (bwrap's own environment); throws when a secret cannot be
-   * resolved.
-   */
-  redactions(extraEnv?: Readonly<Record<string, string>>): readonly (readonly [string, string])[];
   /** Aborting it stops what the launch began; the launch then settles once it has exited. */
   readonly signal: AbortSignal;
   /**
@@ -71,15 +71,24 @@ export interface Launcher {
   launch(req: LaunchRequest): Promise<Launched | undefined>;
 }
 
-/** The argv and environment of a spawned connector; throws the reasons it cannot be. */
-export function childCommand(req: LaunchRequest): {
+/**
+ * The argv and environment of a spawned connector, and what its logged output and start
+ * error must not show: the secrets its manifest names and the values of its environment
+ * and of `extraEnv` (what else the spawn runs with, bwrap's own environment), built once
+ * for this spawn (#372). Throws the reasons it cannot be spawned.
+ */
+export function childCommand(
+  req: LaunchRequest,
+  extraEnv?: Readonly<Record<string, string>>,
+): {
   command: string;
   args: string[];
   env: Record<string, string>;
+  redactions: Redactions;
 } {
-  let env: Record<string, string>;
+  let child: ConnectorChild;
   try {
-    env = req.env();
+    child = req.child();
   } catch (err) {
     throw new Error(`cannot prepare environment: ${errorMessage(err)}`, { cause: err });
   }
@@ -87,7 +96,7 @@ export function childCommand(req: LaunchRequest): {
   if (command === undefined) {
     throw new Error('exec is empty (a built-in connector is not spawned)');
   }
-  return { command, args, env };
+  return { command, args, env: child.env, redactions: child.redactions(extraEnv) };
 }
 
 /** How long a failed start waits for the rest of the program's stderr to be read. */
@@ -97,25 +106,21 @@ const STDERR_SETTLE_MS = 200;
  * The error of a start that failed: `cannot start: <why>`, followed by `; stderr: <the
  * last lines the program wrote to stderr>` when it wrote any (#358), so `oa connector
  * list` names the cause, such as bwrap's message for a sandbox that cannot start. The
- * lines are those the log showed, secret and environment values replaced and the whole
- * cut to `START_ERROR_TAIL_CHARS` (`LastLines`). An aborted start, which the supervisor
- * asked for, and a tail whose values cannot be resolved get none.
+ * lines are those the log showed, secret and environment values already replaced, the
+ * whole cut to `START_ERROR_TAIL_CHARS` (`LastLines`). An aborted start, which the
+ * supervisor asked for, gets none. `<why>` can quote the program too (the error it
+ * answered `initialize` with), so `redactions` are replaced in it (#372).
  */
 export async function startError(
   err: unknown,
   req: LaunchRequest,
   stderr: LastLines,
-  extraEnv?: Readonly<Record<string, string>>,
+  redactions: Redactions,
 ): Promise<Error> {
-  let why = errorMessage(err);
+  let why = redact(errorMessage(err), redactions);
   if (!req.signal.aborted) {
     await stderr.settled(STDERR_SETTLE_MS);
-    let said: string | undefined;
-    try {
-      said = stderr.text(req.redactions(extraEnv));
-    } catch {
-      said = undefined; // a secret gone since the spawn: show nothing rather than guess
-    }
+    const said = stderr.text();
     if (said !== undefined) {
       why += `; stderr: ${said}`;
     }

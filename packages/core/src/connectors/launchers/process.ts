@@ -46,7 +46,7 @@ export const processLauncher: Launcher = {
 };
 
 function start(req: LaunchRequest): Launched {
-  const { command, args, env } = childCommand(req);
+  const { command, args, env, redactions } = childCommand(req);
   const cwd = req.manifest.cwd;
   const child = execa(command, args, {
     ...(cwd === undefined ? {} : { cwd }),
@@ -74,8 +74,8 @@ function start(req: LaunchRequest): Launched {
       (err: unknown) => errorMessage(err),
     );
   const limiter = req.outputLimiter();
-  void pipeLines(child.stdout, 'stdout', req.log, limiter);
-  void pipeLines(child.stderr, 'stderr', req.log, limiter);
+  void pipeLines(child.stdout, 'stdout', req.log, { limiter, redactions });
+  void pipeLines(child.stderr, 'stderr', req.log, { limiter, redactions });
   const launched: Launched = {
     pid: child.pid ?? null,
     client: undefined,

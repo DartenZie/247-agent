@@ -276,7 +276,7 @@ The names worth searching for:
 | `connector.exited`, `connector.failed` | warn, error | a connector stopped or could not start; a restart is scheduled. During a stop, `connector.exited` has `stopping: true` and nothing is restarted |
 | `connector.restart_scheduled` | info | the backoff before the next spawn (`delay_ms`, `restarts`) |
 | `connector.waiting` | info | an operation (`op`), or an agent session or a tool list (`op: null`), waits for the connector to finish starting, as when a run resumes just after the daemon starts |
-| `connector.output` | info | one line of a connector's stderr, or of its stdout for `transport: none` (`stream`, `line`); a line over 2000 characters is cut and has `truncated: true` and its full length in `chars` |
+| `connector.output` | info | one line of a connector's stderr, or of its stdout for `transport: none` (`stream`, `line`), each secret value replaced by `[secret:<name>]` and each value of its environment, but paths and names, by `[env:<NAME>]`; a line over 2000 characters is cut and has `truncated: true` and its full length in `chars` |
 | `connector.output_dropped` | warn | a connector process wrote more than 100 lines in 10 seconds; the rest were not logged (`lines`, `limit`, `window_ms`) |
 | `connector.unhealthy`, `connector.health_failed` | warn, error | a health ping failed; the limit was reached and the connector is respawned |
 | `connector.unit_restart_needed` | warn | a changed manifest of a connector in its own unit needs `systemctl restart` |
