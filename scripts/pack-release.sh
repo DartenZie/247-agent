@@ -21,7 +21,7 @@ sha256() {
 }
 
 # bsdtar (macOS) would otherwise also record Apple xattrs that GNU tar warns about on Linux.
-if tar --version 2> /dev/null | grep -q bsdtar; then
+if [[ $(tar --version 2> /dev/null) == *bsdtar* ]]; then
   tar_flags="--no-xattrs --no-mac-metadata --uid 0 --gid 0 --uname root --gname root"
 else
   tar_flags="--owner=0 --group=0 --numeric-owner"

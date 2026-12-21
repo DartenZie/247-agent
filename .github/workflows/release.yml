@@ -1,8 +1,17 @@
 # Builds the release tarballs and packages on a tag `v<version>` (matching package.json),
 # signs each with the release key and attests its build provenance, and attaches them,
-# with their .sha256 and .sig files, to the GitHub release of that tag. There are no
-# unsigned releases: without the RELEASE_SIGNING_KEY secret the job fails
-# (docs/internal/packaging.md, docs/internal/howto/release.md).
+# with their .sha256 and .sig files, to the GitHub release of that tag. Three jobs:
+#
+#   preflight  fails at once when the RELEASE_SIGNING_KEY secret is empty: there are no
+#              unsigned releases. No checkout, no third-party code, no permissions.
+#   build      per target: npm ci, build, test, the tarball and the packages, uploaded as
+#              the workflow artifact release-<target>. No secret, read-only token.
+#   publish    checks the artifacts against their .sha256 files, signs them, attests them
+#              and publishes the release. No setup-node, no npm ci. Only this job gets the
+#              key and a token that can write.
+#
+# A dependency's install script runs in `build`, where there is no key and no write token
+# (docs/internal/packaging.md, "Signed releases"; docs/internal/howto/release.md).
 name: release
 on:
   push:
@@ -12,11 +21,23 @@ permissions:
   contents: read
 
 jobs:
+  preflight:
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - name: The signing key is set
+        env:
+          RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
+        run: |
+          if [ -z "$RELEASE_SIGNING_KEY" ]; then
+            echo "::error title=No release signing key::The repository secret RELEASE_SIGNING_KEY is not set. Releases are never published unsigned: set it (docs/internal/howto/release.md), then re-run this workflow."
+            exit 1
+          fi
+
   build:
+    needs: preflight
     permissions:
-      contents: write # the release and its assets
-      id-token: write # the OIDC token Sigstore certifies for the provenance attestation
-      attestations: write # store the attestation with the repository
+      contents: read
     strategy:
       matrix:
         include:
@@ -26,16 +47,10 @@ jobs:
             runner: ubuntu-24.04-arm
     runs-on: ${{ matrix.runner }}
     steps:
-      - uses: actions/checkout@v4
-      - name: The signing key is set
-        env:
-          RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
-        run: |
-          if [ -z "$RELEASE_SIGNING_KEY" ]; then
-            echo "::error title=No release signing key::The repository secret RELEASE_SIGNING_KEY is not set. Releases are never published unsigned: set it (docs/internal/howto/release.md), then re-run this workflow."
-            exit 1
-          fi
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version-file: .node-version
           cache: npm
@@ -48,10 +63,52 @@ jobs:
       - run: npm test
       - run: scripts/build-release.sh --target ${{ matrix.target }} --skip-build
       - run: scripts/build-package.sh --target ${{ matrix.target }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-${{ matrix.target }}
+          path: |
+            dist-release/*.tar.gz
+            dist-release/*.deb
+            dist-release/*.rpm
+            dist-release/*.sha256
+          if-no-files-found: error
+          retention-days: 7 # long enough to re-run a failed publish
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # the release and its assets
+      id-token: write # the OIDC token Sigstore certifies for the provenance attestation
+      attestations: write # store the attestation with the repository
+    steps:
+      # The tag's sign-release.sh, packaging/release-signing.pub.pem and the installer
+      # scripts. Nothing is installed: no Node, no node_modules.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: release-*
+          merge-multiple: true
+          path: dist-release
+      # Each artifact must have the .sha256 build wrote and still match it, so an artifact
+      # that changed between the jobs is not signed. Two targets: two of each kind.
+      - name: The artifacts match their checksums
+        run: |
+          cd dist-release
+          for kind in tar.gz deb rpm; do
+            n=$(find . -maxdepth 1 -name "*.$kind" | wc -l)
+            [ "$n" -eq 2 ] || { echo "::error::expected 2 .$kind files, found $n"; exit 1; }
+          done
+          for f in *.tar.gz *.deb *.rpm; do
+            [ -f "$f.sha256" ] || { echo "::error::no checksum for $f"; exit 1; }
+          done
+          sha256sum -c -- *.sha256
       # The key goes to a file only this user can read, outside the workspace, for as long
       # as the signing takes; the script checks every signature against the committed
       # public key, so a secret that is not the release key fails here.
-      - name: Sign the tarball and the packages
+      - name: Sign the tarballs and the packages
         env:
           RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
         run: |
@@ -61,16 +118,15 @@ jobs:
       - name: Remove the signing key
         if: always()
         run: rm -rf "$RUNNER_TEMP/release-signing"
-      - uses: actions/attest-build-provenance@v4
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: |
             dist-release/*.tar.gz
             dist-release/*.deb
             dist-release/*.rpm
-      - name: Installer scripts as release assets (once)
-        if: matrix.target == 'linux-x64'
+      - name: Installer scripts as release assets
         run: cp scripts/install.sh scripts/uninstall.sh dist-release/
-      - uses: softprops/action-gh-release@v2
+      - uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
         with:
           files: |
             dist-release/*.tar.gz

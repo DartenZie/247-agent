@@ -122,10 +122,11 @@ cleanup() {
     "$engine" rm -f "$name" > /dev/null 2>&1 || true
   fi
 }
+# shellcheck disable=SC2154 # rc is assigned in the trap string itself
 trap 'rc=$?; cleanup; [ -n "$result" ] || result="ERROR exit $rc"; finish' EXIT
 
 run_flags=(-d --name "$name" --privileged -v "$cache:/cache")
-if [ $systemd = always ]; then
+if [ "$systemd" = always ]; then
   if [ "$engine" = podman ]; then
     run_flags+=(--systemd=always)
   else
@@ -149,7 +150,7 @@ fi
 
 echo "==> copying the working tree"
 tar_flags=()
-if tar --version 2> /dev/null | grep -q bsdtar; then tar_flags=(--no-xattrs --no-mac-metadata); fi
+if [[ $(tar --version 2> /dev/null) == *bsdtar* ]]; then tar_flags=(--no-xattrs --no-mac-metadata); fi
 git ls-files -z --cached --others --exclude-standard |
   while IFS= read -r -d '' f; do
     # Files only (a deleted tracked file is gone; a nested worktree is listed as a directory).
@@ -187,7 +188,8 @@ step "validate"
 node packages/cli/dist/main.js validate docs/examples/*.yaml docs/examples/connectors.d/*.yaml
 '
 
-if [ $systemd = always ]; then
+if [ "$systemd" = always ]; then
+  # shellcheck disable=SC2016 # expanded by the shell in the container
   in_container ci '
 step "release tarball"
 # As on a host with umask 077 that also checked out and installed under it (issue #211).
@@ -218,6 +220,7 @@ for f in dist-release/*.tar.gz dist-release/*.deb dist-release/*.rpm; do
   openssl dgst -sha256 -verify /home/ci/release-test.pub -signature "$f.sig" "$f"
 done
 '
+  # shellcheck disable=SC2016 # expanded by the shell in the container
   in_container root '
 step "the .deb installs, starts the service and runs the starter task"
 apt-get install -y ./dist-release/247-agent_*_"$(dpkg --print-architecture)".deb

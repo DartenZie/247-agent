@@ -1,0 +1,13 @@
+# Update PRs for the actions pinned by commit in .github/workflows: Dependabot moves the
+# SHA and its version comment together (docs/internal/packaging.md, "CI"). Minor and patch
+# updates come in one weekly PR; a new major version comes in a PR of its own.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      github-actions:
+        patterns: ['*']
+        update-types: [minor, patch]

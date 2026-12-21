@@ -22,6 +22,17 @@ in `test/smoke/lib.mjs`: 0 passed, 1 a check failed, 2 the rig could not start, 
 environment (no engine, or every failure was a provider outage), 130 interrupted. A
 check that throws is a FAIL, never a 2.
 
+## Lint
+
+`npm run lint` is ESLint, Prettier, then `scripts/lint-shell.sh`: shellcheck on the shell
+scripts in `scripts/`, `packaging/scripts/` and `bin/`, and actionlint on
+`.github/workflows/`, which passes every `run:` step to shellcheck. Without shellcheck or
+actionlint on `PATH`, the script skips that tool with a note and the lint still passes.
+CI installs pinned releases of both and sets `OA_REQUIRE_LINT_TOOLS=1`, so a missing
+tool fails there. Before you push a change to a shell script or a workflow, install them
+(`brew install shellcheck actionlint`) and run `npm run lint:shell`. `packaging.md`
+("CI") lists the versions and the rule for a finding.
+
 ## Unit and integration tests
 
 Vitest, `*.test.ts` next to the code, in `packages/**` and `connectors/**`. They never
