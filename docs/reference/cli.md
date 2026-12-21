@@ -293,8 +293,8 @@ For a task with an `event` trigger, `--event` is required and must have a `type`
 event must match the trigger, including its filter. For a `manual` or `cron` task, the
 event is the run's input, as with `oa run --event`: its `type` defaults to
 `manual.input`, and its `payload` is checked against the task's `params`. A `cron` task
-without `--event` gets a `cron.tick` event for the current time, as the scheduler
-publishes it. The event file accepts only the keys `type`, `source` and `payload`.
+without `--event` gets a `cron.tick` event as the scheduler publishes it, for the
+schedule's latest tick: the last one at or before the current time, in the task's `tz`. The event file accepts only the keys `type`, `source` and `payload`.
 
 The stub file has two keys, both optional:
 
