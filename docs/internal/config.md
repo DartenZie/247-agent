@@ -322,8 +322,12 @@ or makes look harmless; every rule below serves that.
 - **What cannot be ordered.** A connector `exec`, any `extra_args` but `--unshare-*`, the
   `secrets` section, a provider `base_url` host, `approvers` and `allowed_chat_ids`
   changes, the webhook's listen address beyond loopback and a route's weaker `verify`,
-  more `emits`, a reference outside the tree or into a runtime path, and an `acp`
-  connector that lost its sandbox are widened. A changed filter, command, prompt, `emit`
+  more `emits`, a reference outside the tree or into a runtime path, an `acp`
+  connector that lost its sandbox, and a tool kind an `acp` manifest's
+  `session.without` no longer names are widened: the policy still refuses that kind,
+  but a call of it the agent makes without asking has run before the check fails the
+  run (`compareSessionWithout`; a kind it now names is narrowed, a changed entry is left
+  to the floor). A changed filter, command, prompt, `emit`
   or `state_updates` is changed with `needs_reading`, which sorts first among the changed
   lines.
 - **Files** (`compareFiles`). Every file the configuration names (prompt, schema, skill,

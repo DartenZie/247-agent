@@ -17,7 +17,7 @@ The files ship with every release in `share/examples/automation-builder/` (in a 
 | `prompts/automation-builder.md` | the agent's rules |
 | `schemas/automation-result.json` | the agent's `RESULT.json`: `done`, or `blocked` with what it needs |
 | `scripts/automation-builder.mjs` | the checks: the gate, the review, the apply |
-| `connectors.d/builder.yaml` | the agent program, in a sandbox that sees only the configuration's git history |
+| `connectors.d/builder.yaml` | the agent program, in a sandbox that sees only the configuration's git history, without its shell and web tools |
 | `agent.yaml` | only there so that `oa validate` checks the example as it ships |
 
 The builder is off until you copy these files into your configuration.
@@ -247,8 +247,10 @@ tasks:
    `events` list names that one type, and it has no `tasks` to start.
 2. **The agent writes.** `automation_build` opens a git worktree of `/etc/247-agent` on a
    new branch `agent/<run_id>` under the agents' `work_dir`, and the agent edits the files
-   there. It runs no commands. Your request reaches it as data in its prompt, never on a
-   command line. Its sandbox shows it the worktree and the repository's history,
+   there. It runs no commands: its task grants no `execute`, and the manifest's
+   [`session.without`](../connectors/agents.md#tools-a-task-does-not-grant) takes Claude
+   Code's shell and web tools away from the session, so not even a read-only `ls` can end
+   the run. Your request reaches it as data in its prompt, never on a command line. Its sandbox shows it the worktree and the repository's history,
    read-only; the live `/etc/247-agent`, the secrets, the database and the socket are out
    of reach, and the chat assistant's tools are not its tools. It reads the
    `247-agent-tasks` skill from the worktree (`.claude/skills/247-agent-tasks`).

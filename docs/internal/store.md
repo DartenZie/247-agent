@@ -216,6 +216,12 @@ so a check and the write that depends on it cannot be split by another turn.
     `conversation_message_ids`. A run that was cancelled, or failed without a delivered
     answer (the chat was down, a crash on its last attempt that recovery failed as
     `interrupted`, a failure the executor recorded without the runner), answers nothing. The caller was absorbed and ends.
+  - `duplicate` with the stored entry: the trigger is a `chat.message` of the conversation
+    whose `message_id` an entry from another event holds, and the run that read or took
+    over that entry is not the caller. Looked up over every entry, so a summary or a reset
+    does not make the message new. The unique `(conversation_id, message_id)` index would
+    never record the trigger, so the caller has nothing to answer; nothing is held, and a
+    holder asking is released ([`chat-action.md`](chat-action.md#a-message-that-arrives-twice)).
   - `busy` with the holder's run id and task: another run that is `queued`, `running` or
     `waiting` holds it.
   - `held` otherwise. `taken_from` names a previous holder that is no longer active or no

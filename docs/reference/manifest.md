@@ -40,6 +40,7 @@ health: { interval: 60s, timeout: 10s, failures: 3 }   # MCP ping; stdio only
 | `config` | The connector's own settings, defined by the connector. Passed to the process as the `OA_CONFIG_JSON` environment variable with secrets rendered. Values may use `${secrets.<name>}` and `${env.<VAR>}` only. Refused on an `acp` connector: configure an agent program through `env`. | `{}` |
 | `env` | Extra environment variables for the process, with the same template rules as `config`. Not for a built-in. | `{}` |
 | `sandbox` | `none`, `bwrap`, or `{ backend: bwrap, ro_binds, rw_binds, extra_args, network }`. Anything but `none` is allowed on `acp` only: every other connector needs the daemon's socket, which the sandbox hides. See below. | none |
+| `session.without` | On `acp` only: per tool kind, extra data for the start of every agent session, sent when the task's `tools` lacks that kind, so the program takes its tools of that kind away. See [Tools a task does not grant](../connectors/agents.md#tools-a-task-does-not-grant). | none |
 | `restart.base` | The wait before the first respawn after a crash. Each further crash doubles it, up to `restart.max`; the count resets once the process has been up for 30 seconds. | `1s` |
 | `restart.max` | The longest wait between respawns. | `60s` |
 | `health.interval` | How often the daemon pings the connector's MCP server. Only on a `stdio` process connector. | none (no checks) |
@@ -60,8 +61,22 @@ sandbox:
   backend: bwrap
   ro_binds: [/var/lib/247-agent/repos/website]
   network: { allow: [api.anthropic.com, registry.npmjs.org] }
+session:
+  without:
+    execute: { claudeCode: { options: { disallowedTools: [Bash, Monitor] } } }
+    fetch: { claudeCode: { options: { disallowedTools: [WebFetch, WebSearch] } } }
 restart: { base: 1s, max: 60s }
 ```
+
+### `session.without`
+
+A key is an ACP tool kind, one of those a task's `tools` lists: `read`, `edit`,
+`delete`, `move`, `search`, `execute`, `think`, `fetch`, `switch_mode`, `other`. Its
+value is an object the daemon adds to the `_meta` of the program's `session/new`
+request for every task whose `tools` lacks that kind. When a task lacks several kinds,
+their objects are merged: objects key by key, lists joined without repeats. The values
+are sent as written, with no templates. What a key means is up to the program; the ones
+above are Claude Code's.
 
 ### Sandbox forms
 
@@ -195,6 +210,8 @@ the service starts, so connectors and pollers both need `systemctl restart 247-a
   `managed_by: systemd`.
 - `transport: none` serves no `ops`. An `acp` connector has empty `ops` and `emits`,
   no `config`, and is not `managed_by: systemd`.
+- `session` is only on an `acp` connector; every `session.without` key is a tool kind
+  and every value an object; no two entries set the same key to different values.
 - `health` is only on a `stdio` process connector.
 - `socket` is only with `managed_by: systemd` and `transport: stdio`, and is absolute.
 - A `sandbox` with a backend other than `none` is only on an `acp` connector;

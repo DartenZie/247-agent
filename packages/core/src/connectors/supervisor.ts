@@ -28,6 +28,7 @@ import type { Logger } from '../log.js';
 import { Metrics } from '../metrics.js';
 import type { SecretsBackend } from '../secrets/secrets.js';
 import type { JsonValue } from '../store/types.js';
+import { withoutMeta } from './acp-meta.js';
 import type { AgentInfo, AgentSession } from './acp-types.js';
 import { connectorBaseEnv, connectorChildEnv, sandboxOf } from './child-env.js';
 import { AcpLauncher } from './launchers/acp.js';
@@ -365,11 +366,13 @@ export class ConnectorSupervisor implements ConnectorClients, AgentClients, Conn
   /**
    * Opens a session on an acp agent. With `tools` (the action's `mcp_servers`), a tool
    * bridge is opened for the session under `<work_dir>/.mcp` and offered to the agent as
-   * its MCP servers; it closes with the session.
+   * its MCP servers; it closes with the session. With `granted` (the action's `tools`),
+   * the manifest's `session.without` entries of the other kinds go as `session/new`'s
+   * `_meta`, which takes those tools away.
    */
   async open(connector: string, opts: AgentOpenOptions): Promise<AgentSession> {
     this.agentOf(connector);
-    const { tools = [], ...session } = opts;
+    const { tools = [], granted, ...rest } = opts;
     // A run resumed at a start opens its session while the connectors are still starting
     // (#348): wait for those starts, within the run's signal and `startWaitMs`.
     await Promise.all(
@@ -382,6 +385,15 @@ export class ConnectorSupervisor implements ConnectorClients, AgentClients, Conn
     if (acp === undefined || m.state !== 'up') {
       throw this.down(connector);
     }
+    // Read at open, so a reloaded manifest's `session.without` applies from the next run.
+    const taken =
+      granted === undefined
+        ? { meta: undefined, kinds: [] }
+        : withoutMeta(m.manifest.session?.without, granted);
+    const session =
+      taken.meta === undefined
+        ? rest
+        : { ...rest, without: { meta: taken.meta, kinds: taken.kinds } };
     if (tools.length === 0) {
       return acp.openSession(session);
     }

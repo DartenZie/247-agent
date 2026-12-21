@@ -1,7 +1,12 @@
 import type { ChatAnswerPort } from '../bus/chat-answer.js';
 import type { ChatControlPort } from '../bus/chat-control.js';
 import type { TaskConfig } from '../config/schema.js';
-import type { AgentInfo, AgentSession, AgentSessionOptions } from '../connectors/acp-types.js';
+import type {
+  AgentInfo,
+  AgentSession,
+  AgentSessionOptions,
+  ToolKind,
+} from '../connectors/acp-types.js';
 import type { ToolGrant } from '../connectors/mcp-bridge.js';
 import type { InspectPort } from '../executor/inspect-port.js';
 import { renderText, renderValue, type TemplateScope } from '../expr/template.js';
@@ -34,6 +39,11 @@ export interface ConnectorClients {
 export interface AgentOpenOptions extends AgentSessionOptions {
   /** `mcp_servers`: `stdio` connectors served to the session through the tool bridge (§6). */
   tools?: readonly ToolGrant[] | undefined;
+  /**
+   * The task's `tools`: the session is opened without the tools of each other kind that
+   * the manifest's `session.without` names. Unset: every kind is granted.
+   */
+  granted?: readonly ToolKind[] | undefined;
 }
 
 /**

@@ -13,13 +13,14 @@ or `connectors/mcp-bridge.ts`. The user-facing page is
 |---|---|
 | `actions/agent.ts` | the runner: workspace, session, the turn loop, limits, result, gates |
 | `actions/agent-config.ts` | the action schema and `defaults.agent` (`max_tool_calls` 40, `budget`, `connector`, `work_dir`) |
-| `actions/agent-policy.ts` | `decidePermission()` and the after-the-fact judgement, pure functions |
+| `actions/agent-policy.ts` | `decidePermission()`, the after-the-fact judgement and `policyInstructions()`, pure functions |
 | `actions/agent-workspace.ts` | create, remove and sweep workspaces |
 | `actions/agent-result.ts` | the result contract text and reading/validating `RESULT.json` (zod's `fromJSONSchema` for `result.schema`) |
 | `actions/agent-session-config.ts` | `model` and `effort` as ACP config options |
 | `actions/agent-transcript.ts` | the transcript writer |
 | `connectors/acp.ts` | the ACP client, the only file importing `@agentclientprotocol/sdk` |
 | `connectors/acp-types.ts` | the runner-facing session types and normalised updates |
+| `connectors/acp-meta.ts` | `session.without`: the `_meta` merge and the conflict check |
 | `connectors/mcp-bridge.ts` | connector ops as agent tools |
 | `connectors/supervisor.ts` | supervises the agent program, opens sessions (`AgentClients`), opens a bridge per session |
 | `connectors/launchers/acp.ts` | spawns the agent program, in bwrap when the manifest says so |
@@ -34,11 +35,12 @@ tool calls). Per run the runner:
 1. `ctx.llm.checkBudget({maxUsd})` once per attempt, before anything is created, and
    again before the nudge turn.
 2. Creates the workspace (below) and opens a session with the workspace as `cwd`,
-   plus the tool bridge when `mcp_servers` is set.
+   plus the tool bridge when `mcp_servers` is set, and the `_meta` of the tool kinds
+   the task does not grant (below).
 3. Applies `model` then `effort` (below).
 4. Sends one `session/prompt`: `system_file` text, the rendered `prompt`, the
-   previous attempt's failure when `run.attempt > 1`, and the result contract, joined
-   by blank lines in that order.
+   previous attempt's failure when `run.attempt > 1`, the policy statement
+   (`policyInstructions`) and the result contract, joined by blank lines in that order.
 5. Consumes `session/update` notifications as normalised updates (`acp-types.ts`:
    `text`, `thought`, `tool_call`, `tool_call_update`, `usage`, `other`) and answers
    `session/request_permission` from the policy.
@@ -56,6 +58,30 @@ which keeps the message of the error it wraps and carries `processLost`: during 
 executor gives the attempt back instead of failing it, as for a killed `post` gate
 ([`architecture.md`](architecture.md)). The agent runs the model with its own key from the manifest's
 `env`; the core never talks to a provider for an `agent` action.
+
+## Tools the task does not grant
+
+The runner passes the task's `tools` to `AgentClients.open` as `granted`; the supervisor
+takes the current manifest's `session.without` and `withoutMeta` (`acp-meta.ts`) merges
+the entry of every kind not granted, in `TOOL_KINDS` order: objects key by key, arrays
+concatenated without the items already there (compared as JSON), an equal scalar kept,
+anything else a conflict, which `oa validate` refuses up front (`withoutConflict` merges
+all entries at once, so no subset can conflict). The result is the `_meta` of
+`session/new`; no applicable entry sends no `_meta`. `agent.session_opened` logs the
+kinds taken away as `without` (`null` when none), kinds only, so the line stays bounded.
+The core names no agent program: what a key does is the program's. claude-agent-acp
+(checked in 0.80.0 and 0.118.1, `acp-agent.js` / `v1/acp-agent.js`) spreads
+`_meta.claudeCode.options` into the Claude Agent SDK options and concatenates its
+`disallowedTools` with its own, and the SDK removes those tools from the model's context;
+its `execute` tools are `Bash` (and `PowerShell` on Windows), with `Monitor` running a
+command in the background (reported as `other`), its `fetch` tools `WebFetch` and
+`WebSearch`. codex-acp 1.12.0 reads only `additionalRoots` from that `_meta`, and
+opencode 1.18.34 none of it, so their manifests carry no `session.without`.
+
+The policy statement, `policyInstructions`, names the granted kinds and either the
+`bash_allow` entries (when `execute` is granted; with `unasked_execute: sandboxed`, as
+what a command that asks must start with) or that running any command, even a read-only
+one, ends the run. It is guidance: the policy below is the boundary.
 
 ## Model and effort
 
@@ -118,9 +144,11 @@ kind and paths, for an agent whose own sandbox confines the command (codex-acp p
 the workspace-write sandbox regardless of `sandbox_mode`; pair it with
 `approval_policy: on-request`, never `never` or `danger-full-access`). A violation
 logs `agent.policy_violation`, cancels the session, and fails the run with
-`NonRetryableError`, so a result produced outside the policy never routes. What the
-agent did not report cannot be judged, and the tool already ran: the check catches a
-step outside the policy, prevention is the program's sandbox.
+`NonRetryableError`, so a result produced outside the policy never routes, however
+harmless the call (an `ls` in a task without `execute`, #345). What the agent did not
+report cannot be judged, and the tool already ran: the check catches a step outside the
+policy, prevention is the program's: `session.without` takes away the tools of the kinds
+the task does not grant (above), and the sandbox confines the rest.
 
 ## Connector ops as tools: the bridge
 
@@ -207,9 +235,10 @@ deploy anything". After turn 1 the runner reads it. Only a **missing** file
 (`ENOENT`/`ENOTDIR`, including a missing parent directory) gets one nudge turn in the
 same session ("You have not written RESULT.json. Write it now and do nothing else."
 plus the contract); a file that exists but is not JSON, lacks `status` or `summary`, or
-fails the schema fails the attempt at once. The JSON parse error gives only the
-position, never the text. A path that is not a regular file with one link, or whose
-real directory is not inside the real workspace, also fails the attempt. The reader
+fails the schema fails the attempt at once. The JSON parse error gives only the line
+and column, never the text (`parseJsonText`, [`security.md`](security.md#secrets)). A
+path that is not a regular file with one link, or whose real directory is not inside
+the real workspace, also fails the attempt. The reader
 opens it with `O_NOFOLLOW | O_NONBLOCK`, checks `fstat`, then resolves the directory
 again and requires the same `dev`/`ino` there, so a planted symlink, hard link, FIFO or
 a directory swapped during the open is refused before any content is read. A file
@@ -282,15 +311,19 @@ rows go with the run when retention deletes it.
 
 `actions/agent*.test.ts` and `integration.agent.test.ts` run against
 `packages/core/test/fixtures/fake-acp.ts`, a real ACP agent process scripted by
-markers in the prompt, never a model; `test/smoke/acp/` runs the same action against
-real agents ([`testing.md`](testing.md)).
+markers in the prompt, never a model; `integration.agent-without.test.ts` runs the
+#345 scenario on it (the fake honours `_meta.claudeCode.options.disallowedTools` as
+claude-agent-acp does); `test/smoke/acp/` runs the same action against real agents
+([`testing.md`](testing.md)).
 
 ## Invariants a change must keep
 
 - Every permission request is judged against `tools`, `bash_allow` and the workspace,
   per call; `allow_always` is never granted; `mode` is never exposed.
 - Every reported tool call is judged after the fact; a violation cancels and fails
-  non-retryably.
+  non-retryably, whatever `session.without` took away.
+- `session.without` and the policy statement only take away or describe; neither grants
+  anything the policy would refuse.
 - Every turn is ledgered through `ctx.llm.record`; a turn with nothing to price fails.
 - The agent gets a workspace, a bridge socket and a token, never the daemon's socket,
   a connector's secrets or a deploy credential.

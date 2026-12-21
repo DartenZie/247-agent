@@ -718,6 +718,43 @@ function compareChatAccess(a: ConnectorConfig, b: ConnectorConfig): ChangeDraft[
   }));
 }
 
+/**
+ * An acp manifest's `session.without` by kind. A kind no longer taken away is widened: the
+ * policy still refuses the agent's tools of that kind, but one it runs without asking has
+ * run before the after-the-fact check fails the run. A changed entry is left to the floor.
+ */
+function compareSessionWithout(a: ConnectorConfig, b: ConnectorConfig): ChangeDraft[] {
+  const kindsA = Object.keys(a.session?.without ?? {});
+  const kindsB = Object.keys(b.session?.without ?? {});
+  const line = (level: ChangeLevel, kind: string, message: string): ChangeDraft => ({
+    level,
+    kind: 'connector.session',
+    shows: [`session.without.${kind}`],
+    message: `session.without: ${message}`,
+    items: [kind],
+  });
+  return [
+    ...kindsA
+      .filter((k) => !kindsB.includes(k))
+      .map((k) =>
+        line(
+          'widened',
+          k,
+          `no longer takes ${quote(k)} tools away from a task that does not grant them; the policy still refuses them, but a call the agent makes without asking runs before the run fails`,
+        ),
+      ),
+    ...kindsB
+      .filter((k) => !kindsA.includes(k))
+      .map((k) =>
+        line(
+          'narrowed',
+          k,
+          `now takes ${quote(k)} tools away from a task that does not grant them`,
+        ),
+      ),
+  ];
+}
+
 function compareConnectors(
   o: ConfigTree,
   n: ConfigTree,
@@ -835,6 +872,7 @@ function compareConnectors(
     lines.push(
       ...compareSandbox('sandbox', ca.sandbox ?? none, cb.sandbox ?? none, 'connector.sandbox'),
     );
+    lines.push(...compareSessionWithout(ca, cb));
     lines.push(
       ...floorLines(
         leaves,

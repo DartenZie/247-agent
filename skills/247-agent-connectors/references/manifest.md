@@ -63,6 +63,10 @@ sandbox:                                                       # run it in bubbl
   backend: bwrap
   ro_binds: [/var/lib/247-agent/repos/site]
   network: { allow: [api.anthropic.com, registry.npmjs.org] }  # nothing else is reachable
+session:                                                       # tools taken away per run (acp only)
+  without:
+    execute: { claudeCode: { options: { disallowedTools: [Bash, Monitor] } } }
+    fetch: { claudeCode: { options: { disallowedTools: [WebFetch, WebSearch] } } }
 ```
 
 `agent` actions name it with `connector: claude` and open one ACP session per run (the
@@ -73,6 +77,15 @@ restart` to re-read a key rotated in the `file` backend (`systemctl restart 247-
 `env` or `LoadCredential=`), stderr as `connector.output`; `oa connector list`
 shows `acp` as its transport, `sandbox=bwrap` when sandboxed and `net=allowlist` (or
 `net=none`) when the sandbox restricts the network.
+
+`session.without` maps an ACP tool kind to extra `_meta` for `session/new`: a run whose
+task's `tools` lacks that kind gets the entry (several kinds merge: objects key by key,
+lists joined without repeats; two entries that set one key to different values fail `oa
+validate`). For claude-agent-acp, `claudeCode.options.disallowedTools` removes those
+Claude Code tools from the session, so a task without `execute` never runs a read-only
+command, which Claude Code runs without asking and the after-the-fact check would fail
+the run on. `agent.session_opened` logs the kinds taken away (`without`). codex-acp and
+opencode read no such key: leave it out of their manifests.
 
 `sandbox` takes the same forms as on a `shell` action (`bwrap` or `{ backend: bwrap,
 ro_binds, rw_binds, extra_args }`), plus `network`, and is the trust boundary `docs/internal/security.md` asks for:

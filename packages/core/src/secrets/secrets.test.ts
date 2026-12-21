@@ -50,6 +50,29 @@ describe('secrets backends', () => {
     expect(() => gone.resolve(['x'])).toThrow(/cannot read secrets file/);
   });
 
+  it('file: names the line and column of a syntax error, never the file content (#341)', () => {
+    const canary = 'canary-value-123';
+    writeFileSync(join(dir, 'secrets.yaml'), `api_key: ${canary}: [oops\n`, { mode: 0o600 });
+    const b = createSecretsBackend(
+      SecretsConfig.parse({ backend: 'file', path: 'secrets.yaml' }),
+      dir,
+    );
+    let err: unknown;
+    try {
+      b.resolve(['api_key']);
+    } catch (e) {
+      err = e;
+    }
+    expect(err).toBeInstanceOf(SecretError);
+    expect((err as Error).message).toMatch(
+      /^cannot read secrets file .*secrets\.yaml: YAML syntax error at line 1, column 10: /,
+    );
+    expect(
+      [(err as Error).message, (err as Error).stack, JSON.stringify(err)].join(),
+    ).not.toContain(canary);
+    expect((err as Error).cause).toBeUndefined();
+  });
+
   it.skipIf(process.platform === 'win32')('file: refuses a file readable by others', () => {
     writeFileSync(join(dir, 'secrets.yaml'), 'ftp_pass: one\n');
     const b = createSecretsBackend(

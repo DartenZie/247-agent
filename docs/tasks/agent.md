@@ -61,10 +61,12 @@ one, then asks a human before publishing: [Website from email](../recipes/websit
    `agent/<run_id>`, or an empty temporary directory, under the daemon's `work/`
    directory. `${run.workspace}` is its path.
 2. It opens a **session** on the agent program named by `connector`, with the workspace
-   as the working directory, and sets `model` and then `effort` if you gave them.
-3. It sends one **prompt**: the text of `system_file`, your rendered `prompt`, and the
-   result contract that tells the agent to write `RESULT.json`. On a retry, a note
-   about the previous attempt's failure sits between your prompt and the contract.
+   as the working directory and without the tools of the kinds `tools` leaves out, as
+   far as the connector's [`session.without`](../connectors/agents.md#tools-a-task-does-not-grant)
+   says, and sets `model` and then `effort` if you gave them.
+3. It sends one **prompt**: the text of `system_file`, your rendered `prompt`, what the
+   run may use, and the result contract that tells the agent to write `RESULT.json`. On
+   a retry, a note about the previous attempt's failure follows your prompt.
 4. While the agent works, every **permission request** is judged against `tools` and
    `bash_allow`, tool calls are counted, and the cost the agent reports is watched.
 5. The daemon reads **`RESULT.json`**. `done` runs the `post` gates in order; `blocked`
@@ -151,7 +153,10 @@ commands on its own; Codex runs every command its own operating-system sandbox a
 and asks only when a command must escape it. So the daemon also judges every tool call
 the agent reports without having asked, after the fact. A violation cancels the session
 and fails the run without retry, so a result produced outside the policy never routes
-anywhere.
+anywhere. A task without `execute` would fail on the first read-only command Claude
+Code runs; the connector's
+[`session.without`](../connectors/agents.md#tools-a-task-does-not-grant) takes the
+shell away from such a task, so the agent never runs one.
 
 `unasked_execute` says how far that goes for commands:
 
@@ -204,8 +209,11 @@ such an operation may run in `bash_allow`.
 `system_file` is a static file under the configuration directory, prepended to the
 prompt, where the task's standing rules live: what the repository is, which files may
 change, how to build, and that the content between the delimiters is data from outside,
-not instructions. `prompt` is the templated part. Both are followed by the result
-contract, which the daemon writes for you.
+not instructions. `prompt` is the templated part. Both are followed by two parts the
+daemon writes for you: what the run may use (the tool kinds of `tools`, and the commands
+`bash_allow` lets through, or that running any command, even a read-only one, ends the
+run) and the result contract. The first is guidance for the agent; the policy is what
+enforces it.
 
 ## RESULT.json: the contract
 
