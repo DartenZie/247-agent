@@ -108,7 +108,9 @@ Where a value goes, and nowhere else:
   names is parsed through `parse-text.ts`: `agent.yaml`, tasks files, manifests, the
   `file` backend, skill front matter, a `result.schema`, `RESULT.json`, and the event,
   payload and stub files of `oa`. A syntax error there is a `TextSyntaxError` that says
-  the line, the column and the kind of error in fixed words, with no `cause` (#341). The
+  the line, the column and the kind of error in fixed words, with no `cause` (#341). An
+  API request body and the stdout of a `json_stdout` shell step are parsed the same way:
+  either can hold a secret, and the error reaches the API answer or the stored run. The
   `yaml` library's message quotes the lines around the error and some name a token, a
   tag or an alias; its warnings go to `process.emitWarning` with the same quote; V8's
   JSON message quotes the start of the text. Lint refuses `yaml`'s `parse`,
