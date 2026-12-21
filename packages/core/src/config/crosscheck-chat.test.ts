@@ -148,7 +148,7 @@ describe('chatConfirmWarnings (#320)', () => {
         action: shell,
         emit: [{ type: 'deploy.requested' }],
       },
-      { name: 'deploy', trigger: { kind: 'event', type_any: ['deploy.requested'] }, action: shell },
+      { name: 'deploy', trigger: { kind: 'event', type: ['deploy.requested'] }, action: shell },
       // An event chat may publish (ops.*) starts it: emit_event refuses that event.
       { name: 'wipe', trigger: { kind: 'event', type: 'ops.wipe' }, action: shell },
       // chat: false closes every path, so neither warning is about it.
@@ -265,7 +265,7 @@ describe('chatEventTurnWarnings', () => {
     const t = parse({
       trigger: {
         kind: 'event',
-        type_any: ['chat.message', 'task.*.failed'],
+        type: ['chat.message', 'task.*.failed'],
         filter: "!starts_with(payload.text, '/')",
       },
     });
@@ -280,7 +280,7 @@ describe('chatEventTurnWarnings', () => {
     const guarded = parse({
       trigger: {
         kind: 'event',
-        type_any: ['chat.message', 'task.*.failed'],
+        type: ['chat.message', 'task.*.failed'],
         filter: "type != 'chat.message' || !starts_with(payload.text, '/')",
       },
     });
@@ -297,7 +297,7 @@ describe('chatEventTurnWarnings', () => {
     ]);
     const told = parse({
       action: { tasks: ['deploy'] },
-      trigger: { kind: 'event', type_any: ['chat.message', 'task.deploy.failed'] },
+      trigger: { kind: 'event', type: ['chat.message', 'task.deploy.failed'] },
     });
     expect(chatEventTurnWarnings(told, told)).toEqual([]);
   });

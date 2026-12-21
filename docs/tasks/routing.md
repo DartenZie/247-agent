@@ -34,7 +34,7 @@ And listen on `task.*.failed` once, in a task that tells you:
 
 ```yaml
 - name: notify
-  trigger: { kind: event, type_any: ["task.*.failed", budget.exceeded] }
+  trigger: { kind: event, type: ["task.*.failed", budget.exceeded] }
   action:
     kind: connector
     connector: chat

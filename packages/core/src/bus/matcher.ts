@@ -90,7 +90,7 @@ export function compileTask(task: TaskConfig): CompiledTask {
   let typeMatchers: TypeMatcher[] = [];
   let filter: { compiled: Filter; source: string } | undefined;
   if (trigger.kind === 'event') {
-    const patterns = trigger.type !== undefined ? [trigger.type] : (trigger.type_any ?? []);
+    const patterns = trigger.type;
     typeMatchers = patterns.map(compileTypePattern);
     wants = `wants ${patterns.join(' or ')}`;
     filter =
@@ -198,8 +198,7 @@ export function labelledEventTypes(config: CompiledConfig): ReadonlySet<string> 
     types.add(`task.${name}.failed`);
     types.add(`task.${name}.cancelled`);
     if (task.trigger.kind === 'event') {
-      add(task.trigger.type);
-      task.trigger.type_any?.forEach(add);
+      task.trigger.type.forEach(add);
     }
     const { action } = task;
     const steps = action.kind === 'sequence' ? action.steps : [action];

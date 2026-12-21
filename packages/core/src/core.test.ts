@@ -252,6 +252,38 @@ describe('createCore with the reference workflow', () => {
     ]);
   });
 
+  it('logs each older field name once per load, and runs the task as under the new name', async () => {
+    const file = join(dir, 'tasks.yaml');
+    writeFileSync(
+      file,
+      [
+        'tasks:',
+        '  - name: old',
+        '    trigger:',
+        '      kind: event',
+        '      type_any: [a.b, c.d]',
+        '    action: { kind: shell, cmd: ["true"] }',
+      ].join('\n'),
+    );
+    const warning: unknown = expect.objectContaining({
+      level: 'warn',
+      msg: 'core.config_warning',
+      task: 'old',
+      file,
+      path: 'tasks[0].trigger.type_any',
+      line: 5,
+      warning: '"type_any" is an older name of "type" and is still read; write "type" instead',
+    });
+    expect((await core.reload()).ok).toBe(true);
+    expect(lines.filter((l) => l.msg === 'core.config_warning')).toEqual([warning]);
+    expect(core.config().byName.get('old')?.config.trigger).toEqual({
+      kind: 'event',
+      type: ['a.b', 'c.d'],
+    });
+    expect((await core.reload()).ok).toBe(true);
+    expect(lines.filter((l) => l.msg === 'core.config_warning')).toEqual([warning, warning]);
+  });
+
   it('logs a warning for an agent granted a connector whose manifest has no ops', async () => {
     const file = join(dir, 'agent-tasks.yaml');
     writeFileSync(
@@ -335,11 +367,11 @@ describe('createCore with the reference workflow', () => {
       connector: () => Promise.resolve(null),
       // A fresh worktree from `main` already has a pushed change: nothing to commit.
       agent: async (action, ctx) => {
-        for (const gate of (action as { post?: { shell: string[] }[] }).post ?? []) {
-          if (gate.shell.includes('commit') && main.changed) {
+        for (const gate of (action as { post?: { cmd: string[] }[] }).post ?? []) {
+          if (gate.cmd.includes('commit') && main.changed) {
             throw new Error('post[1] (git commit) failed: nothing to commit');
           }
-          if (isPush(gate.shell)) {
+          if (isPush(gate.cmd)) {
             await push(ctx);
           }
         }

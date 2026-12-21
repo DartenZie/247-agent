@@ -22,7 +22,7 @@ import { NonRetryableError } from './types.js';
  * workspace. `status` is the deterministic outcome downstream `emit` rules route on:
  * `done` (the change is in the workspace; `post` gates run) or `blocked` (it could not be
  * done and `summary` says what is missing; gates are skipped, the run still succeeds).
- * A task's `result.schema` adds its own fields on top.
+ * A task's `output_schema` adds its own fields on top.
  */
 export const BaselineResult = z.looseObject({
   status: z.enum(['done', 'blocked']),
@@ -71,7 +71,7 @@ function schemaValidator(schema: Record<string, unknown>): z.ZodType {
       v = z.fromJSONSchema(schema);
     } catch (err) {
       throw new NonRetryableError(
-        `result.schema is not a usable JSON Schema: ${errorMessage(err)}`,
+        `output_schema is not a usable JSON Schema: ${errorMessage(err)}`,
       );
     }
     compiled.set(key, v);
@@ -195,7 +195,7 @@ export function readAgentResult(
       return {
         ok: false,
         missing: false,
-        error: `${relative} does not match result.schema: ${firstIssue(r.error)}`,
+        error: `${relative} does not match output_schema: ${firstIssue(r.error)}`,
       };
     }
   }

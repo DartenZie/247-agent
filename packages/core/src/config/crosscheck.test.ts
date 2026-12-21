@@ -51,7 +51,7 @@ const task = (action: Record<string, unknown>) =>
   Task.parse({
     name: 'a',
     trigger: { kind: 'manual' },
-    action: { kind: 'llm', input: 'x', ...action },
+    action: { kind: 'llm', prompt: 'x', ...action },
   });
 
 const shell = Task.parse({
@@ -128,7 +128,47 @@ describe('checkLlmTasks', () => {
     );
   });
 
-  it('refuses a system_file or result schema that is one of the protected paths', () => {
+  it('checks an output_schema file of an llm and an agent action', () => {
+    mkdirSync(join(dir, 'schemas'), { recursive: true });
+    writeFileSync(join(dir, 'schemas', 'ok.json'), '{"type":"object"}');
+    writeFileSync(join(dir, 'schemas', 'any.json'), '{"required":["x"]}');
+    writeFileSync(join(dir, 'schemas', 'list.json'), '[]');
+    writeFileSync(join(dir, 'schemas', 'bad.json'), '{');
+    const agent = (output_schema: unknown) =>
+      Task.parse({
+        name: 'g',
+        trigger: { kind: 'manual' },
+        action: {
+          kind: 'agent',
+          workspace: { kind: 'temp' },
+          tools: ['read'],
+          prompt: 'x',
+          output_schema,
+        },
+      });
+    const messages = (t: ReturnType<typeof task>): string[] =>
+      checkLlmTasks([t], ctx()).map((i) => `${i.path}: ${i.message}`);
+    expect(messages(task({ output_schema: 'schemas/ok.json' }))).toEqual([]);
+    expect(messages(task({ output_schema: { type: 'object' } }))).toEqual([]);
+    expect(messages(agent('schemas/any.json'))).toEqual([]);
+    expect(messages(agent({ required: ['x'] }))).toEqual([]);
+    expect(messages(task({ output_schema: 'schemas/any.json' }))).toEqual([
+      'tasks[0].action.output_schema: output_schema schemas/any.json must be a JSON Schema with "type": "object"',
+    ]);
+    expect(messages(agent('schemas/list.json'))).toEqual([
+      'tasks[0].action.output_schema: output_schema schemas/list.json must be a JSON Schema object',
+    ]);
+    expect(messages(agent('schemas/bad.json'))).toEqual([
+      expect.stringMatching(
+        /^tasks\[0\]\.action\.output_schema: output_schema schemas\/bad\.json: JSON syntax error/,
+      ),
+    ]);
+    expect(messages(task({ output_schema: 'schemas/none.json' }))).toEqual([
+      expect.stringMatching(/^tasks\[0\]\.action\.output_schema: output_schema not found/),
+    ]);
+  });
+
+  it('refuses a system_file or output_schema file that is one of the protected paths', () => {
     writeFileSync(join(dir, 'keys.yml'), 'k: v\n');
     symlinkSync('../keys.yml', join(dir, 'prompts', 'link.md'));
     mkdirSync(join(dir, 'work'));
@@ -163,8 +203,8 @@ describe('checkLlmTasks', () => {
     expect(messages(task({ system_file: 'work/p.md' }))).toEqual([
       expect.stringMatching(/system_file: .*lies inside the agent work directory/),
     ]);
-    expect(messages(agent({ result: { schema: 'keys.yml' } }))).toEqual([
-      expect.stringMatching(/result\.schema: .*is the secrets file/),
+    expect(messages(agent({ output_schema: 'keys.yml' }))).toEqual([
+      expect.stringMatching(/output_schema: .*is the secrets file/),
     ]);
     expect(messages(task({ system_file: 'prompts/p.md' }))).toEqual([]);
   });
@@ -385,7 +425,7 @@ describe('sentEventWarnings', () => {
   it('warns about a wildcard trigger that matches chat.sent while emit_sent is on', () => {
     const tasks = [
       on('all_chat', { type: 'chat.*' }),
-      on('any_sent', { type_any: ['email.received', '*.sent'] }),
+      on('any_sent', { type: ['email.received', '*.sent'] }),
       on('exact', { type: 'chat.sent' }),
       on('messages', { type: 'chat.message' }),
       on('other', { type: 'email.*' }),
@@ -401,7 +441,7 @@ describe('sentEventWarnings', () => {
           'task again, and neither limits.max_event_depth nor limits.max_runs_per_chain ' +
           'stops that; list the types the task needs instead of the wildcard',
       },
-      expect.objectContaining({ path: 'tasks[1].trigger.type_any[1]', task: 'any_sent' }),
+      expect.objectContaining({ path: 'tasks[1].trigger.type[1]', task: 'any_sent' }),
     ]);
   });
 
@@ -739,12 +779,12 @@ describe('model steps inside a sequence', () => {
     });
 
   it('checks llm and decide steps like top-level actions, at the step path', () => {
-    expect(checkLlmTasks([sequence({ kind: 'llm', input: 'x' })], ctx())).toEqual([]);
+    expect(checkLlmTasks([sequence({ kind: 'llm', prompt: 'x' })], ctx())).toEqual([]);
     expect(
       checkLlmTasks(
         [
           sequence(
-            { kind: 'llm', input: 'x', model: 'claude-9' },
+            { kind: 'llm', prompt: 'x', model: 'claude-9' },
             {
               kind: 'decide',
               provider: 'anthropic',

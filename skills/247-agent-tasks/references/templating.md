@@ -5,14 +5,14 @@ Two different things look alike; mixing them up is the most common config bug.
 | Where | Syntax | Evaluated as |
 |---|---|---|
 | Any value in `action`, `emit[].payload`, `emit[].dedup_key`, `emit[].each`, `state_updates`, `wait.for.filter` (rendered first) | `${ <JMESPath> }` | template over the scope below |
-| `trigger.filter`, `emit[].when`, sequence step `when` | bare JMESPath, no `${…}` | truthiness decides |
+| `trigger.filter`, `emit[].when`, sequence step `when`, a `post` gate's `when` | bare JMESPath, no `${…}` | truthiness decides |
 
 ## Scope
 
 | Name | What it is | Available in |
 |---|---|---|
 | `event` | The trigger event (`event.type`, `event.payload`, `event.correlation_id`, `event.id`, `event.source`). For `oa run --event f.json` the given event, under the `manual.run` event's ids | everywhere |
-| `result` | The action's result | `emit`, `state_updates` only |
+| `result` | The action's result | `emit`, `state_updates` and an agent's `post` gates |
 | `state` | KV snapshot at run start: `state.<namespace>.<key>` | everywhere |
 | `secrets` | Secret values, only as `secrets.<name>` | `action` only, never a `wait` `for.filter` |
 | `env` | The daemon's environment (minus the secrets backend's variables) | everywhere |
@@ -20,8 +20,20 @@ Two different things look alike; mixing them up is the most common config bug.
 | `item` | Current element of an `emit[].each` fan-out | that emit rule |
 | `steps` | Earlier step results in a `sequence` (`steps[0]`, `null` if skipped) | later steps only; `emit` and `state_updates` read `result.steps` |
 
-Trigger `filter` sees the **whole event** (`payload.from`, `type`, `source`), not the
-scope above. `emit.when` sees `{event, result, state, env, run}`.
+What each field is evaluated over:
+
+| Field | Evaluated over | Names at the top |
+|---|---|---|
+| `trigger.filter`, the bare part of `wait.for.filter` | the incoming event itself | `id`, `type`, `source`, `ts`, `correlation_id`, `parent_id`, `dedup_key`, `depth`, `origin`, `payload` |
+| `${…}` in `action` (a `wait.for.filter`'s templates too) | the run | `event`, `state`, `secrets`, `env`, `run`; `steps` inside a `sequence` |
+| sequence step `when` | the run and earlier steps | as above, with `steps` |
+| agent `post` gate `when` and its `${…}` | the run and the agent's result | as above, plus `result` |
+| `emit.when`, `emit.each`, `${…}` in `state_updates` | the finished run | `event`, `result`, `state`, `env`, `run` |
+| `${…}` in `emit.payload`, `emit.dedup_key` | the finished run | as above, plus `item` in a rule with `each` |
+
+So `payload.from` in a trigger filter is `event.payload.from` in `emit.when`.
+`oa validate` warns about a root the field does not have (`event.payload.x` in a filter,
+`payload.x` in `emit.when`) and names what to write.
 
 ## Rendering rules
 

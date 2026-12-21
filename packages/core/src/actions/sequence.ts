@@ -1,5 +1,6 @@
 import { z } from 'zod';
 
+import { currentAction } from '../config/aliases.js';
 import { validateJmespath } from '../config/validators.js';
 import { evaluateExpr } from '../expr/template.js';
 import { isJmesTruthy } from '../expr/jmespath.js';
@@ -125,7 +126,8 @@ async function sequence(
   ctx: ActionContext,
   runStep: StepRunner,
 ): Promise<JsonValue> {
-  const cfg = SequenceAction.parse(action);
+  // A run pinned by an older build may hold older field names in its steps.
+  const cfg = SequenceAction.parse(currentAction(action));
   let start = 0;
   let results: JsonValue[] = [];
   let resume = ctx.resume;

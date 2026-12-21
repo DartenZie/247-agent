@@ -154,8 +154,8 @@ remove the worktree, push the commits or reset the branch.
 
 ## Type patterns
 
-A type is 1 to 8 segments of `[a-z0-9_-]` joined by dots. In a trigger (`type`,
-`type_any`), a `wait` (`for.type`) and `oa events tail --type`, a segment may be `*`,
+A type is 1 to 8 segments of `[a-z0-9_-]` joined by dots. In a trigger's `type`, a
+`wait` (`for.type`) and `oa events tail --type`, a segment may be `*`,
 which matches exactly one segment: `task.*.failed` matches `task.notify.failed`, not
 `task.a.b.failed` or `task.failed`. There is no `**` and no partial wildcard such as
 `task.fail*`. Where a concrete type is published (`emit`, a manifest's `emits`, a

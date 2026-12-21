@@ -347,7 +347,7 @@ describe('chat skills on a daemon', () => {
         `${tasksYaml([])}
   - name: summarise
     trigger: { kind: manual }
-    action: { kind: llm, model: claude-haiku-4-5, input: x, system_file: ${file} }
+    action: { kind: llm, model: claude-haiku-4-5, prompt: x, system_file: ${file} }
 `,
       );
     };

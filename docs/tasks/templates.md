@@ -50,7 +50,7 @@ reduced set.
 ### Writing a literal `${`
 
 Write `$${` where the text needs a literal `${`, such as a shell parameter expansion in
-an inline script or a code sample in an `input` or a `prompt`. `$${` renders to `${`.
+an inline script or a code sample in a `prompt`. `$${` renders to `${`.
 The text after it is not an expression, but a later `${…}` in the same string still
 renders: `$${name:-${run.id}}` gives `${name:-run_…}`.
 
@@ -79,8 +79,7 @@ The escape works only where templates render. A static field, such as `system` o
 
 - `system` and `system_file` of an `llm` action, `system_file` of an `agent` action,
   and the `questions` of a `decide` action are static, so they can be cached and so
-  inbound content cannot rewrite them. Put dynamic text in `input`, `prompt` or
-  `state`.
+  inbound content cannot rewrite them. Put dynamic text in `prompt` or `state`.
 - `secrets` may appear only inside `action`, only as `secrets.<name>`, never as a whole.
   `oa validate` refuses it anywhere else.
 
@@ -98,19 +97,36 @@ emit:
     when: "result.kind != 'ignore' && result.confidence > `0.7`"
 ```
 
-A trigger `filter` sees the **whole event**: `type`, `source`, `payload`,
-`correlation_id`. An `emit` rule's `when` sees `{ event, result, state, env, run }`. A
-step's `when` inside a sequence sees what the step's templates see, `steps` included,
-and an `agent` gate's `when` also sees `result`. An `emit` rule's `when` has no
-`steps`: it reads `result.steps`.
+### What each field reads
+
+Not every expression reads the same names. A filter reads one event, so it starts at
+that event's fields. Everything else reads the run, so it starts at `event`, `result`
+and the other names in [What you can reach](#what-you-can-reach).
+
+| Field | Kind | Evaluated over | Names at the top |
+|---|---|---|---|
+| trigger `filter` | bare | the incoming event | `id`, `type`, `source`, `ts`, `correlation_id`, `parent_id`, `dedup_key`, `depth`, `origin`, `payload` |
+| `wait` `for.filter` | bare, after its templates render | each incoming event | the same as a trigger `filter` |
+| `${…}` inside a `wait` `for.filter` | template | the waiting run | `event`, `state`, `env`, `run`, and `steps` in a `sequence` |
+| `${…}` in `action` | template | the run | `event`, `state`, `secrets`, `env`, `run` |
+| `sequence` step `when`, `${…}` in a step | bare, template | the run and the earlier steps | `event`, `state`, `secrets`, `env`, `run`, `steps` |
+| `agent` `post` gate `when`, `${…}` in a gate | bare, template | the run and the agent's result | `event`, `state`, `secrets`, `env`, `run`, `result`, and `steps` in a `sequence` |
+| `emit` `when`, `each` | bare, template | the finished run | `event`, `result`, `state`, `env`, `run` |
+| `${…}` in `emit` `dedup_key` and `payload` | template | the finished run, and the item of `each` | `event`, `result`, `state`, `env`, `run`, and `item` in a rule with `each` |
+| `${…}` in `state_updates` | template | the finished run | `event`, `result`, `state`, `env`, `run` |
+
+So a trigger filter reads `payload.from`, while `emit` `when` reads
+`event.payload.from` for the trigger event and `result.kind` for the action's result.
+`emit` and `state_updates` read the steps of a `sequence` as `result.steps`.
 
 `oa validate` warns about a name that does not exist where it stands, such as a typo
-like `evnt`, or `steps` in an `emit` rule. Such a name reads as null at run time.
+like `evnt`, `event.payload.x` in a trigger filter or `payload.x` in `emit` `when`. The
+warning names what to write instead. Such a name reads as null at run time. A field
+of the payload that is itself called `event`, as in `payload.event`, is fine.
 
-One exception: `for.filter` on a [`wait`](wait.md) is first rendered as a template
-against the waiting run, and the rendered text is then evaluated as an expression over
-each incoming event. That is how `payload.correlation_id == '${event.correlation_id}'`
-works.
+`for.filter` on a [`wait`](wait.md) is first rendered as a template against the waiting
+run, and the rendered text is then evaluated as an expression over each incoming event.
+That is how `payload.correlation_id == '${event.correlation_id}'` works.
 
 ## JMESPath in five minutes
 
