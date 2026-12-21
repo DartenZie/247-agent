@@ -549,7 +549,8 @@ interface ChatAnswerPort {
 5. **The op.** `answer {chat_id, message_id, option, from, answer_message_id, ref:
    dedupKey}` through `callConnector` (waits for a connector a start has not spawned
    yet). A definite refusal (a non-retryable `ConnectorOpError`) is `refused` with the
-   connector's message. An op the manifest does not list, or the connector does not
+   connector's message, its own secrets and environment values replaced
+   ([`connectors.md`](connectors.md)). An op the manifest does not list, or the connector does not
    have, is `unsupported`. Any other error is rethrown: the answer may have gone out,
    and a repeat by `ref` tells. On the last attempt the tool turns a missing reply
    (`OutcomeUnknownError`) into a refusal that says it is not known whether the answer

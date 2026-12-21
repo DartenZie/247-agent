@@ -5,6 +5,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
   writeFileSync,
@@ -277,6 +278,92 @@ describe('247-agent-core on SIGTERM (#348)', () => {
     expect(daemon.log()).toContain('"daemon.stop_forced"');
     expect(daemon.log()).not.toContain('"daemon.stopped"');
     await until(() => !alive(connector), 'the connector to be killed', 5000);
+  }, 30_000);
+});
+
+describe("247-agent-core and a dependency's console (#375)", () => {
+  it("logs what the ACP SDK prints of an agent's malformed messages as dependency.console, never its words", async () => {
+    dir = mkdtempSync(join(tmpdir(), 'oa-'));
+    const d = dir;
+    const canary = 'key-canary-375-console';
+    writeFileSync(
+      join(d, 'agent.yaml'),
+      [
+        'db: s.db',
+        'socket: s',
+        'tasks: tasks.yaml',
+        'secrets: { backend: env }',
+        'defaults:',
+        '  retry: { attempts: 1 }',
+        '  agent: { connector: coder, max_tool_calls: 10, budget: { max_usd: 1 }, work_dir: work }',
+        'budgets: { daily_usd: 5 }',
+        'connectors:',
+        `  - { name: coder, transport: acp, exec: [node, "${FIXTURES}fake-acp.ts"], env: { AGENT_KEY: "\${secrets.agent_key}" } }`,
+        '',
+      ].join('\n'),
+    );
+    writeFileSync(
+      join(d, 'tasks.yaml'),
+      [
+        'tasks:',
+        '  - name: talk',
+        '    trigger: { kind: manual }',
+        '    timeout: 20s',
+        '    action:',
+        '      kind: agent',
+        '      model: claude-sonnet-5',
+        '      workspace: { kind: temp }',
+        '      tools: [read]',
+        '      prompt: \'[[stray: AGENT_KEY]] [[result: {"status":"done","summary":"ok"}]]\'',
+        '',
+      ].join('\n'),
+    );
+    const stdout: string[] = [];
+    const stderr: string[] = [];
+    const child = spawn(process.execPath, [MAIN, '--config', join(d, 'agent.yaml')], {
+      env: { ...process.env, OA_HOME: d, NOTIFY_SOCKET: '', OA_SECRET_AGENT_KEY: canary },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    child.stdout.on('data', (b: Buffer) => stdout.push(b.toString()));
+    child.stderr.on('data', (b: Buffer) => stderr.push(b.toString()));
+    let exited: { code: number | null; signal: NodeJS.Signals | null } | undefined;
+    child.on('exit', (code, signal) => {
+      exited = { code, signal };
+    });
+    const log = () => stdout.join('');
+    try {
+      await until(() => log().includes('"connector.up"') || exited !== undefined, 'the agent');
+      const api = new ApiClient({ socketPath: join(d, 's') });
+      const { run } = await api.run('talk');
+      await until(() => log().includes('"run.succeeded"') || exited !== undefined, 'the run');
+      expect((await api.getRun(run.id)).status, log()).toBe('succeeded');
+      child.kill('SIGTERM');
+      await until(() => exited !== undefined, 'the daemon to stop');
+    } finally {
+      if (exited === undefined) {
+        child.kill('SIGKILL');
+      }
+    }
+    expect(stderr.join('')).not.toContain(canary);
+    expect(log()).not.toContain(canary);
+    const entries = log()
+      .split('\n')
+      .filter((l) => l.includes('"dependency.console"'))
+      .map((l) => JSON.parse(l) as Record<string, unknown>);
+    expect(entries).toEqual([
+      expect.objectContaining({ level: 'warn', method: 'error', text: 'Invalid message', more: 1 }),
+      expect.objectContaining({
+        method: 'error',
+        text: 'Got response to unknown request',
+        more: 1,
+      }),
+      expect.objectContaining({ method: 'error', text: 'Error handling notification', more: 2 }),
+    ]);
+    const files = readdirSync(d).filter((f) => f.startsWith('s.db'));
+    expect(files.length).toBeGreaterThan(0);
+    for (const f of files) {
+      expect(readFileSync(join(d, f)).includes(canary)).toBe(false);
+    }
   }, 30_000);
 });
 

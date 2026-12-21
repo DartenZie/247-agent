@@ -236,6 +236,40 @@ describe('AcpAgent', () => {
     expect(JSON.stringify(lines).includes('key-canary')).toBe(false);
   });
 
+  it("prints three malformed messages from the agent's stdout with console.error, its words in the further arguments only (#375)", async () => {
+    // What `dependency-console.ts` takes over in the daemon: should an SDK upgrade stop
+    // printing these, or put the agent's words in the first argument, this fails.
+    const calls: unknown[][] = [];
+    const consoleError = vi.spyOn(console, 'error').mockImplementation((...args: unknown[]) => {
+      calls.push(args);
+    });
+    try {
+      agent = await AcpAgent.spawn({
+        exec: ['node', `${FIXTURES}fake-acp.ts`],
+        env: { PATH: process.env.PATH ?? '', FAKE_KEY: 'key-canary-375-stray' },
+        log: log(),
+      });
+      const session = await agent.openSession({
+        cwd: dir,
+        signal: new AbortController().signal,
+        log: log(),
+        onPermission: () => 'yes',
+      });
+      const { stop } = await drain(session, '[[stray: FAKE_KEY]]');
+      expect(stop.stopReason).toBe('end_turn');
+    } finally {
+      consoleError.mockRestore();
+    }
+    expect(calls.map((c) => c[0])).toEqual([
+      'Invalid message',
+      'Got response to unknown request',
+      'Error handling notification',
+    ]);
+    for (const c of calls) {
+      expect(JSON.stringify(c.slice(1))).toContain('key-canary-375-stray');
+    }
+  });
+
   it('reports the process exit and closes the connection', async () => {
     const a = await spawnFake();
     const session = await a.openSession({

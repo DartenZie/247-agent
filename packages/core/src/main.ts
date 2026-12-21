@@ -12,6 +12,7 @@ import { parseArgs } from 'node:util';
 import { LOG_LEVELS } from './config/agent.js';
 import { parseDuration } from './config/duration.js';
 import { startDaemon, type Daemon } from './daemon.js';
+import { captureDependencyConsole } from './dependency-console.js';
 import { errorMessage } from './errors.js';
 import { findHome, homeEnv } from './home.js';
 import { createLogger, type Logger, type LogLevel } from './log.js';
@@ -98,6 +99,10 @@ async function main(argv: string[]): Promise<number> {
   // Until the daemon is up there is only `early`; then the daemon's logger, whose level
   // follows a reload of `log.level`.
   let current: Logger = early;
+  // The daemon never writes through `console`: what a dependency prints there (the ACP SDK
+  // quoting an agent's malformed message) becomes a `dependency.console` line, without the
+  // further arguments that carry the words (#375).
+  captureDependencyConsole({ log: forwardTo(() => current) });
   const systemd = systemdNotifier(process.env, { log: forwardTo(() => current) });
   // Before startup, which can take a while (store, socket, the bwrap probe): a SIGHUP
   // meanwhile would otherwise end the process. It reloads once the daemon is up.

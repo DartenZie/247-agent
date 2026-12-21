@@ -582,7 +582,10 @@ export class ConnectorSupervisor implements ConnectorClients, AgentClients, Conn
 
   /**
    * One op, its MCP result as returned (an `isError` result is counted as an error but not
-   * thrown). The manifest's `ops` allowlist applies. Serves the tool bridge.
+   * thrown), but for the text of an `isError` result, which has the connector's list
+   * replaced as `call`'s error does (#375): the agent can quote it into its transcript, which
+   * masks only the run's secrets. The manifest's `ops` allowlist applies. Serves the tool
+   * bridge.
    */
   async callTool(
     connector: string,
@@ -590,7 +593,16 @@ export class ConnectorSupervisor implements ConnectorClients, AgentClients, Conn
     args: Record<string, unknown>,
     opts: { signal: AbortSignal; timeoutMs?: number | undefined },
   ): Promise<CallToolResult> {
-    return (await this.send(connector, op, args, opts)).result;
+    const { result, redactions } = await this.send(connector, op, args, opts);
+    if (result.isError !== true || redactions.length === 0) {
+      return result;
+    }
+    return {
+      ...result,
+      content: result.content.map((c) =>
+        c.type === 'text' ? { ...c, text: redact(c.text, redactions) } : c,
+      ),
+    };
   }
 
   /**

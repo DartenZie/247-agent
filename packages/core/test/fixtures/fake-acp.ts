@@ -11,7 +11,7 @@
  *   [[mcp: server op {...}]] after asking permission (kind `other`), launch the session's MCP
  *                            server `server` (from session/new), list its tools, call `op` with
  *                            the JSON args and write {tools, result} (or {tools, error}) to
- *                            <cwd>/MCP_RESULT.json
+ *                            <cwd>/MCP_RESULT.json, then say the result (or error) in a message
  *   [[result: {...}]]        write that JSON as RESULT.json in cwd (a nudge turn writes a default one
  *                            unless the first prompt said [[never-result]])
  *   [[cost: 0.25]]           this turn's cost (default 0.01); reported as cumulative session cost
@@ -19,11 +19,15 @@
  *   [[slow: ms]]             keep the turn going for ms, checking for session/cancel
  *   [[refuse]]               end the turn with stopReason: refusal
  *   [[crash]]                exit the process with code 3 during the turn
- *   [[fail-env: NAME,…]]     fail the prompt with a JSON-RPC error whose message quotes the values
- *                            of those variables of its own environment, as an agent that puts its
- *                            key in an error does
+ *   [[fail-env: NAME,…]]     fail the prompt with a JSON-RPC error whose message and data quote the
+ *                            values of those variables of its own environment, as an agent that
+ *                            puts its key in an error does
  *   [[raw-batch: NAME]]      write a malformed JSON-RPC batch to stdout, an array whose entries are
  *                            not objects: the value of that variable of its own environment and 1
+ *   [[stray: NAME]]          write three JSON-RPC messages the client cannot use, each quoting
+ *                            the value of that variable of its own environment: one with neither
+ *                            `method` nor `id`, a response to an id never sent, and a
+ *                            `session/update` whose params fail the schema; the turn goes on
  *   [[config]]               write the session's {model, effort} to <cwd>/CONFIG.json
  *   [[fetch: http://…]]      GET that URL through $HTTP_PROXY (as a client behind a proxy does) and
  *                            write {proxy, status, body} (or {proxy, error}) to <cwd>/FETCH_RESULT.json
@@ -254,10 +258,27 @@ const app = agent({ name: 'fake-acp' })
       process.stdout.write(JSON.stringify([process.env[rawBatch] ?? '', 1]) + '\n');
       await sleep(1000);
     }
+    const stray = marker(prompt, 'stray');
+    if (stray !== undefined) {
+      // The three messages the ACP SDK writes to the client's console (#375), then the turn
+      // goes on as usual.
+      const said = process.env[stray] ?? '';
+      const line = (m: unknown): void => {
+        process.stdout.write(JSON.stringify(m) + '\n');
+      };
+      line({ jsonrpc: '2.0', result: said });
+      line({ jsonrpc: '2.0', id: said, result: {} });
+      line({
+        jsonrpc: '2.0',
+        method: 'session/update',
+        params: { sessionId, update: { sessionUpdate: said } },
+      });
+      await sleep(100);
+    }
     const failEnv = marker(prompt, 'fail-env');
     if (failEnv !== undefined) {
       const said = failEnv.split(',').map((n) => `${n}=${process.env[n.trim()] ?? ''}`);
-      throw new RequestError(-32000, `refused: ${said.join(' ')}`);
+      throw new RequestError(-32000, `refused: ${said.join(' ')}`, { said });
     }
     if (flag(prompt, 'crash')) {
       process.stderr.write('fake-acp crashing\n');
@@ -418,6 +439,14 @@ const app = agent({ name: 'fake-acp' })
       }
       writeFileSync(resolve(s.cwd, 'MCP_RESULT.json'), JSON.stringify(out) + '\n');
       process.stderr.write(`fake-acp mcp ${server}.${op} ${JSON.stringify(out).slice(0, 300)}\n`);
+      // What it got back, in its own words, as an agent tells what a tool said.
+      await update({
+        sessionUpdate: 'agent_message_chunk',
+        content: {
+          type: 'text',
+          text: `The tool said: ${JSON.stringify(out.result ?? out.error)} `,
+        },
+      });
       await update({
         sessionUpdate: 'tool_call_update',
         toolCallId,

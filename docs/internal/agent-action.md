@@ -175,8 +175,10 @@ the connection is destroyed. The bridge lists only the granted tools (filtered a
 by the manifest's `ops`, with the connector's own schemas), forwards each call through
 `supervisor.callTool` (so the op metrics count it), returns a call outside the grant
 or a connector failure as an `isError` tool result the agent can react to (a failure's
-text with the connector's values replaced; a connector's own `isError` result passes
-unchanged, [`connectors.md`](connectors.md)), logs every
+text with the connector's values replaced, and so the text of a connector's own
+`isError` result, since the agent can quote it into the transcript, which masks only the
+run's secrets; a result that is not an error passes unchanged,
+[`connectors.md`](connectors.md)), logs every
 call as `agent.mcp_call {connector, op, ok, duration_ms}`, aborts calls with the run
 and removes the socket when the session closes. The agent reports these as ordinary
 tool calls (claude-agent-acp: kind `other`, titled `mcp__<connector>__<op>`; codex-acp:

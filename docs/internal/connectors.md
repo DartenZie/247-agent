@@ -137,31 +137,41 @@ start of the line; any other transport error has the same values replaced.
 **What an op error never shows** (#375). The error the supervisor makes of a
 connector's answer gets the same list, the one built at the spawn of the process that
 answered (`Launched.redactions`, read together with the client, so a restart in between
-cannot mix two lists): the text of an `isError` result in `ConnectorOpError`
-(`toolResultToJson`), and a JSON-RPC error the connector answered an op, `tools/list` or
-a health ping with (`send`, `listTools`, `checkHealth`). The client's own error object
+cannot mix two lists): the text of an `isError` result, both in `ConnectorOpError`
+(`toolResultToJson`, for `call`: a `connector` action, a chat's tools and its answer
+port) and in the result the tool bridge hands an agent (`callTool`, its `text` content),
+and a JSON-RPC error the connector answered an op, `tools/list` or a health ping with
+(`send`, `listTools`, `checkHealth`). The client's own error object
 keeps its class, changed in place by `redactError` (`secrets/redact.ts`), so the retry
-policy reads it as before. For an `acp` agent the list covers the error it answers
+policy reads it as before. Its `data` (`McpError.data`, `RequestError.data`: whatever the
+program sent along, or for an ACP answer the SDK finds malformed, the whole answer) is
+deleted, with or without a list: nothing reads or shows it, the code and the message
+stay, and a JSON-RPC error the bridge passes on to an agent cannot carry it. For an `acp` agent the list covers the error it answers
 `session/new`, `session/set_config_option` or `session/prompt` with (`connectors/acp.ts`,
 `goneOr`), and the error it answers `initialize` with (`startError`, above). Without
 it, that text would reach `run.error`, the run log and a chat's or agent's tool result
-masked only with the secrets the run resolved, not with the connector's own. A result
-that is not an error is the connector's deliberate output and passes unchanged, and so
-does an `isError` result the bridge hands an agent (`callTool`), which is a result to
-it. A `managed_by: systemd` connector with ops has no list in the daemon: its unit
+masked only with the secrets the run resolved, not with the connector's own; through
+the bridge it would reach the agent, which can quote it into its transcript. A result
+that is not an error is the connector's deliberate output and passes unchanged, through
+the bridge too. A `managed_by: systemd` connector with ops has no list in the daemon: its unit
 spawned the process and resolved its secrets, so its op errors are masked only with the
 run's secrets.
 
 **What the ACP SDK prints** (#375). `@agentclientprotocol/sdk` reads an agent's stdout
-itself and writes some messages it cannot use to the daemon's stderr with
-`console.error`, outside the JSON logger and with nothing replaced: an object with
-neither `method` nor `id` (`Invalid message` and the object), a response whose `id` no
-request has (the id), and a notification whose params fail its schema (the whole
-message). A JSON array never gets that far: the SDK's client connection refuses batches
-(`allowBatches: false`) and closes, which `acp.test.ts` pins with a canary. Filtering
-the three would mean tracking the SDK's request ids and checking its schemas in front of
-it, so the daemon passes the agent's stdout to the SDK as it is: an agent that writes a
-secret into a malformed protocol message can put it in the journal.
+itself and reports three kinds of message it cannot use with `console.error`, the
+agent's words in the arguments after a fixed first one: an object with neither `method`
+nor `id` (`Invalid message`, then the object), a response whose `id` no request has
+(`Got response to unknown request`, then the id), and a notification whose params fail
+its schema (`Error handling notification`, then the message and the error). The daemon
+passes the agent's stdout to the SDK as it is, since filtering these would mean tracking
+the SDK's request ids and checking its schemas in front of it. In the daemon process
+`console` is replaced (`dependency-console.ts`, [`security.md`](security.md#secrets)), so
+each becomes one `dependency.console` line with the method, the first argument and the
+count of the others, and the agent's words reach neither stderr nor the log.
+`acp.test.ts` pins the three calls and their first arguments with a canary in the rest,
+so an SDK upgrade that changes them fails there. A JSON array never gets that far: the
+SDK's client connection refuses batches (`allowBatches: false`) and closes, which
+`acp.test.ts` pins too.
 
 **A start that fails** (#358). A `stdio` or `acp` program that dies, or never answers,
 before it completes `initialize` leaves the connector `down` with `cannot start: <why>`
