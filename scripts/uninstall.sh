@@ -41,6 +41,7 @@ unit=/etc/systemd/system/247-agent.service
 dropins=$unit.d
 # Connectors in their own units: the template, its enabled instances and their drop-ins.
 template=/etc/systemd/system/247-agent-connector@.service
+# shellcheck disable=SC2012 # unit names hold no newlines, and ls -d also lists a dangling link
 instances=$(cd /etc/systemd/system 2> /dev/null && ls -d ./*.wants/247-agent-connector@*.service 2> /dev/null | sed 's|.*/||' | sort -u)
 connector_dropins=$(ls -d /etc/systemd/system/247-agent-connector@*.service.d 2> /dev/null || true)
 

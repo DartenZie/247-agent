@@ -87,6 +87,7 @@ on_exit() {
 }
 trap on_exit EXIT
 for sig in INT TERM HUP; do
+  # shellcheck disable=SC2064 # $sig expands now, once per signal
   trap "result='ERROR interrupted by SIG$sig'; exit 130" "$sig"
 done
 fail() { result="FAIL $1"; exit 1; }
@@ -165,7 +166,7 @@ if [ $keep = 0 ]; then
 fi
 # From here on the trap removes it: also one that `run` created but could not start.
 container=$name
-if [ $systemd = always ]; then
+if [ "$systemd" = always ]; then
   if [ "$engine" = podman ]; then
     run_flags+=(--systemd=always)
     [ $keep = 1 ] || run_flags+=(--timeout "$lifetime")
@@ -190,7 +191,7 @@ fi
 
 echo "==> copying the working tree"
 tar_flags=()
-if tar --version 2> /dev/null | grep -q bsdtar; then tar_flags=(--no-xattrs --no-mac-metadata); fi
+if [[ $(tar --version 2> /dev/null) == *bsdtar* ]]; then tar_flags=(--no-xattrs --no-mac-metadata); fi
 git ls-files -z --cached --others --exclude-standard |
   while IFS= read -r -d '' f; do
     # Files only (a deleted tracked file is gone; a nested worktree is listed as a directory).
@@ -231,7 +232,8 @@ step "validate"
 node packages/cli/dist/main.js validate docs/examples/*.yaml docs/examples/connectors.d/*.yaml
 '
 
-if [ $systemd = always ]; then
+if [ "$systemd" = always ]; then
+  # shellcheck disable=SC2016 # expanded by the shell in the container
   in_container ci '
 step "release tarball"
 # As on a host with umask 077 that also checked out and installed under it (issue #211).
@@ -262,6 +264,7 @@ for f in dist-release/*.tar.gz dist-release/*.deb dist-release/*.rpm; do
   openssl dgst -sha256 -verify /home/ci/release-test.pub -signature "$f.sig" "$f"
 done
 '
+  # shellcheck disable=SC2016 # expanded by the shell in the container
   in_container root '
 step "the .deb installs, starts the service and runs the starter task"
 apt-get install -y ./dist-release/247-agent_*_"$(dpkg --print-architecture)".deb
