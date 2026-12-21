@@ -80,7 +80,7 @@ node skills/247-agent-operate/scripts/oa-api.mjs GET '/v1/runs?task=fetch_email&
 ## Local run in five steps
 
 1. Build: `npm install && npm run build`.
-2. Config in a scratch dir with short paths (macOS caps socket paths at 104 bytes):
+2. Config in a scratch dir with short paths (a socket path may be at most 103 bytes on macOS, 107 on Linux):
    `docs/examples/hello-world/agent.yaml` is a ready-made one under `/tmp/247-agent`.
 3. `oa validate <agent.yaml>`.
 4. Start in the foreground: `node packages/core/dist/main.js --config <agent.yaml>`.
