@@ -38,6 +38,7 @@ import {
   Workspace,
   type WorkspaceHandle,
 } from './agent-workspace.js';
+import { OutputSchemaFile, readSchemaFile } from './output-schema.js';
 import { runShell, ShellError } from './shell.js';
 import { NonRetryableError, withScope, type ActionContext } from './types.js';
 
@@ -133,10 +134,13 @@ export const AgentAction = z
             'result.path is relative to the workspace and cannot leave it',
           )
           .default(DEFAULT_RESULT_PATH),
-        /** A JSON Schema file relative to agent.yaml, checked on top of the baseline `{status, summary}`. */
-        schema: z.string().min(1).optional(),
       })
       .prefault({}),
+    /**
+     * Checked on top of the baseline `{status, summary}`: an inline JSON Schema object, or a
+     * JSON Schema file relative to agent.yaml (`result.schema` is its older name).
+     */
+    output_schema: z.union([OutputSchemaFile, z.record(z.string(), z.unknown())]).optional(),
     post: z.array(PostGate).default([]),
   })
   .superRefine((a, ctx) => {
@@ -411,19 +415,6 @@ function abortReason(signal: AbortSignal): Error {
   return signal.reason instanceof Error ? signal.reason : new Error('cancelled');
 }
 
-function parseSchema(text: string, file: string): Record<string, unknown> {
-  let doc: unknown;
-  try {
-    doc = JSON.parse(text);
-  } catch (err) {
-    throw new NonRetryableError(`result.schema ${file} is not JSON: ${errorMessage(err)}`);
-  }
-  if (doc === null || typeof doc !== 'object' || Array.isArray(doc)) {
-    throw new NonRetryableError(`result.schema ${file} must be a JSON Schema object`);
-  }
-  return doc as Record<string, unknown>;
-}
-
 /** How much of the previous attempt's error goes into a retry's prompt. */
 const PREVIOUS_ERROR_MAX = 2000;
 
@@ -526,9 +517,9 @@ export async function runAgent(action: unknown, ctx: ActionContext): Promise<Jso
   const maxUsd = caps.length === 0 ? undefined : Math.min(...caps);
   const system = cfg.system_file === undefined ? undefined : llm.readSystemFile(cfg.system_file);
   const schema =
-    cfg.result.schema === undefined
-      ? undefined
-      : parseSchema(llm.readSystemFile(cfg.result.schema), cfg.result.schema);
+    typeof cfg.output_schema === 'string'
+      ? readSchemaFile((f) => llm.readSystemFile(f), cfg.output_schema, { object: false })
+      : cfg.output_schema;
   const prompt = [
     system,
     ctx.renderText(cfg.prompt),

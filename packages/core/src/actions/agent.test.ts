@@ -574,7 +574,7 @@ describe('runAgent', () => {
     expect(isRetryable(err)).toBe(true);
   });
 
-  it('validates the result against the baseline and result.schema', async () => {
+  it('validates the result against the baseline and output_schema', async () => {
     llm = fakeLlmPort({
       systemFiles: {
         'schemas/x.json': JSON.stringify({
@@ -589,13 +589,52 @@ describe('runAgent', () => {
       writeResult(env.cwd, doc);
       return stop();
     }, workDir);
-    const withSchema = { ...action, result: { schema: 'schemas/x.json' } };
+    const withSchema = { ...action, output_schema: 'schemas/x.json' };
     await expect(runAgent(withSchema, ctx(agents))).rejects.toThrow(/RESULT.json: status/);
     doc = { status: 'done', summary: 'x' };
-    await expect(runAgent(withSchema, ctx(agents))).rejects.toThrow(/does not match result.schema/);
+    await expect(runAgent(withSchema, ctx(agents))).rejects.toThrow(/does not match output_schema/);
     doc = { status: 'done', summary: 'x', files_changed: [] };
     await expect(runAgent(withSchema, ctx(agents))).resolves.toMatchObject({ status: 'done' });
     expect(agents.prompts.at(-1)).toContain('"required":["files_changed"]');
+  });
+
+  it('takes output_schema inline, and as result.schema from an action an older build stored', async () => {
+    const schema = {
+      type: 'object',
+      required: ['files_changed'],
+      properties: { files_changed: { type: 'array' } },
+    };
+    llm = fakeLlmPort({ systemFiles: { 'schemas/x.json': JSON.stringify(schema) } });
+    let doc: unknown = { status: 'done', summary: 'x' };
+    const agents = fakeAgents(async function* (env) {
+      writeResult(env.cwd, doc);
+      return stop();
+    }, workDir);
+    const inline = { ...action, output_schema: schema };
+    const stored = { ...action, result: { path: 'RESULT.json', schema: 'schemas/x.json' } };
+    for (const a of [inline, stored]) {
+      doc = { status: 'done', summary: 'x' };
+      await expect(runAgent(a, ctx(agents))).rejects.toThrow(/does not match output_schema/);
+      doc = { status: 'done', summary: 'x', files_changed: [] };
+      await expect(runAgent(a, ctx(agents))).resolves.toMatchObject({ status: 'done' });
+      expect(agents.prompts.at(-1)).toContain('"required":["files_changed"]');
+    }
+  });
+
+  it('fails non-retryably on an output_schema file that is no JSON Schema object', async () => {
+    llm = fakeLlmPort({ systemFiles: { 'schemas/x.json': '[1]', 'schemas/y.json': '{' } });
+    const agents = fakeAgents(async function* (env) {
+      writeResult(env.cwd, { status: 'done', summary: 'x' });
+      return stop();
+    }, workDir);
+    await expect(
+      runAgent({ ...action, output_schema: 'schemas/x.json' }, ctx(agents)),
+    ).rejects.toThrow(
+      new NonRetryableError('output_schema schemas/x.json must be a JSON Schema object'),
+    );
+    await expect(
+      runAgent({ ...action, output_schema: 'schemas/y.json' }, ctx(agents)),
+    ).rejects.toThrow(/^output_schema schemas\/y\.json is not JSON/);
   });
 
   it('cancels the session past max_tool_calls and fails non-retryably', async () => {
@@ -1352,7 +1391,7 @@ describe('readAgentResult', () => {
     writeFileSync(join(ws, 'RESULT.json'), '{"status":"done","summary":"s","n":"x"}');
     expect(
       readAgentResult(ws, 'RESULT.json', { type: 'object', properties: { n: { type: 'number' } } }),
-    ).toMatchObject({ error: expect.stringMatching(/does not match result.schema: n/) as string });
+    ).toMatchObject({ error: expect.stringMatching(/does not match output_schema: n/) as string });
     expect(readAgentResult(ws, 'RESULT.json', undefined)).toEqual({
       ok: true,
       result: { status: 'done', summary: 's', n: 'x' },

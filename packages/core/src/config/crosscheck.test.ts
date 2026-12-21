@@ -128,7 +128,47 @@ describe('checkLlmTasks', () => {
     );
   });
 
-  it('refuses a system_file or result schema that is one of the protected paths', () => {
+  it('checks an output_schema file of an llm and an agent action', () => {
+    mkdirSync(join(dir, 'schemas'), { recursive: true });
+    writeFileSync(join(dir, 'schemas', 'ok.json'), '{"type":"object"}');
+    writeFileSync(join(dir, 'schemas', 'any.json'), '{"required":["x"]}');
+    writeFileSync(join(dir, 'schemas', 'list.json'), '[]');
+    writeFileSync(join(dir, 'schemas', 'bad.json'), '{');
+    const agent = (output_schema: unknown) =>
+      Task.parse({
+        name: 'g',
+        trigger: { kind: 'manual' },
+        action: {
+          kind: 'agent',
+          workspace: { kind: 'temp' },
+          tools: ['read'],
+          prompt: 'x',
+          output_schema,
+        },
+      });
+    const messages = (t: ReturnType<typeof task>): string[] =>
+      checkLlmTasks([t], ctx()).map((i) => `${i.path}: ${i.message}`);
+    expect(messages(task({ output_schema: 'schemas/ok.json' }))).toEqual([]);
+    expect(messages(task({ output_schema: { type: 'object' } }))).toEqual([]);
+    expect(messages(agent('schemas/any.json'))).toEqual([]);
+    expect(messages(agent({ required: ['x'] }))).toEqual([]);
+    expect(messages(task({ output_schema: 'schemas/any.json' }))).toEqual([
+      'tasks[0].action.output_schema: output_schema schemas/any.json must be a JSON Schema with "type": "object"',
+    ]);
+    expect(messages(agent('schemas/list.json'))).toEqual([
+      'tasks[0].action.output_schema: output_schema schemas/list.json must be a JSON Schema object',
+    ]);
+    expect(messages(agent('schemas/bad.json'))).toEqual([
+      expect.stringMatching(
+        /^tasks\[0\]\.action\.output_schema: output_schema schemas\/bad\.json is not JSON/,
+      ),
+    ]);
+    expect(messages(task({ output_schema: 'schemas/none.json' }))).toEqual([
+      expect.stringMatching(/^tasks\[0\]\.action\.output_schema: output_schema not found/),
+    ]);
+  });
+
+  it('refuses a system_file or output_schema file that is one of the protected paths', () => {
     writeFileSync(join(dir, 'keys.yml'), 'k: v\n');
     symlinkSync('../keys.yml', join(dir, 'prompts', 'link.md'));
     mkdirSync(join(dir, 'work'));
@@ -163,8 +203,8 @@ describe('checkLlmTasks', () => {
     expect(messages(task({ system_file: 'work/p.md' }))).toEqual([
       expect.stringMatching(/system_file: .*lies inside the agent work directory/),
     ]);
-    expect(messages(agent({ result: { schema: 'keys.yml' } }))).toEqual([
-      expect.stringMatching(/result\.schema: .*is the secrets file/),
+    expect(messages(agent({ output_schema: 'keys.yml' }))).toEqual([
+      expect.stringMatching(/output_schema: .*is the secrets file/),
     ]);
     expect(messages(task({ system_file: 'prompts/p.md' }))).toEqual([]);
   });

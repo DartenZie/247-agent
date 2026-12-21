@@ -103,6 +103,7 @@ const PATH_KEYS = new Set([
   'system_file',
   'cwd',
   'schema',
+  'output_schema',
   'repo',
   'tasks',
   'connectors',
@@ -214,8 +215,8 @@ export function modelFiles(a: TaskAction): { path: string; kind: 'prompt' | 'sch
   ) {
     out.push({ path: a.system_file, kind: 'prompt' });
   }
-  if (a.kind === 'agent' && a.result.schema !== undefined) {
-    out.push({ path: a.result.schema, kind: 'schema' });
+  if ((a.kind === 'llm' || a.kind === 'agent') && typeof a.output_schema === 'string') {
+    out.push({ path: a.output_schema, kind: 'schema' });
   }
   if (a.kind === 'chat') {
     for (const s of a.skills ?? []) {

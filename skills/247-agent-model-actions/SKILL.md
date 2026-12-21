@@ -142,7 +142,8 @@ action:
     <email>
     ${event.payload.email.body}
     </email>
-  result: { path: RESULT.json, schema: schemas/site_change.json }
+  result: { path: RESULT.json }
+  output_schema: schemas/site_change.json
   post:                                 # only after status: done
     - cmd: ["npm", "run", "build"]
     - cmd: ["git", "commit", "-am", "events: ${result.summary}"]
@@ -172,7 +173,7 @@ Non-negotiables, because they are what make an agent safe to run unattended:
   it. Rollback is `git revert` plus republish. The model key lives in the connector
   manifest's `env`, not in the task.
 - **`RESULT.json` is the contract**, and the runner states it in every prompt:
-  `status: done | blocked` plus `summary`, then the task's `result.schema`. `done` runs
+  `status: done | blocked` plus `summary`, then the task's `output_schema`. `done` runs
   the gates; `blocked` skips them and the run still succeeds, so `emit … when:
   "result.status == 'blocked'"` routes "not done because X is missing" to a reply task.
   Design every agent task with both branches, and trigger publishing on the `done` event.

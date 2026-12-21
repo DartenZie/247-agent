@@ -43,7 +43,8 @@ const UNCHANGEABLE: readonly RegExp[] = [
   /:tasks\[\d+\]\.action\.output_schema\.type$/,
   // Names other parts refer to: a connector, a provider, an op, a file, a task.
   /:tasks\[\d+\]\.(action\.)?(steps\[\d+\]\.)?(connector|provider|op|system_file|output_schema_file)$/,
-  /:tasks\[\d+\]\.action\.(steps\[\d+\]\.)?result\.schema$/,
+  // An `output_schema` given as a path; the leaves of an inline one change freely.
+  /:tasks\[\d+\]\.action\.(steps\[\d+\]\.)?output_schema$/,
   /:tasks\[\d+\]\.action\.(skills|tasks)\[\d+\]$/,
   /:tasks\[\d+\]\.action\.mcp_servers\[\d+\](\.connector|\.ops\[\d+\])?$/,
   /^coverage\.yaml:tasks\[1\]\.name$/,

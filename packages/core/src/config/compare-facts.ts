@@ -501,7 +501,7 @@ function restText(a: TaskAction): string {
 }
 
 /** The fields of the model files of a step, by the kind `modelFiles` gives. */
-const FILE_SRC = { prompt: 'system_file', schema: 'result.schema', skill: 'skills' } as const;
+const FILE_SRC = { prompt: 'system_file', schema: 'output_schema', skill: 'skills' } as const;
 
 /** The secrets of `value` (templates and secret-prefixed `env` names), each sent to `dest`. */
 function secretsOf(

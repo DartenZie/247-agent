@@ -27,7 +27,7 @@ read`), so a FIFO or a device named as configuration cannot hang a start, a relo
 
 Relative paths resolve against the directory of `agent.yaml`: `db`, `socket`, every
 `tasks` and string `connectors` entry, `defaults.agent.work_dir`, `secrets.path` and
-`secrets.dir`, and every `system_file` and `result.schema` of an action. A manifest's
+`secrets.dir`, and every `system_file` and `output_schema` file of an action. A manifest's
 `cwd` resolves against the manifest file. `work_dir` unset means `work/` next to the
 database (`parseAgent`); set, it resolves against the `agent.yaml` directory, not the
 database's.
@@ -43,7 +43,8 @@ platform `oa validate` runs on: a Mac judges a Linux server's config by 103 byte
 
 Every schema is `z.strictObject`: an unknown key is an error, which is what keeps a typo
 from silently becoming a default. The exceptions are `config` and `env` of a manifest
-(free-form, the connector's own) and `output_schema` of an `llm` action.
+(free-form, the connector's own) and an inline `output_schema` of an `llm` or `agent`
+action.
 
 ## Each action kind validates itself
 
@@ -110,9 +111,11 @@ task or connector names across files, a poller's target connector and op.
 - `checkLlmTasks`: every `llm`/`decide` task has a provider (its own or the default) that
   exists in `providers:`; a `decide` provider is of type `openrouter`; `batch: true`
   needs an `anthropic` provider; the model has a price unless the provider is
-  `openrouter`; `system_file` and `result.schema` resolve under the config directory,
-  exist and are none of `skillProtectedPaths` (`protectedFileProblemSync`); an `agent`
-  task's `model`, when set, has a price.
+  `openrouter`; `system_file` and an `output_schema` file resolve under the config
+  directory, exist and are none of `skillProtectedPaths` (`protectedFileProblemSync`); an
+  `output_schema` file holds a JSON object, with `"type": "object"` for an `llm`
+  (`parseSchemaText`, `actions/output-schema.ts`); an `agent` task's `model`, when set, has
+  a price.
 - `checkAgentTools`: every `mcp_servers` entry names a process `stdio` connector and
   only ops its manifest lists.
 - `checkChatTasks`: a `chat` task's provider (its own, `defaults.chat.provider`, else
@@ -251,6 +254,7 @@ is read until 1.0 as exactly its new name; the user page mirrors this table in
 | `type_any` | `type` (a string or a non-empty list) | an event trigger |
 | `shell` | `cmd` | an `agent` action's `post` gate |
 | `input` | `prompt` | an `llm` action |
+| `result.schema` | `output_schema` (a path, or an inline object) | an `agent` action |
 
 - **Parsing.** `Task` is a `z.preprocess` of `normaliseTask` over `TaskShape`: each older
   name is moved to its new name before the schema sees it, so the schema, the runners and
@@ -461,8 +465,8 @@ genuinely cannot change at run time joins `FIXED_KEYS` and is documented as rest
 ## Where the schemas feed other things
 
 The same zod objects validate configuration and build the structured-output format of
-an `llm` action (`output_schema` is handed to the adapters as JSON Schema), the
-`result.schema` of an `agent` action is read as JSON Schema into zod with
-`fromJSONSchema` (`actions/agent-result.ts`), and the manifest schema's effective
+an `llm` action (`output_schema`, inline or read from its file, is handed to the
+adapters as JSON Schema), the `output_schema` of an `agent` action is read as JSON Schema
+into zod with `fromJSONSchema` (`actions/agent-result.ts`), and the manifest schema's effective
 `transport` and `emits` are filled in by `parseManifest` so the rest of the core never
 sees an unset transport.

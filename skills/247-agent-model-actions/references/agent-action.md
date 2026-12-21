@@ -20,7 +20,8 @@ a tool-call cap and a budget, ending in a RESULT.json that routing reads.
 | `mcp_servers` | connector ops as agent tools: a `stdio` connector's name (every op its manifest allows; every tool the server lists when the manifest has `ops: []`, which `oa validate` warns about) or `{ connector, ops: [..] }`. Served through the core's tool bridge (a per-run socket and a stdio proxy), so the agent never gets the connector's secrets. The agent reports these calls as tool calls of its own kind (claude-agent-acp: `other`), so add that kind to `tools`; they count toward `max_tool_calls`. Default `[]` |
 | `system_file` | static text prepended to the prompt (ACP has no separate system channel); relative to agent.yaml |
 | `prompt` | templated; the task |
-| `result` | `{ path: RESULT.json, schema: schemas/x.json }`, both optional; `path` is relative to the workspace |
+| `result` | `{ path: RESULT.json }`, optional; `path` is relative to the workspace |
+| `output_schema` | a JSON Schema checked on top of `status` and `summary`: an inline object, or a file path relative to the config dir (`schemas/x.json`) |
 | `post` | ordered gates after `status: done`: `- cmd: [argv]`, optional `env`, optional `when` (JMESPath over `{event, result, state, env, run}`) |
 
 ## Scoping an agent
@@ -76,7 +77,7 @@ object with at least:
   done: missing information, out of scope, refused);
 - `summary`: one or two sentences for a human.
 
-`result.schema` adds the task's own fields (`files_changed`, `diff_stat`, `missing`, …)
+`output_schema` adds the task's own fields (`files_changed`, `diff_stat`, `missing`, …)
 and is validated on top. The run result is the document itself, so `emit` and `post`
 read `${result.summary}`, `${result.missing}`.
 
@@ -129,7 +130,7 @@ provider` shows the agent's spend next to the direct model calls.
   `connectors/acp.ts` is the only file that imports `@agentclientprotocol/sdk`.
 - `agent-policy.ts` (`decidePermission`) is pure; `agent-workspace.ts` creates and removes
   workspaces; `agent-result.ts` reads and validates RESULT.json (zod's `fromJSONSchema`
-  for `result.schema`).
+  for `output_schema`).
 - The turn is an async iterator of normalised updates (`connectors/acp-types.ts`); the
   runner counts `tool_call`s, watches `usage`, cancels on the run's signal, and rethrows
   the executor's timeout/stop reason.

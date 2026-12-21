@@ -104,7 +104,8 @@ tasks:
         <email>
         ${event.payload.email.body}
         </email>
-      result: { path: RESULT.json, schema: schemas/site_change.json }
+      result: { path: RESULT.json }
+      output_schema: schemas/site_change.json
       post:
         - cmd: ["git", "diff", "--quiet", "--", ".", ":(exclude)data/events.yaml"]
         - cmd: ["npm", "run", "build"]
@@ -177,7 +178,8 @@ tasks:
         <email>
         ${event.payload.email.body}
         </email>
-      result: { path: RESULT.json, schema: schemas/site_change.json }
+      result: { path: RESULT.json }
+      output_schema: schemas/site_change.json
       post:
         - cmd: ["npm", "run", "build"]
         - cmd: ["git", "commit", "-am", "site: ${result.summary}"]

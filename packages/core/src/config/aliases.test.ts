@@ -97,6 +97,28 @@ describe('older field names', () => {
     });
   });
 
+  it('moves result.schema to output_schema on an agent action, keeping result.path', () => {
+    const r = normaliseAction({ kind: 'agent', result: { path: 'R.json', schema: 's.json' } }, [
+      'action',
+    ]);
+    expect(r.value).toEqual({ kind: 'agent', result: { path: 'R.json' }, output_schema: 's.json' });
+    expect(r.uses.map((u) => [u.path.join('.'), u.old, u.name])).toEqual([
+      ['action.result.schema', 'result.schema', 'output_schema'],
+    ]);
+    expect(normaliseAction(r.value).value).toBe(r.value);
+    expect(
+      normaliseAction({ kind: 'agent', result: { schema: 'a.json' }, output_schema: {} }).conflicts,
+    ).toEqual([
+      {
+        path: ['result', 'schema'],
+        old: 'result.schema',
+        name: 'output_schema',
+        newPath: ['output_schema'],
+      },
+    ]);
+    expect(normaliseAction({ kind: 'agent', result: 'x' }).uses).toEqual([]);
+  });
+
   it('lists the uses of a tasks file by task', () => {
     const doc = {
       tasks: [

@@ -185,6 +185,6 @@ succeeded, or `error` and `retryable` when it did not.
 | `system` | one of the two, or neither | | the system prompt, inline; no `${…}` |
 | `system_file` | one of the two, or neither | | the system prompt in a file under the configuration directory; no `${…}` |
 | `prompt` | yes | | the user message; templated |
-| `output_schema` | no | | a JSON Schema with `type: object`; without it the result is `{ text }` |
+| `output_schema` | no | | a JSON Schema with `type: object`, inline or as a JSON file under the configuration directory; without it the result is `{ text }` |
 | `budget.max_usd` | no | | the cap for one run; the smaller of this and the task's applies |
 | `batch` | no | `false` | `true` sends the call through Message Batches; `anthropic` providers only |

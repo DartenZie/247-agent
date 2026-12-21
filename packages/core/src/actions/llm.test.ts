@@ -103,6 +103,33 @@ describe('runLlm', () => {
     expect(llm.calls[0]?.req).toMatchObject({ input: 'Subject: Hi' });
   });
 
+  it('reads output_schema given as a path, and refuses one that is no object schema', async () => {
+    const llm = fakeLlmPort({
+      defaults: { provider: 'a', model: 'm' },
+      systemFiles: {
+        'schemas/c.json': JSON.stringify(action.output_schema),
+        'schemas/list.json': '{"type":"array"}',
+      },
+      respond: () => result(),
+    });
+    const ctx = testContext({ llm, scope: {} });
+    await expect(
+      runLlm({ kind: 'llm', prompt: 'x', output_schema: 'schemas/c.json' }, ctx),
+    ).resolves.toEqual({ kind: 'general_change', summary: 's' });
+    expect(llm.calls[0]?.req.outputSchema).toEqual(action.output_schema);
+    await expect(
+      runLlm({ kind: 'llm', prompt: 'x', output_schema: 'schemas/list.json' }, ctx),
+    ).rejects.toThrow(
+      new NonRetryableError(
+        'output_schema schemas/list.json must be a JSON Schema with "type": "object"',
+      ),
+    );
+    expect(
+      LlmAction.safeParse({ kind: 'llm', prompt: 'x', output_schema: 'schemas/${event.x}.json' })
+        .success,
+    ).toBe(false);
+  });
+
   it('fails non-retryably without a port, provider or model, and on truncation or refusal', async () => {
     await expect(runLlm({ kind: 'llm', prompt: 'x' }, testContext())).rejects.toThrow(
       new NonRetryableError('no llm service is configured'),

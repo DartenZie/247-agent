@@ -66,7 +66,8 @@ tasks:
         <email>
         \${event.payload.body}
         </email>
-      result: { path: RESULT.json, schema: schemas/site_change.json }
+      result: { path: RESULT.json }
+      output_schema: schemas/site_change.json
       post:
         - cmd: [sh, -c, 'test -f data/events.yaml && echo gated > gate.txt']
         - cmd: [sh, -c, 'echo "\${result.summary}" > summary.txt']

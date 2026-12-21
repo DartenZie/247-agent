@@ -120,7 +120,9 @@ these checks are added:
   `retry` needs `defaults.retry.attempts` of at least 2.
 - Every model has a price: in the built-in table, in `pricing`, or by being on an
   `openrouter` provider. An `agent` action's `model`, when set, has a price.
-- `system_file` and `result.schema` exist under the directory of `agent.yaml` and are
+- `system_file` and an `output_schema` given as a path exist under the directory of
+  `agent.yaml`, an `output_schema` file holds a JSON Schema object (with
+  `type: object` on an `llm` action), and these files are
   not one of the daemon's own files: the database, the socket, `agent.yaml`, the
   secrets file, a tasks file or manifest, or a file in `work_dir` or the credentials
   directory.
@@ -206,3 +208,4 @@ when only the name changed.
 | `type_any` | `type`, which takes a list | an event [trigger](../tasks/triggers.md) |
 | `shell` | `cmd` | a [`post` gate](../tasks/agent.md) of an `agent` action |
 | `input` | `prompt` | an [`llm`](../tasks/llm.md) action |
+| `result.schema` | `output_schema` | an [`agent`](../tasks/agent.md) action |

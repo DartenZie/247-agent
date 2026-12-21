@@ -12,7 +12,7 @@ One model call, structured output, no loop. `docs/tasks/llm.md`, `docs/internal/
 | `max_tokens` | output cap; default `defaults.llm.max_tokens` (1024) |
 | `system` / `system_file` | static system prompt inline, or a path relative to the config dir; one of the two; no `${…}` (it is prompt-cached) |
 | `prompt` | templated user content, rendered last |
-| `output_schema` | JSON Schema (`type: object`) for the result; without it the result is `{ text }` |
+| `output_schema` | JSON Schema (`type: object`) for the result, inline or a JSON file path relative to the config dir; without it the result is `{ text }` |
 | `budget` | `{ max_usd }` per run; the smaller of this and the task's `budget` applies |
 | `batch` | `true`: Anthropic Message Batches at half price; the run waits (up to 25h) for the result, which arrives as an `llm.batch.ended` event. `anthropic` providers only |
 

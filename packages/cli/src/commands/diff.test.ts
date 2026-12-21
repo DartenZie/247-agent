@@ -828,7 +828,7 @@ describe('oa diff: files the configuration refers to', () => {
         'tasks.d/ops.yaml': edit(
           'tasks.d/ops.yaml',
           '      prompt: Fix the build\n',
-          '      prompt: Fix the build\n      result: { schema: schemas/r.json }\n',
+          '      prompt: Fix the build\n      output_schema: schemas/r.json\n',
         ),
         'tasks.d/chat.yaml': edit(
           'tasks.d/chat.yaml',
@@ -1502,5 +1502,22 @@ describe('oa diff: an older field name (#132)', () => {
     action: { kind: llm, model: claude-haiku-4-5, ${field}: "Summarise \${event.payload.text}" }
 `);
     expect(await between(llm('input'), llm('prompt'))).toEqual([]);
+  });
+
+  it('is no change in an agent action', async () => {
+    const schema = (field: string): Record<string, string> => ({
+      'schemas/r.json': '{"type":"object"}\n',
+      'tasks.d/ops.yaml': edit(
+        'tasks.d/ops.yaml',
+        '      prompt: Fix the build\n',
+        `      prompt: Fix the build\n      ${field}\n`,
+      ),
+    });
+    expect(
+      await between(
+        schema('result: { schema: schemas/r.json }'),
+        schema('output_schema: schemas/r.json'),
+      ),
+    ).toEqual([]);
   });
 });

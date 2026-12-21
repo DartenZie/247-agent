@@ -42,7 +42,8 @@ tasks:
         <request>
         ${event.payload.request}
         </request>
-      result: { path: RESULT.json, schema: schemas/automation-result.json }
+      result: { path: RESULT.json }
+      output_schema: schemas/automation-result.json
       post:
         - cmd: [git, add, --all, --, ".", ":(exclude)RESULT.json"]
         # The live copy of the script, never the worktree's, which the agent can write. It

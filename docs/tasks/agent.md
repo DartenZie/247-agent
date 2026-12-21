@@ -40,7 +40,8 @@ tasks:
         <email>
         ${event.payload.email.body}
         </email>
-      result: { path: RESULT.json, schema: schemas/site_change.json }
+      result: { path: RESULT.json }
+      output_schema: schemas/site_change.json
       post:
         - cmd: ["npm", "run", "build"]
         - cmd: ["git", "commit", "-am", "events: ${result.summary}"]
@@ -216,8 +217,9 @@ workspace with at least:
   be done: missing information, out of scope, refused;
 - `summary`: one or two sentences for a human.
 
-`result.schema` names a JSON Schema file that adds your own fields, such as
-`files_changed`, `diff_stat` or `missing`, and is checked on top. The run's result is
+`output_schema` is a JSON Schema that adds your own fields, such as `files_changed`,
+`diff_stat` or `missing`, and is checked on top. Write it inline as a YAML object, or
+name a JSON file under the configuration directory. The run's result is
 the document itself.
 
 `done` runs the `post` gates. `blocked` skips them and the run still **succeeds**, so an
@@ -338,5 +340,5 @@ reads a failed agent run step by step.
 | `system_file` | no | | a static file under the configuration directory, prepended to the prompt; no `${…}` |
 | `prompt` | yes | | the task; templated |
 | `result.path` | no | `RESULT.json` | where the agent writes its result, relative to the workspace, inside it |
-| `result.schema` | no | | a JSON Schema file under the configuration directory, checked on top of `status` and `summary` |
+| `output_schema` | no | | a JSON Schema, inline or as a file under the configuration directory, checked on top of `status` and `summary` |
 | `post` | no | `[]` | gates after `done`: each `{ cmd: [argv], env?, when? }` |

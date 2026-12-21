@@ -15,7 +15,7 @@ or `connectors/mcp-bridge.ts`. The user-facing page is
 | `actions/agent-config.ts` | the action schema and `defaults.agent` (`max_tool_calls` 40, `budget`, `connector`, `work_dir`) |
 | `actions/agent-policy.ts` | `decidePermission()` and the after-the-fact judgement, pure functions |
 | `actions/agent-workspace.ts` | create, remove and sweep workspaces |
-| `actions/agent-result.ts` | the result contract text and reading/validating `RESULT.json` (zod's `fromJSONSchema` for `result.schema`) |
+| `actions/agent-result.ts` | the result contract text and reading/validating `RESULT.json` (zod's `fromJSONSchema` for `output_schema`) |
 | `actions/agent-session-config.ts` | `model` and `effort` as ACP config options |
 | `actions/agent-transcript.ts` | the transcript writer |
 | `connectors/acp.ts` | the ACP client, the only file importing `@agentclientprotocol/sdk` |
@@ -201,8 +201,8 @@ agent never holds the connector's secrets, only a per-run socket and token.
 
 `agent-result.ts` appends to every prompt: leave `result.path` (default
 `RESULT.json`, relative, no `..`) in the workspace, a JSON object with at least
-`status: "done" | "blocked"` and `summary`, plus the task's `result.schema` (read
-relative to `agent.yaml` and kept under it) as JSON; and "do not publish, push or
+`status: "done" | "blocked"` and `summary`, plus the task's `output_schema` (inline, or a
+file read relative to `agent.yaml` and kept under it, `actions/output-schema.ts`) as JSON; and "do not publish, push or
 deploy anything". After turn 1 the runner reads it. Only a **missing** file
 (`ENOENT`/`ENOTDIR`, including a missing parent directory) gets one nudge turn in the
 same session ("You have not written RESULT.json. Write it now and do nothing else."

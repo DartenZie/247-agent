@@ -6,6 +6,7 @@ import { BATCH_WAIT_MS } from '../llm/batches.js';
 import { Budget, EFFORTS } from '../llm/config.js';
 import type { LlmCall, LlmCallContext, LlmCallResult, LlmPort } from '../llm/types.js';
 import type { JsonValue } from '../store/types.js';
+import { OutputSchemaFile, readSchemaFile } from './output-schema.js';
 import { NonRetryableError, type ActionContext } from './types.js';
 
 const NAME = /^[a-z][a-z0-9_]*$/;
@@ -31,8 +32,13 @@ export const LlmAction = z
     system_file: z.string().min(1).optional(),
     /** Templated; the user turn. */
     prompt: z.string().min(1),
-    /** A JSON Schema object; with it the result is the parsed object, without it `{text}`. */
-    output_schema: z.looseObject({ type: z.literal('object') }).optional(),
+    /**
+     * A JSON Schema object, inline or as a file relative to agent.yaml; with it the result
+     * is the parsed object, without it `{text}`.
+     */
+    output_schema: z
+      .union([OutputSchemaFile, z.looseObject({ type: z.literal('object') })])
+      .optional(),
     budget: Budget.optional(),
     /** Message Batches (anthropic providers): half price, the run waits up to 25h for the result. */
     batch: z.boolean().optional(),
@@ -84,7 +90,10 @@ export async function runLlm(action: unknown, ctx: ActionContext): Promise<JsonV
     model,
     system,
     input,
-    outputSchema: cfg.output_schema,
+    outputSchema:
+      typeof cfg.output_schema === 'string'
+        ? readSchemaFile((f) => llm.readSystemFile(f), cfg.output_schema, { object: true })
+        : cfg.output_schema,
     maxTokens,
     effort: cfg.effort ?? llm.defaults.effort,
     maxUsd,

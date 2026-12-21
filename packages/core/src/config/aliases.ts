@@ -39,6 +39,7 @@ interface Alias {
 const TRIGGER_ALIASES: readonly Alias[] = [{ old: ['type_any'], name: 'type' }];
 const ACTION_ALIASES: Partial<Record<string, readonly Alias[]>> = {
   llm: [{ old: ['input'], name: 'prompt' }],
+  agent: [{ old: ['result', 'schema'], name: 'output_schema' }],
 };
 const POST_GATE_ALIASES: readonly Alias[] = [{ old: ['shell'], name: 'cmd' }];
 

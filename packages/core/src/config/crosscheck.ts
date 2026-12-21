@@ -1,4 +1,4 @@
-import { existsSync, statSync } from 'node:fs';
+import { existsSync, readFileSync, statSync } from 'node:fs';
 import { isAbsolute, resolve } from 'node:path';
 
 import {
@@ -7,6 +7,7 @@ import {
   type ProtectedPath,
   type SandboxConfig,
 } from '../actions/sandbox.js';
+import { parseSchemaText } from '../actions/output-schema.js';
 import { netProxySocket } from '../actions/sandbox-net.js';
 import type { AgentActionConfig } from '../actions/agent.js';
 import {
@@ -25,6 +26,7 @@ import {
 } from '../actions/chat-config.js';
 import type { ShellActionConfig } from '../actions/shell.js';
 import { socketPathProblem } from '../api/socket-path.js';
+import { errorMessage } from '../errors.js';
 import { compileNamePattern, compileTypePattern, isTypePattern } from '../expr/glob.js';
 import { compileFilter } from '../expr/jmespath.js';
 import {
@@ -66,8 +68,8 @@ export const isInside = isInsidePath;
  * the provider reports cost itself); an `llm` task's `system_file` exists under the config
  * directory; a `decide` task's provider is of type `openrouter`, the only one that serves the
  * Decisions API; an `llm` task with `batch: true` has an `anthropic` provider, the only type
- * with a batch API here; an `agent` task's `model` (when set), `system_file` and `result.schema`
- * likewise. Run at daemon start, on reload and by `oa validate agent.yaml`, so no unpriced
+ * with a batch API here; an `agent` task's `model` (when set) and `system_file` likewise; an
+ * `output_schema` file of either kind exists there and holds a schema the runner takes. Run at daemon start, on reload and by `oa validate agent.yaml`, so no unpriced
  * call can be configured.
  */
 export function checkLlmTasks(tasks: readonly TaskConfig[], ctx: LlmCheckContext): ConfigIssue[] {
@@ -77,6 +79,25 @@ export function checkLlmTasks(tasks: readonly TaskConfig[], ctx: LlmCheckContext
     const issue = fileUnderIssue(ctx, field, relative, path);
     if (issue !== undefined) {
       issues.push(issue);
+    }
+  };
+  /** An `output_schema` file: as a `system_file`, and holding a schema the runner takes. */
+  const schemaFile = (relative: string, path: string, opts: { object: boolean }): void => {
+    const issue = fileUnderIssue(ctx, 'output_schema', relative, path);
+    if (issue !== undefined) {
+      issues.push(issue);
+      return;
+    }
+    let text: string;
+    try {
+      text = readFileSync(resolve(ctx.configDir, relative), 'utf8');
+    } catch (err) {
+      issues.push({ path, message: `cannot read output_schema ${relative}: ${errorMessage(err)}` });
+      return;
+    }
+    const r = parseSchemaText(text, relative, opts);
+    if (!r.ok) {
+      issues.push({ path, message: r.error });
     }
   };
   tasks.forEach((task, i) => {
@@ -94,8 +115,8 @@ export function checkLlmTasks(tasks: readonly TaskConfig[], ctx: LlmCheckContext
         if (a.system_file !== undefined) {
           fileUnder('system_file', a.system_file, at('system_file'));
         }
-        if (a.result.schema !== undefined) {
-          fileUnder('result.schema', a.result.schema, at('result.schema'));
+        if (typeof a.output_schema === 'string') {
+          schemaFile(a.output_schema, at('output_schema'), { object: false });
         }
         return;
       }
@@ -156,6 +177,9 @@ export function checkLlmTasks(tasks: readonly TaskConfig[], ctx: LlmCheckContext
       }
       if (a.kind === 'llm' && a.system_file !== undefined) {
         fileUnder('system_file', a.system_file, at('system_file'));
+      }
+      if (a.kind === 'llm' && typeof a.output_schema === 'string') {
+        schemaFile(a.output_schema, at('output_schema'), { object: true });
       }
     });
   });
