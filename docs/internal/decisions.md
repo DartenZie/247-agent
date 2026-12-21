@@ -90,6 +90,19 @@ exists only because Codex's OS sandbox is a stronger guarantee than a string mat
 commands it never asks about. The check catches a step outside the policy; it does not
 prevent it, which is why the program is also sandboxed.
 
+A violation stays non-retryable even when the call was harmless (#345: Claude Code ran
+`ls` in a task without `execute`). The tool already ran, outside what the task allows;
+a retry would spend the budget again on an agent that may do the same, and the check
+cannot tell a harmless call from a harmful one without parsing shell. Prevention is
+moved earlier instead: an `acp` manifest's `session.without` names, per tool kind, the
+`_meta` of `session/new` that takes those tools away, and the runner sends the merged
+entries of every kind the task does not grant. Manifest-declared, not built in, so the
+core knows no agent program by name and an adapter's keys change with a manifest edit
+(claude-agent-acp reads `_meta.claudeCode.options.disallowedTools`; codex-acp and
+opencode read no such key at `session/new`). A settings file written into the workspace
+was rejected: it would land in the worktree's diff and the gates' commit. The prompt
+also states the run's tools and commands, as guidance, never as a boundary.
+
 ## The sandbox is per program, not per run, and keeps the daemon's uid
 
 The trust boundary is the daemon's uid: any process running as `247-agent` can reach
@@ -162,3 +175,28 @@ The daemon finds its install root (`OA_HOME`, else the nearest ancestor of its s
 with `bin/247-agent-core`) and puts `<root>/bin` and its own Node first on `PATH` for
 every child. That is why manifests name bundled connectors by launcher and work
 unchanged in development, in `/opt/247-agent` and in a package install.
+
+## Releases signed with a project key, checked with `openssl`
+
+Whoever can replace release assets can replace a tarball and its `.sha256` together, so
+a checksum from the same place proves nothing. Every tarball, `.deb` and `.rpm` is
+therefore signed in the release workflow with an ECDSA P-256 key held as the repository
+secret `RELEASE_SIGNING_KEY`. The public key is in the repository and embedded in
+`install.sh`, which comes from the repository and not from the release assets
+(`packaging.md`, "Signed releases").
+
+| Candidate | Verdict |
+|---|---|
+| GitHub artifact attestations alone (`actions/attest-build-provenance`, keyless Sigstore) | No key to manage, but verifying needs `gh attestation verify` with a GitHub login, or `cosign`. A plain `curl \| sh` host has neither. Kept as a second, manual check. |
+| `cosign sign-blob`, keyless | The installer would need `cosign` and a check of the workflow identity. Same problem: a tool the server does not have. |
+| minisign or signify with a project key | The right shape, but `minisign` is not on a stock server, so the installer would have to install a tool or ship a verifier. |
+| A project key checked with `openssl` | Chosen. `openssl` is on every host that has `curl` with CA certificates, so the default install keeps working with no login and no extra tool. |
+
+A default install that fails on a stock host would teach everyone `--insecure`, which is
+why the verifier had to be a tool the host already has.
+
+Commitment: no unsigned releases (the workflow fails without the secret); the installer
+never installs a tool, stops when it cannot verify, and takes another key only from a
+local file (`--pubkey`); the key is rotated in one commit on `main` before a tag
+(`howto/release.md`). The scheme covers replaced release assets. It does not cover a
+compromised `main`: the installer and the key come from there.

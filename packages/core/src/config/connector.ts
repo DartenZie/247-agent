@@ -1,13 +1,15 @@
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 
-import { parse as parseYaml } from 'yaml';
 import { z } from 'zod';
 
 import { AgentSandbox } from '../actions/sandbox.js';
 import { socketPathProblem } from '../api/socket-path.js';
+import { withoutConflict } from '../connectors/acp-meta.js';
+import { TOOL_KINDS } from '../connectors/acp-types.js';
 import { PollerConfig } from '../connectors/poller.js';
 import { errorMessage } from '../errors.js';
 import { collectTemplateRefs } from '../expr/template.js';
+import { parseYamlText } from '../parse-text.js';
 import { timerDuration } from './duration.js';
 import { issuesFromZod, type ConfigIssue } from './load.js';
 import { validateEventType } from './validators.js';
@@ -79,6 +81,17 @@ const ManifestFields = z.strictObject({
    * filtering proxy (`[]`: none at all). Default `none`: the program runs as the daemon.
    */
   sandbox: AgentSandbox.optional(),
+  /**
+   * `acp` only: what each session is opened with. `without` maps an ACP tool kind to extra
+   * `_meta` for `session/new` that takes the program's tools of that kind away; a task
+   * whose `tools` lacks the kind gets it, merged (objects merge, arrays concatenate), so
+   * the agent never sees a tool the policy would refuse. Sent as written.
+   */
+  session: z
+    .strictObject({
+      without: z.partialRecord(z.enum(TOOL_KINDS), z.record(z.string(), z.json())).default({}),
+    })
+    .optional(),
   restart: z
     .strictObject({
       /** First delay after a crash; doubles up to `max`. */
@@ -209,6 +222,21 @@ export const ConnectorManifest = ManifestFields.superRefine((m, ctx) => {
         message: 'a built-in connector cannot be an acp agent',
       });
     }
+  }
+  if (m.session !== undefined && m.transport !== 'acp') {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['session'],
+      message: 'only an acp connector opens sessions: session applies to transport "acp"',
+    });
+  }
+  const conflict = m.session === undefined ? undefined : withoutConflict(m.session.without);
+  if (conflict !== undefined) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['session', 'without'],
+      message: `two entries set "${conflict}" to different values; a task that withholds both kinds would get both`,
+    });
   }
   if (m.sandbox !== undefined && m.sandbox.backend !== 'none' && m.transport !== 'acp') {
     ctx.addIssue({
@@ -346,7 +374,7 @@ export function parseManifest(doc: unknown, file: string): ConnectorLoadResult {
 export function loadManifestFile(path: string): ConnectorLoadResult {
   let doc: unknown;
   try {
-    doc = parseYaml(readConfigText(path));
+    doc = parseYamlText(readConfigText(path));
   } catch (err) {
     const message = errorMessage(err);
     return {

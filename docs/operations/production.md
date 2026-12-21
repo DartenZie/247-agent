@@ -1,8 +1,8 @@
 # Running in production
 
 How the daemon lives on a Linux server: where things are, the systemd unit and what it
-protects, how secrets get in, how to change configuration, upgrade, roll back, back up
-and read the logs. The [install page](../getting-started/install.md) puts all of this in
+protects, how secrets get in, how to change configuration, verify a release, upgrade,
+roll back, back up and read the logs. The [install page](../getting-started/install.md) puts all of this in
 place; this page is for operating it afterwards.
 
 ## Layout
@@ -277,6 +277,90 @@ re-reads its secrets on every poll, so with `file` it needs nothing. A connector
 own unit reads its own unit's credentials: restart it with
 `systemctl restart 247-agent-connector@<name>`.
 Runs already in flight keep the value they resolved at start.
+
+## Verifying a release
+
+Every release tarball, `.deb` and `.rpm` has two files next to it on the release page:
+`<file>.sha256`, its SHA-256 checksum, and `<file>.sig`, a signature over the file by the
+247-agent release key. The release key is an ECDSA P-256 key. This is its public half:
+
+```
+-----BEGIN PUBLIC KEY-----
+MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEM2U6/VEs242+WuWXAsnoreXCBaQj
+ehbbBq1iX07rhT+uP9wwXajY9tXxdygG4xuOCpat744w0OLPv0nzUGYo+g==
+-----END PUBLIC KEY-----
+```
+
+Its fingerprint, the SHA-256 of the key in DER form, is
+`ea07614c233407c43b6dc585255a36c9e4ac1bcca5ac73cd904cd35cb4f204f3`.
+
+### What the installer checks
+
+The [installer script](../getting-started/install.md#the-installer-script-any-other-linux)
+carries the public key inside it. Before it unpacks anything, it checks the tarball in
+two ways, for a release download and for `--from` alike:
+
+- the checksum in `<tarball>.sha256` matches the tarball;
+- `<tarball>.sig` is a signature of the tarball by the release key. `openssl` does this
+  check. It is on almost every Linux host that has `curl`.
+
+The installer stops, and installs nothing, when the `.sha256` or the `.sig` is missing,
+when `openssl` is not installed, when the checksum does not match, or when the signature
+is not valid. The message names the problem and the file. The installer never installs
+`openssl` for you.
+
+Two options change this:
+
+| Option | Effect |
+|---|---|
+| `--insecure` (or `OA_INSECURE=1`) | install even when the `.sha256` or the `.sig` is missing, or `openssl` is not installed. The installer prints a warning that names each check it skipped. A `.sha256` or `.sig` that is present and does not match still stops the install |
+| `--pubkey <file>` (or `OA_PUBKEY=<file>`) | check the signature against the public key in this PEM file instead of the release key, for a build you signed yourself. The installer prints which key it used. The file must be on the machine; the installer never downloads a key |
+
+> [!WARNING]
+> `--insecure` turns off the check that the tarball is the one the project released.
+> Use it only for a tarball whose origin you know, such as one you built on the same
+> machine.
+
+To install a build of your own with the full check, sign it with a key of your own and
+pass the public half to the installer. In a checkout, after `npm run release`:
+
+```sh
+openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out my-release.key
+openssl pkey -in my-release.key -pubout -out my-release.pub
+openssl dgst -sha256 -sign my-release.key \
+  -out dist-release/247-agent-<version>-linux-x64.tar.gz.sig \
+  dist-release/247-agent-<version>-linux-x64.tar.gz
+sudo sh scripts/install.sh --from dist-release/247-agent-<version>-linux-x64.tar.gz --pubkey my-release.pub
+```
+
+### Verify a release by hand
+
+Do this for a `.deb`, an `.rpm`, or a tarball you install by hand. Download the file with
+its `.sha256` and `.sig` from the release page, and save the public key above as
+`247-agent-release.pub`. Check that the key is the right one:
+
+```sh
+openssl pkey -pubin -in 247-agent-release.pub -outform DER | sha256sum
+```
+
+It prints `ea07614c233407c43b6dc585255a36c9e4ac1bcca5ac73cd904cd35cb4f204f3  -`. Then run
+three checks, here for the `amd64` package:
+
+```sh
+sha256sum -c 247-agent_<version>-1_amd64.deb.sha256
+openssl dgst -sha256 -verify 247-agent-release.pub -signature 247-agent_<version>-1_amd64.deb.sig 247-agent_<version>-1_amd64.deb
+gh attestation verify 247-agent_<version>-1_amd64.deb --repo DartenZie/247-agent
+```
+
+1. The checksum: `sha256sum` prints the file name and `OK`. On macOS, use
+   `shasum -a 256 -c` instead.
+2. The signature: `openssl` prints `Verified OK`.
+3. The build provenance: the [GitHub CLI](https://cli.github.com/) checks that the file
+   was built by this repository's release workflow on GitHub. It needs `gh` and a
+   GitHub login, and it does not depend on the release key, so it is a second,
+   independent check. It exits 0 when the check passes.
+
+Any other output means the file is not the one the project released. Do not install it.
 
 ## Upgrading and rolling back
 

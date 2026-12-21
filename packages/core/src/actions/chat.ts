@@ -62,7 +62,7 @@ import {
   systemBlocks,
   tailText,
   turnMessages,
-  windowStart,
+  windowBounds,
   type TurnFrame,
 } from './chat-window.js';
 import {
@@ -315,6 +315,23 @@ async function runTurn(
     return {
       reply: null,
       absorbed_by: got.by,
+      tool_calls: [],
+      conversation: conversationView(got.conversation),
+      usage: NO_USAGE,
+    };
+  }
+  if (got.status === 'duplicate') {
+    // The conversation already holds this message: it is not answered again, before or
+    // after a reset, and nothing is sent to the chat.
+    const duplicate = { message_id: got.entry.message_id, entry_id: got.entry.id };
+    ctx.log.info('chat.duplicate', {
+      conversation: got.conversation.id,
+      ...duplicate,
+      read_by: got.entry.run_id,
+    });
+    return {
+      reply: null,
+      duplicate,
       tool_calls: [],
       conversation: conversationView(got.conversation),
       usage: NO_USAGE,
@@ -595,7 +612,7 @@ class Turn {
       after,
       last: MAX_WINDOW_ENTRIES,
     });
-    const from = windowStart(newest, max);
+    const { from, upto } = windowBounds(newest, after, max);
     // Open questions stay open after a compaction folded them: read past the summary.
     const recent =
       after === 0 ? newest : this.conversations.entries(this.conv.id, { last: MAX_WINDOW_ENTRIES });
@@ -607,7 +624,6 @@ class Turn {
         Object.assign(extra, redactJson(fields, this.hide));
       }
     }
-    const upto = newest.at(-1)?.id ?? from;
     const frame: Frame = {
       from,
       upto,

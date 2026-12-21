@@ -58,8 +58,9 @@ On Debian, Ubuntu or Fedora, the package from the
 sudo apt install ./247-agent_<version>-1_amd64.deb     # or: sudo dnf install ./247-agent-<version>-1.x86_64.rpm
 ```
 
-On any other Linux, the installer script, which downloads the release tarball and sets
-up the user, `/etc/247-agent` and the systemd unit:
+On any other Linux, the installer script, which downloads the release tarball, checks
+its checksum and its signature by the project's release key, and sets up the user,
+`/etc/247-agent` and the systemd unit:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/DartenZie/247-agent/main/scripts/install.sh | sh

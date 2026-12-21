@@ -17,6 +17,10 @@ sandbox:
   backend: bwrap
   ro_binds: [/var/lib/247-agent/repos/website]
   network: { allow: [api.anthropic.com, registry.npmjs.org] }
+session:
+  without:
+    execute: { claudeCode: { options: { disallowedTools: [Bash, Monitor] } } }
+    fetch: { claudeCode: { options: { disallowedTools: [WebFetch, WebSearch] } } }
 restart: { base: 1s, max: 60s }
 ```
 
@@ -34,6 +38,9 @@ Line by line:
   allowlist below.
 - `sandbox` runs the program in bubblewrap for its whole life, and `network` leaves it
   one way out. Both are explained below.
+- `session.without` takes Claude Code's shell and web tools away from a task that does
+  not grant `execute` or `fetch`, explained under
+  [Tools a task does not grant](#tools-a-task-does-not-grant).
 
 Tasks name it with `connector: claude`, or `defaults.agent.connector: claude` in
 `agent.yaml` names it for every agent task.
@@ -76,6 +83,43 @@ Any program that speaks ACP version 1 over stdio works: `gemini --experimental-a
 ask before acting. To find a program's model and effort option values, open a session
 once and read the options it offers; a wrong value fails the run with the offered values
 in the error.
+
+## Tools a task does not grant
+
+A task's `tools` lists the kinds of tools its agent may use. The daemon refuses every
+other call the agent asks permission for. Some programs do not ask for everything:
+Claude Code runs reads and read-only commands such as `ls` or `git status` on its own.
+The daemon still checks such a call when the program reports it, and a call outside the
+task's policy ends the run with this error, without a retry:
+
+```
+agent ran a tool call outside the policy without asking (tool kind "execute" is not in tools); session cancelled
+```
+
+So a task without `execute` fails as soon as the agent decides to look around with
+`ls`. `session.without` prevents that: for each tool kind, it names what to send the
+program at the start of a session so that the program takes its tools of that kind
+away. The daemon sends the entry of every kind the task's `tools` lacks, so the agent
+never sees a tool its task does not grant.
+
+For Claude Code, `claudeCode.options.disallowedTools` lists tools that Claude Code
+removes from the session:
+
+| Kind | Claude Code's tools of that kind |
+|---|---|
+| `execute` | `Bash`, and `Monitor`, which runs a command in the background |
+| `fetch` | `WebFetch`, `WebSearch` |
+
+The `agent.session_opened` log line names the kinds taken away, for example
+`"without": "execute,fetch"`. A task that grants a kind keeps those tools, and its
+policy still judges every call. Each task's prompt also tells the agent what it may
+use: the tool kinds, and either the commands that `bash_allow` lets through or that it
+must run none.
+
+Codex and OpenCode offer no such switch per session. Codex runs commands inside its own
+sandbox without asking, so a Codex task without `execute` relies on the prompt alone.
+Configure OpenCode with `"permission": {"bash": "ask"}` so that it asks before a command,
+which the daemon then refuses.
 
 ## The sandbox
 

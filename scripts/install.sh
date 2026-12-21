@@ -14,7 +14,13 @@ version). One line, as root or a sudoer:
 Options (each also as an environment variable):
   --version <v>        release to install (default: the latest GitHub release)       OA_VERSION
   --from <file|url>    install this tarball instead of a release download (local     OA_FROM
-                       builds from `npm run release`); a .sha256 next to it is checked
+                       builds from `npm run release`); its .sha256 and .sig are read
+                       from next to it, as for a release
+  --pubkey <file>      check the signature against the public key in this PEM file    OA_PUBKEY
+                       instead of the 247-agent release key (a build you signed)
+  --insecure           go on when the .sha256 or the .sig is missing or openssl is     OA_INSECURE=1
+                       not installed, and say what was not checked; a .sha256 or
+                       .sig that does not match still stops the install
   --repo <owner/name>  GitHub repository (default DartenZie/247-agent)               OA_REPO
   --prefix <dir>       the install root, a symlink (default /opt/247-agent); each     OA_PREFIX
                        version lives in <prefix>-<version>, so rollback is `ln -sfn`
@@ -22,6 +28,10 @@ Options (each also as an environment variable):
   --no-service         only the tree and the symlinks: no user, no /etc, no unit
   --no-restart         do not restart a running daemon after an upgrade
   -h, --help
+
+Before it unpacks anything, it checks the tarball against its .sha256 and its .sig, a
+signature by the 247-agent release key (embedded in this script) that openssl verifies.
+A missing file, a missing openssl, a wrong checksum or a bad signature stops it.
 
 Layout after `install.sh` (docs/operations/production.md):
   /opt/247-agent -> /opt/247-agent-<version>   bin/ lib/ node/ node_modules/ share/
@@ -38,11 +48,22 @@ Layout after `install.sh` (docs/operations/production.md):
 # (/etc/247-agent, the config) is created with an explicit mode.
 umask 022
 
+# The 247-agent release key: every release tarball, .deb and .rpm has a .sig by its private
+# half (docs/internal/packaging.md). packaging/release-signing.pub.pem holds the same bytes,
+# and release-key.test.ts keeps the two equal. Only --pubkey (OA_PUBKEY) replaces it.
+release_key='-----BEGIN PUBLIC KEY-----
+MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEM2U6/VEs242+WuWXAsnoreXCBaQj
+ehbbBq1iX07rhT+uP9wwXajY9tXxdygG4xuOCpat744w0OLPv0nzUGYo+g==
+-----END PUBLIC KEY-----'
+
 version=${OA_VERSION:-}
 from=${OA_FROM:-}
 repo=${OA_REPO:-DartenZie/247-agent}
 prefix=${OA_PREFIX:-/opt/247-agent}
 bin_dir=${OA_BIN_DIR:-/usr/local/bin}
+pubkey=${OA_PUBKEY:-}
+insecure=0
+[ "${OA_INSECURE:-}" = 1 ] && insecure=1
 service=1
 restart=1
 while [ $# -gt 0 ]; do
@@ -52,6 +73,8 @@ while [ $# -gt 0 ]; do
     --repo) repo=$2; shift 2 ;;
     --prefix) prefix=$2; shift 2 ;;
     --bin-dir) bin_dir=$2; shift 2 ;;
+    --pubkey) pubkey=$2; shift 2 ;;
+    --insecure) insecure=1; shift ;;
     --no-service) service=0; shift ;;
     --no-restart) restart=0; shift ;;
     -h|--help) printf '%s\n' "$usage"; exit 0 ;;
@@ -140,18 +163,43 @@ trap 'rm -rf "$tmp"' EXIT
 trap 'rm -rf "$tmp" || :; trap - EXIT; exit 130' INT
 trap 'rm -rf "$tmp" || :; trap - EXIT; exit 143' TERM
 
-# --- get the tarball -----------------------------------------------------------------
+# --- the key the signature is checked against ---------------------------------------
+# The embedded release key, or the local file --pubkey names. Nothing downloaded is ever
+# used as the key, and a key other than the project's is named in the output.
+if [ -n "$pubkey" ]; then
+  [ -f "$pubkey" ] || die "no such key file: $pubkey"
+  if command -v openssl > /dev/null 2>&1; then
+    openssl pkey -pubin -in "$pubkey" -noout > /dev/null 2>&1 || die "not a PEM public key: $pubkey"
+  fi
+  cp "$pubkey" "$tmp/key.pem"
+  key_name="the key in $pubkey"
+  say "note: checking the signature against the key in $pubkey, not the 247-agent release key"
+else
+  printf '%s\n' "$release_key" > "$tmp/key.pem"
+  key_name="the 247-agent release key"
+fi
+
+# --- get the tarball, its .sha256 and its .sig -----------------------------------------
+# A .sha256 or .sig that cannot be fetched is left out; the checks below decide.
+fetch_beside() { # $1: the tarball's URL
+  for ext in sha256 sig; do
+    curl -fsSL -o "$tmp/release.tar.gz.$ext" "$1.$ext" 2> /dev/null || rm -f "$tmp/release.tar.gz.$ext"
+  done
+}
 if [ -n "$from" ]; then
+  src=$from
   case $from in
     http://*|https://*)
       need curl
       say "downloading $from"
       curl -fsSL -o "$tmp/release.tar.gz" "$from"
-      curl -fsSL -o "$tmp/release.tar.gz.sha256" "$from.sha256" 2> /dev/null || true ;;
+      fetch_beside "$from" ;;
     *)
       [ -f "$from" ] || die "no such file: $from"
       cp "$from" "$tmp/release.tar.gz"
-      [ -f "$from.sha256" ] && cp "$from.sha256" "$tmp/release.tar.gz.sha256" ;;
+      for ext in sha256 sig; do
+        if [ -f "$from.$ext" ]; then cp "$from.$ext" "$tmp/release.tar.gz.$ext"; fi
+      done ;;
   esac
 else
   need curl
@@ -167,17 +215,43 @@ else
   fi
   asset=247-agent-$version-$target.tar.gz
   url=https://github.com/$repo/releases/download/v$version/$asset
+  src=$url
   say "downloading $url"
   curl -fsSL -o "$tmp/release.tar.gz" "$url" || die "no release $version for $target at $url"
-  curl -fsSL -o "$tmp/release.tar.gz.sha256" "$url.sha256" || die "missing checksum $url.sha256"
+  fetch_beside "$url"
 fi
+
+# --- verify, before anything is unpacked ---------------------------------------------
+# The same for every source. A .sha256 or .sig that is there must match, --insecure or
+# not. --insecure only lets a missing one, or a missing openssl, through, and says so.
+unverified() { # $1: what is missing; $2: the check it leaves undone
+  if [ "$insecure" = 1 ]; then
+    printf 'install.sh: WARNING: %s; --insecure: the %s was NOT checked\n' "$1" "$2" >&2
+  else
+    die "$1; pass --insecure to install without checking the $2"
+  fi
+}
 if [ -f "$tmp/release.tar.gz.sha256" ]; then
   expected=$(cut -d' ' -f1 "$tmp/release.tar.gz.sha256")
   actual=$(sha256 "$tmp/release.tar.gz")
-  [ "$expected" = "$actual" ] || die "checksum mismatch: expected $expected, got $actual"
+  [ "$expected" = "$actual" ] || die "checksum mismatch: $src.sha256 says $expected, $src is $actual"
   say "checksum ok"
 else
-  say "note: no .sha256 file, tarball not verified"
+  unverified "no checksum: $src.sha256 was not found" checksum
+fi
+if [ ! -f "$tmp/release.tar.gz.sig" ]; then
+  unverified "no signature: $src.sig was not found" signature
+elif ! command -v openssl > /dev/null 2>&1; then
+  if [ "$insecure" = 1 ]; then
+    unverified "no openssl: it is needed to check the signature of $src" signature
+  else
+    die "no openssl: it is needed to check the signature of $src; install it, or pass --insecure to install without checking the signature"
+  fi
+elif openssl dgst -sha256 -verify "$tmp/key.pem" -signature "$tmp/release.tar.gz.sig" \
+  "$tmp/release.tar.gz" > /dev/null 2>&1; then
+  say "signature ok ($key_name)"
+else
+  die "bad signature: $src.sig is not a signature of $src by $key_name"
 fi
 
 # --- unpack and read what it is ------------------------------------------------------

@@ -874,6 +874,28 @@ describe('oa diff: levels of what was not judged safe', () => {
     ]);
   });
 
+  it('widens a tool kind that session.without no longer takes away, narrows a new one', async () => {
+    const session = (entries: string[]): Record<string, string> => ({
+      'connectors.d/claude.yaml': `${BASE['connectors.d/claude.yaml'] ?? ''}session:\n  without:\n${entries.map((e) => `    ${e}\n`).join('')}`,
+    });
+    const execute = 'execute: { claudeCode: { options: { disallowedTools: [Bash] } } }';
+    const fetch = 'fetch: { claudeCode: { options: { disallowedTools: [WebFetch] } } }';
+    expect(await between(session([execute, fetch]), session([fetch]))).toEqual([
+      'widened   connector "claude": session.without: no longer takes "execute" tools away from a task that does not grant them; the policy still refuses them, but a call the agent makes without asking runs before the run fails',
+    ]);
+    expect(await between(session([fetch]), session([execute, fetch]))).toEqual([
+      'narrowed  connector "claude": session.without: now takes "execute" tools away from a task that does not grant them',
+    ]);
+    expect(
+      await between(
+        session([execute]),
+        session(['execute: { claudeCode: { options: { disallowedTools: [Bash, Monitor] } } }']),
+      ),
+    ).toEqual([
+      'changed   connector "claude": session.without.execute.claudeCode.options.disallowedTools: ["Bash"] → ["Bash","Monitor"]; needs reading',
+    ]);
+  });
+
   it('widens approvers removed or extended and more allowed chats', async () => {
     const access = (cfg: string): Record<string, string> => ({
       'connectors.d/chat.yaml': edit(

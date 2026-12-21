@@ -58,7 +58,8 @@ When the target is the build machine it smoke-tests the stage: `oa --version` an
 tarball does not carry the build user's uid. The tarball and its `.sha256` land in
 `dist-release/`. Each `.sha256` file, here and from `scripts/build-package.sh`, is one
 line `<hash>  <file name>` with two spaces, so `sha256sum -c` and `shasum -a 256 -c`
-accept it; `install.sh` reads only the hash.
+accept it; `install.sh` reads only the hash. Neither script signs: a local build has no
+`.sig` until it is signed (below).
 
 `scripts/stage-share.sh <stage>` fills `share/`. The layout keeps every relative link in
 the shipped docs working as in a checkout: `share/doc/examples` is a link to
@@ -130,7 +131,7 @@ same contents as the `.deb`.
 
 `scripts/install.sh`, shipped as `share/install.sh` and attached to every release,
 installs or upgrades from the GitHub release: it picks the tarball for the machine's
-architecture, verifies the checksum, unpacks to `/opt/247-agent-<version>` with
+architecture, verifies the checksum and the signature (signed releases, below), unpacks to `/opt/247-agent-<version>` with
 `/opt/247-agent` as a symlink, links `oa` into `/usr/local/bin`, creates the user, writes
 a starter `/etc/247-agent` once, installs the units and starts the service. It sets
 umask 022 and makes the tree `u+rwX,go+rX,go-w` after the copy, so neither a caller's
@@ -148,7 +149,8 @@ restarted unless `--no-restart`. After a start or a restart it runs the new tree
 `share/check-service.sh` and, if the daemon is not up, exits 1 with the rollback
 command. It never rolls back by itself, because the new version may already have
 migrated `state.db`. Options: `--version`, `--from <tarball>`, `--repo`, `--prefix`,
-`--bin-dir`, `--no-service`, `--no-restart`. `uninstall.sh` removes what the installer
+`--bin-dir`, `--no-service`, `--no-restart`, `--pubkey <file>`, `--insecure`, each but
+the last three also as an `OA_*` variable (`OA_PUBKEY`, `OA_INSECURE=1`). `uninstall.sh` removes what the installer
 put there and keeps config, state, drop-ins and the user unless `--purge`.
 
 The package and the installer both own `/opt/247-agent`; the user docs say not to mix
@@ -160,6 +162,74 @@ package manager. It also exits 1 on a musl host (`ldd --version` says musl, or
 glibc, as Debian's `musl` package installs, is not enough), because the bundled Node.js and SQLite addon are glibc
 builds. The usage text is a string in the script, not its header comment read from
 `$0`, so `--help` works when the script is piped into `sh -s --`.
+
+## Signed releases
+
+Every `.tar.gz`, `.deb` and `.rpm` a release publishes has a `.sig` next to its
+`.sha256`: a DER ECDSA signature over the artifact itself (not over the `.sha256`), made
+with `openssl dgst -sha256 -sign` by the project's release key, an ECDSA P-256 key. It is
+checked with `openssl dgst -sha256 -verify <pub.pem> -signature <artifact>.sig
+<artifact>`, which OpenSSL 1.1.1, 3.x and LibreSSL all accept.
+
+Where the key lives:
+
+- The private key is the repository secret `RELEASE_SIGNING_KEY`, a PEM private key. Only
+  the release workflow reads it.
+- The public key is `packaging/release-signing.pub.pem`. `scripts/install.sh` embeds the
+  same bytes as `release_key`, and `docs/operations/production.md` prints them with
+  their fingerprint, the SHA-256 of the DER form. `release-key.test.ts` keeps all three
+  equal and pins the fingerprint, the way `version.test.ts` keeps the version.
+
+`scripts/sign-release.sh [--pubkey <pub.pem>] <key-file> <dir>` signs every `.tar.gz`,
+`.deb` and `.rpm` in `<dir>`, then verifies each signature against
+`packaging/release-signing.pub.pem`, or the key `--pubkey` names. A key that does not
+match fails the script and leaves no `.sig` behind. `sign-release-script.test.ts` drives
+it with throwaway keys. `build-release.sh` and `build-package.sh` never sign and need no
+key.
+
+The release workflow fails at its first step when the secret is empty: there are no
+unsigned releases. After the build it writes the secret to a file under `$RUNNER_TEMP`
+(outside the workspace) with umask 077, runs `sign-release.sh` against the committed
+public key, and removes the file in an `if: always()` step; nothing echoes the key. A
+secret that is not the private half of the committed key fails the job before anything is
+published. Each matrix target signs its own artifacts. The workflow also creates a GitHub
+build-provenance attestation for each artifact (`actions/attest-build-provenance`, which
+needs `id-token: write` and `attestations: write`). The installer does not read
+attestations; `gh attestation verify <file> --repo DartenZie/247-agent` is the second,
+independent check the user docs show.
+
+`install.sh` checks the same way for every source, a release download, `--from <url>`
+and `--from <file>`, before it unpacks anything: the `.sha256` must match, and the `.sig`
+must verify against the embedded key, or against the local PEM file `--pubkey`
+(`OA_PUBKEY`) names. The output names a key other than the project's. Nothing downloaded
+is ever used as the key, and no other variable changes the trust anchor. A missing
+`.sha256` or `.sig`, or a host without `openssl`, stops it unless `--insecure`
+(`OA_INSECURE=1`), which goes on with a warning on stderr naming each check it skipped. A
+file that is present and does not match stops it with or without `--insecure`. It never
+installs `openssl`. The messages name the problem and the file (`no checksum:`,
+`no signature:`, `no openssl:`, `checksum mismatch:`, `bad signature:`);
+`install-script.test.ts` covers each with each source, through a `curl` shim and a `PATH`
+without `openssl`.
+
+Why this scheme: `openssl` is on every host that has `curl` with CA certificates, so the
+default `curl | sh` keeps working with no GitHub login and no extra tool. Keyless Sigstore
+(attestations alone, or `cosign`) would need `gh` or `cosign` on the server, and a
+default install that fails there would teach everyone `--insecure`
+(`decisions.md`).
+
+What it protects against: someone who can replace release assets (a stolen token with
+`contents: write`, a compromised release) replaces the tarball and its `.sha256`, but
+cannot make a `.sig` the embedded key accepts. What it does not: the installer and the
+key both come from `main` (`raw.githubusercontent.com/…/main/scripts/install.sh`), so
+whoever can push to `main` can change both. The attestation ties an artifact to a
+workflow run in this repository; it does not help against a compromised `main` either.
+An `install.sh` attached to a release is the copy of that tag; it is not signed, since
+the documented source of the installer is the repository.
+
+A local build has no project signature. The Linux rig signs its build with a throwaway
+key and installs it with `--pubkey`, which takes the same path as a release;
+`docs/operations/production.md` shows the same for an operator's own build.
+`howto/release.md` says how to set the secret and how to rotate the key.
 
 ## The service check
 
@@ -196,9 +266,11 @@ drains it, and, under a drop-in `KillMode=control-group`, a `shell` run whose `s
 restart kills is given back and finishes after the start; then it purges the package.
 
 `.github/workflows/release.yml` on a `v*` tag: a matrix of `linux-x64` and
-`linux-arm64` runners checks the tag against `package.json`, builds, tests, builds the
-tarball and the packages for the target, and attaches the tarballs, packages, their
-`.sha256` files and the installer scripts to the GitHub release with generated notes.
+`linux-arm64` runners fails at once without the `RELEASE_SIGNING_KEY` secret, checks the
+tag against `package.json`, builds, tests, builds the tarball and the packages for the
+target, signs them and attests their provenance (signed releases, above), and attaches
+the tarballs, packages, their `.sha256` and `.sig` files and the installer scripts to the
+GitHub release with generated notes. `ci.yml` never signs and never reads the secret.
 
 `scripts/linux-test.sh` (`npm run test:linux`) is the local counterpart for a Mac:
 lint on the host, then `npm ci`, build, test with `OA_REQUIRE_BWRAP=1` and validate in a
@@ -214,7 +286,10 @@ about a drop-in `KillMode=control-group`. Under that drop-in it restarts the uni
 takes the upgrade path: once with a good config, once with a config the build rejects,
 and once with a drop-in `RuntimeMaxSec=2` that stops the daemon after it is ready. The
 last two must fail the upgrade. Then it purges the package and checks `install.sh` with
-the tarball the same way.
+the tarball the same way. The tarball and packages are signed first with a throwaway key
+(`sign-release.sh` must refuse that key against the committed public key, then sign
+with `--pubkey`), `install.sh` must refuse the build against the embedded key, and every
+install after that passes `--pubkey`.
 
 ## Cutting a release
 

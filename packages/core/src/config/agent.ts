@@ -1,7 +1,6 @@
 import { isIPv4, isIPv6 } from 'node:net';
 import { dirname, resolve } from 'node:path';
 
-import { parse as parseYaml } from 'yaml';
 import { z } from 'zod';
 
 import { AgentDefaults } from '../actions/agent-config.js';
@@ -20,6 +19,7 @@ import {
   Pricing,
   Providers,
 } from '../llm/config.js';
+import { parseYamlText } from '../parse-text.js';
 import { timerDuration } from './duration.js';
 import { issuesFromZod, type ConfigIssue } from './load.js';
 import { Retention } from './retention.js';
@@ -173,10 +173,9 @@ export type AgentLoadResult =
 export function parseAgent(text: string, file: string): AgentLoadResult {
   let doc: unknown;
   try {
-    doc = parseYaml(text);
+    doc = parseYamlText(text);
   } catch (err) {
-    const message = errorMessage(err);
-    return { ok: false, file, issues: [{ path: '', message: `YAML syntax error: ${message}` }] };
+    return { ok: false, file, issues: [{ path: '', message: errorMessage(err) }] };
   }
   const result = AgentFile.safeParse(doc ?? {});
   if (!result.success) {

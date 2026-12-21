@@ -6,6 +6,7 @@ import {
   ApiError,
   DEFAULT_SOCKET,
   errorMessage,
+  parseJsonText,
 } from '@247-agent/core';
 
 /** Where a command writes and reads, so tests can capture it. */
@@ -77,11 +78,9 @@ export async function readJson(source: string, io: Io): Promise<unknown> {
     throw new UsageError(`cannot read ${source}: ${errorMessage(err)}`);
   }
   try {
-    return JSON.parse(text) as unknown;
+    return parseJsonText(text);
   } catch (err) {
-    throw new UsageError(
-      `${source === '-' ? 'stdin' : source}: invalid JSON: ${errorMessage(err)}`,
-    );
+    throw new UsageError(`${source === '-' ? 'stdin' : source}: ${errorMessage(err)}`);
   }
 }
 

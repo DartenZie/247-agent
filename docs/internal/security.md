@@ -104,6 +104,17 @@ Where a value goes, and nowhere else:
   the chat redaction pairs, before they are written.
 - There is no secrets endpoint on the API and none may be added: a pull endpoint
   would hand every local process every secret.
+- A path can name the secrets file by mistake (`tasks: keys.yaml`), so a file a person
+  names is parsed through `parse-text.ts`: `agent.yaml`, tasks files, manifests, the
+  `file` backend, skill front matter, a `result.schema`, `RESULT.json`, and the event,
+  payload and stub files of `oa`. A syntax error there is a `TextSyntaxError` that says
+  the line, the column and the kind of error in fixed words, with no `cause` (#341). The
+  `yaml` library's message quotes the lines around the error and some name a token, a
+  tag or an alias; its warnings go to `process.emitWarning` with the same quote; V8's
+  JSON message quotes the start of the text. Lint refuses `yaml`'s `parse`,
+  `parseDocument` and `parseAllDocuments` outside that module. Schema issues name paths,
+  keys and expected types; the few custom checks that quote a value (`metrics.listen`, a
+  template, an event type) quote the value at that one configuration key.
 
 A connector that must hold a secret the daemon should not see, or needs privileges
 (a port below 1024, a device, another user's files), runs in its own unit with
@@ -484,8 +495,10 @@ hooks and config that uid wrote, so the admin runs git there only as that uid. W
 
 - Nothing that runs as the daemon's uid executes untrusted content outside a sandbox.
 - A secret value reaches exactly the process or call that named it, once, and is never
-  written to the store, a log, an event, a transcript or an error message. No child of
-  the daemon inherits the daemon's environment unfiltered.
+  written to the store, a log, an event, a transcript or an error message. A YAML or JSON
+  file a person names is parsed with `parseYamlText` or `parseJsonText`, whose errors
+  never quote the text. No child of the daemon inherits the daemon's environment
+  unfiltered.
 - The protected set stays masked in every sandbox and out of every chat skill; a new
   daemon file that holds state or a credential is added to `protectedPaths()`.
 - Only `acp` manifests take `sandbox`; `config` is refused on them; no `acp` connector

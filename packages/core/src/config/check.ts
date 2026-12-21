@@ -1,10 +1,9 @@
 import { dirname } from 'node:path';
 
-import { parse as parseYaml } from 'yaml';
-
 import { netProxyDir } from '../actions/sandbox-net.js';
 import { errorMessage } from '../errors.js';
 import { PricingError, resolvePricing } from '../llm/pricing.js';
+import { parseYamlText } from '../parse-text.js';
 import { skillProtectedPaths } from '../skills/skills.js';
 import { parseAgent, protectedPaths } from './agent.js';
 import { loadManifestFile, looksLikeManifest } from './connector.js';
@@ -56,10 +55,9 @@ export function checkConfigFile(path: string): FileCheck[] {
   }
   let doc: unknown;
   try {
-    doc = parseYaml(text);
+    doc = parseYamlText(text);
   } catch (err) {
-    const message = errorMessage(err);
-    return [fail(path, 'unknown', [{ path: '', message: `YAML syntax error: ${message}` }])];
+    return [fail(path, 'unknown', [{ path: '', message: errorMessage(err) }])];
   }
   if (
     doc !== null &&
