@@ -314,6 +314,11 @@ function elsewhere(name: string, event: boolean, result: boolean): string {
       return 'item exists only in the payload and dedup_key of an emit rule with each';
     case 'secrets':
       return 'secrets can be used only inside action';
+    case 'payload':
+      // Where the run's result is in scope too, the payload meant may be either.
+      return result
+        ? "the trigger event is under event and the action's result under result: write event.payload.x or result.x"
+        : 'the trigger event is under event: write event.payload';
     default:
       return `the trigger event is under event: write event.${name}`;
   }

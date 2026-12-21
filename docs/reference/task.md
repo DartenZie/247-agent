@@ -160,9 +160,11 @@ A name that does not exist where it stands gets a warning too, because it reads 
 null and the task misbehaves silently. Examples are a typo such as `${evnt.payload.x}`
 or `${reslt.kind}`, `steps[0]` in `emit` or `state_updates` (write `result.steps[0]`),
 `result` in an action other than an `agent`'s `post` gates, `item` outside an `emit` rule with `each`, and
-`event.payload` in a trigger `filter`, which sees the event itself (write `payload`).
+`event.payload` in a trigger `filter`, which sees the event itself (write `payload`),
+and `payload` in `emit` `when`, which sees the run (write `event.payload` or `result`).
 The warning names the root and suggests the name you probably meant.
-[Templates and expressions](../tasks/templates.md) lists what each position can read.
+[What each field reads](../tasks/templates.md#what-each-field-reads) lists what each field's
+expression is evaluated over.
 
 A `wait`'s `for.filter` gets one more warning. `oa validate` parses the filter with
 each template replaced by a value. If the filter is not valid JMESPath even then, the

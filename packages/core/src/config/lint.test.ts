@@ -104,6 +104,35 @@ describe('lintTasks', () => {
     );
   });
 
+  it('names the root each field is evaluated over, and leaves valid expressions alone (#132)', () => {
+    const tasks = parse([
+      {
+        name: 'route',
+        // A payload field may itself be called `event`.
+        trigger: { kind: 'event', type: 'a.b', filter: 'payload.event == `1` && event.payload.x' },
+        action: { kind: 'shell', cmd: ['echo', '${payload.x}', '${event.payload.event}'] },
+        emit: [
+          { type: 'c.d', when: "payload.x == 'y'" },
+          { type: 'c.e', when: "event.payload.event == 'y' && result.ok && @.event.type" },
+        ],
+      },
+    ]);
+    expect(lintTasks(tasks).map((w) => [w.path, w.message])).toEqual([
+      [
+        'tasks[0].trigger.filter',
+        'payload.event == `1` && event.payload.x: "event" is not available here, so it reads as null; this filter sees the event itself: write payload.x, not event.payload.x',
+      ],
+      [
+        'tasks[0].action.cmd[1]',
+        'payload.x: "payload" is not available here, so it reads as null; the trigger event is under event: write event.payload',
+      ],
+      [
+        'tasks[0].emit[0].when',
+        "payload.x == 'y': \"payload\" is not available here, so it reads as null; the trigger event is under event and the action's result under result: write event.payload.x or result.x",
+      ],
+    ]);
+  });
+
   it('flags a root that is not available where it stands, with what to write', () => {
     const tasks = parse([
       {
@@ -204,7 +233,7 @@ describe('lintTasks', () => {
       ],
       [
         'tasks[0].emit[1].payload.p',
-        'payload: "payload" is not available here, so it reads as null; the trigger event is under event: write event.payload',
+        'payload: "payload" is not available here, so it reads as null; the trigger event is under event and the action\'s result under result: write event.payload.x or result.x',
       ],
       [
         'tasks[0].state_updates.digest.last_uid',

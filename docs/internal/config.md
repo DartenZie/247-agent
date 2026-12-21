@@ -221,7 +221,10 @@ since `map(&secrets.x, [@])` reads the scope. A leading `@.` is dropped (`@.even
 top of `lint.ts`. The hint names the nearest known name (exact, or within an edit distance
 of a third of the root's length, at most 2) and where that name exists: `steps` in `emit`
 points at `result.steps[0]`, `event` in a filter at `payload`, `payload` in a template
-at `event.payload`. Fields named like a literal (`true`, `"1"`) are left to
+at `event.payload`, and where `result` is in scope too (`emit`, `state_updates`, a post
+gate) at `event.payload.x` or `result.x`. The user page's table of what each field is
+evaluated over is [`../tasks/templates.md`](../tasks/templates.md#what-each-field-reads);
+a new position or scope key changes it with the tables in `lint.ts`. Fields named like a literal (`true`, `"1"`) are left to
 `lintJmespath`.
 
 `lintJmespath` (`expr/jmespath.ts`) walks the jmespath.js AST (every node that holds a
