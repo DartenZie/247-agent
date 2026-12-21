@@ -30,7 +30,12 @@ import type { SecretsBackend } from '../secrets/secrets.js';
 import type { JsonValue } from '../store/types.js';
 import { withoutMeta } from './acp-meta.js';
 import type { AgentInfo, AgentSession } from './acp-types.js';
-import { connectorBaseEnv, connectorChildEnv, sandboxOf } from './child-env.js';
+import {
+  connectorBaseEnv,
+  connectorChildEnv,
+  connectorRedactions,
+  sandboxOf,
+} from './child-env.js';
 import { AcpLauncher } from './launchers/acp.js';
 import {
   launcherKind,
@@ -794,6 +799,15 @@ export class ConnectorSupervisor implements ConnectorClients, AgentClients, Conn
         env: () => this.childEnv(m),
         log,
         outputLimiter: () => this.outputLimiter(m.manifest.name),
+        redactions: (extraEnv) =>
+          connectorRedactions({
+            manifest: m.manifest,
+            secrets: this.secrets,
+            baseEnv: this.baseEnv,
+            templateEnv: this.templateEnv,
+            socketPath: this.socketPath,
+            extraEnv,
+          }),
         signal,
         wanted: () => this.stillWanted(m, epoch),
       });

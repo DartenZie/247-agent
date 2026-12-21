@@ -4,8 +4,10 @@
  * connector cannot flood the log or grow the core's memory (#91).
  */
 import { StringDecoder } from 'node:string_decoder';
+import { setTimeout as sleep } from 'node:timers/promises';
 
 import type { Logger } from '../log.js';
+import { redact } from '../secrets/redact.js';
 
 /** Characters of one line kept and logged; the rest is counted and dropped. */
 export const MAX_LINE_CHARS = 2000;
@@ -147,17 +149,100 @@ export class OutputLimiter {
   }
 }
 
+/** Characters of a program's last stderr lines that its start error carries (#358). */
+export const START_ERROR_TAIL_CHARS = 300;
+
+const CUT = '…';
+
+/**
+ * The last lines `pipeLines` logged from one stream, for the error of a connector that
+ * died before it completed `initialize`: `oa connector list` and the API show it, so it
+ * holds only what the log showed (each line cut at `MAX_LINE_CHARS`, the rate limit
+ * applied), never blank lines, and `text` replaces secret and environment values before
+ * it cuts the result to `START_ERROR_TAIL_CHARS`.
+ */
+export class LastLines {
+  private lines: string[] = [];
+  private chars = 0;
+  private ended = false;
+  private readonly waiters: (() => void)[] = [];
+
+  push(line: string): void {
+    if (line.trim() === '') {
+      return;
+    }
+    this.lines.push(line);
+    this.chars += line.length;
+    // Whole lines are dropped, so a value is never cut in two before `text` redacts it.
+    for (;;) {
+      const first = this.lines[0];
+      if (
+        first === undefined ||
+        this.lines.length === 1 ||
+        this.chars - first.length < START_ERROR_TAIL_CHARS
+      ) {
+        break;
+      }
+      this.lines.shift();
+      this.chars -= first.length;
+    }
+  }
+
+  /** The stream has ended: nothing more will come. */
+  end(): void {
+    this.ended = true;
+    for (const w of this.waiters.splice(0)) {
+      w();
+    }
+  }
+
+  /** Resolves once the stream has ended, or after `ms`, whichever comes first. */
+  async settled(ms: number): Promise<void> {
+    if (this.ended) {
+      return;
+    }
+    const ac = new AbortController();
+    await Promise.race([
+      new Promise<void>((resolve) => this.waiters.push(resolve)),
+      sleep(ms, undefined, { signal: ac.signal, ref: false }).catch(() => undefined),
+    ]);
+    ac.abort();
+  }
+
+  /** Characters held (a test seam for the memory bound). */
+  heldChars(): number {
+    return this.chars;
+  }
+
+  /**
+   * The lines joined with ` | `, each `[value, replacement]` of `redactions` replaced, then
+   * the last `START_ERROR_TAIL_CHARS` characters; `undefined` when there is none.
+   */
+  text(redactions: readonly (readonly [string, string])[]): string | undefined {
+    if (this.lines.length === 0) {
+      return undefined;
+    }
+    const text = this.lines.map((l) => redact(l, redactions).trim()).join(' | ');
+    return text.length <= START_ERROR_TAIL_CHARS
+      ? text
+      : CUT + text.slice(-(START_ERROR_TAIL_CHARS - CUT.length));
+  }
+}
+
 /**
  * Logs each line of a child's stream as `connector.output`, through `limiter` (one per
- * process, so its streams share the budget). Resolves when the stream has ended.
+ * process, so its streams share the budget), and hands each logged line to `tail` when
+ * given. Resolves when the stream has ended.
  */
 export function pipeLines(
   stream: NodeJS.ReadableStream | null | undefined,
   name: string,
   log: Logger,
   limiter: OutputLimiter = new OutputLimiter(),
+  tail?: LastLines,
 ): Promise<void> {
   if (stream === null || stream === undefined) {
+    tail?.end();
     return Promise.resolve();
   }
   const decoder = new StringDecoder('utf8');
@@ -170,6 +255,7 @@ export function pipeLines(
       line,
       ...(chars > line.length ? { truncated: true, chars } : {}),
     });
+    tail?.push(line);
   });
   return new Promise((resolve) => {
     let finished = false;
@@ -181,6 +267,7 @@ export function pipeLines(
       reader.push(decoder.end());
       reader.end();
       limiter.report(log);
+      tail?.end();
       resolve();
     };
     stream.on('data', (chunk: Buffer | string) => {

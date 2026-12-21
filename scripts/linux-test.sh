@@ -445,15 +445,27 @@ systemctl daemon-reload
 rm /etc/247-agent/connectors.d/casualty.yaml /etc/247-agent/tasks.d/casualty.yaml "$mark"
 oa reload
 oa health
-step "the sandbox check fails under a unit option that stops bwrap, with what bwrap says (issues #343, #344)"
+step "the sandbox check fails under a unit option that stops bwrap, with what bwrap says (issues #343, #344, #358, #359)"
+# boxed_code returns its exit code: a sandbox that never started must still fail it (#359).
 cat > /etc/247-agent/tasks.d/boxed.yaml << "EOF"
 tasks:
   - name: boxed
     trigger: { kind: manual }
     action: { kind: shell, cmd: ["true"], sandbox: bwrap }
+  - name: boxed_code
+    trigger: { kind: manual }
+    action: { kind: shell, cmd: ["sh", "-c", "exit 3"], result: exit_code, sandbox: bwrap }
 EOF
-chown root:247-agent /etc/247-agent/tasks.d/boxed.yaml
-chmod 640 /etc/247-agent/tasks.d/boxed.yaml
+# boxed_agent is a sandboxed agent connector: oa connector list must show what bwrap says (#358).
+cat > /etc/247-agent/connectors.d/boxed_agent.yaml << "EOF"
+name: boxed_agent
+exec: ["true"]
+transport: acp
+sandbox: bwrap
+restart: { base: 1s, max: 2s }
+EOF
+chown root:247-agent /etc/247-agent/tasks.d/boxed.yaml /etc/247-agent/connectors.d/boxed_agent.yaml
+chmod 640 /etc/247-agent/tasks.d/boxed.yaml /etc/247-agent/connectors.d/boxed_agent.yaml
 mkdir -p /etc/systemd/system/247-agent.service.d
 # Restarts the unit with one more option (none: as shipped), then reloads it; what the
 # daemon logged goes to /tmp/boxed.log, the outcome of one run of boxed to /tmp/boxed.run.
@@ -472,26 +484,39 @@ boxed_try() {
   oa reload
   journalctl -u 247-agent --after-cursor "$cursor" --no-pager -o cat > /tmp/boxed.log
   oa run boxed --wait > /tmp/boxed.run || true
+  oa run boxed_code --wait > /tmp/boxed_code.run || true
 }
 for case in "ProtectKernelTunables=yes|Can.t mount proc on /proc: Operation not permitted" \
   "RestrictSUIDSGID=yes|Can.t open source /usr: Function not implemented"; do
   option=${case%%|*}
   said=${case#*|}
   boxed_try "$option"
-  boxed_fail() { echo "under $option: $1"; cat /tmp/boxed.log /tmp/boxed.run; exit 1; }
+  boxed_fail() { echo "under $option: $1"; cat /tmp/boxed.log /tmp/boxed.run /tmp/boxed_code.run; exit 1; }
   echo "under $option:"
-  warned=$(grep "\"msg\":\"core.sandbox_unavailable\"" /tmp/boxed.log | grep "\"used_by\":\"task boxed\"" | grep -c "bwrap: $said" || true)
+  warned=$(grep "\"msg\":\"core.sandbox_unavailable\"" /tmp/boxed.log | grep "\"used_by\":\"task boxed, task boxed_code, connector boxed_agent\"" | grep -c "bwrap: $said" || true)
   # Once at the start, once on the reload.
   [ "$warned" = 2 ] || boxed_fail "core.sandbox_unavailable with \"bwrap: $said\" logged $warned times, not 2"
   grep "\"msg\":\"core.sandbox_unavailable\"" /tmp/boxed.log | head -n 1
   grep "^failed .* for boxed: .*bwrap: $said" /tmp/boxed.run || boxed_fail "the sandboxed run did not fail with what bwrap says"
+  grep "^failed .* for boxed_code: the sandbox did not start the command (bwrap exited with code 1): bwrap: $said" /tmp/boxed_code.run ||
+    boxed_fail "the sandboxed exit_code run did not fail with what bwrap says"
+  # Between two attempts the connector is starting, without an error: look a few times.
+  for _ in $(seq 30); do
+    oa connector list > /tmp/boxed.connectors
+    grep "^boxed_agent[[:space:]]down[[:space:]].*stderr: bwrap: $said" /tmp/boxed.connectors && break
+    sleep 0.2
+  done
+  grep -q "^boxed_agent[[:space:]]down[[:space:]].*stderr: bwrap: $said" /tmp/boxed.connectors ||
+    { cat /tmp/boxed.connectors; boxed_fail "oa connector list does not show what bwrap says"; }
 done
 boxed_try ""
 if grep "\"msg\":\"core.sandbox_unavailable\"" /tmp/boxed.log; then
   cat /tmp/boxed.log; echo "core.sandbox_unavailable under the shipped unit"; exit 1
 fi
 grep "^succeeded .* for boxed" /tmp/boxed.run || { cat /tmp/boxed.log /tmp/boxed.run; echo "the sandboxed run failed under the shipped unit"; exit 1; }
-rm -r /etc/systemd/system/247-agent.service.d /etc/247-agent/tasks.d/boxed.yaml
+grep "^succeeded .* for boxed_code" /tmp/boxed_code.run || { cat /tmp/boxed.log /tmp/boxed_code.run; echo "the sandboxed exit_code run failed under the shipped unit"; exit 1; }
+[ "$(sed -n 2p /tmp/boxed_code.run)" = 3 ] || { cat /tmp/boxed_code.run; echo "the sandboxed exit_code run did not return the exit code of the command, 3"; exit 1; }
+rm -r /etc/systemd/system/247-agent.service.d /etc/247-agent/tasks.d/boxed.yaml /etc/247-agent/connectors.d/boxed_agent.yaml
 systemctl daemon-reload
 oa reload
 oa health

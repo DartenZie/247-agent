@@ -208,8 +208,8 @@ sandbox lives inside the service's own mount namespace; the agents' `work_dir` u
 `/var/lib/247-agent` is already covered.
 
 While bubblewrap cannot start a sandbox, a sandboxed shell step fails with bubblewrap's
-message, and a sandboxed agent connector stays `down` with the spawn error in `oa
-connector list`.
+message, whatever its `result`, and is not retried. A sandboxed agent connector stays
+`down`, and `oa connector list` shows bubblewrap's message at the end of its error.
 
 ## Changing configuration: reload or restart
 

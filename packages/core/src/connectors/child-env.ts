@@ -8,6 +8,7 @@ import { DEFAULT_INHERITED_ENV_VARS } from '@modelcontextprotocol/sdk/client/std
 import type { AgentSandboxConfig } from '../actions/sandbox.js';
 import type { ConnectorConfig } from '../config/connector.js';
 import { collectTemplateRefs, renderValue } from '../expr/template.js';
+import { REDACT_MIN } from '../secrets/redact.js';
 import type { SecretsBackend } from '../secrets/secrets.js';
 
 /** The sandbox an acp manifest asks for; anything else runs as the daemon. */
@@ -93,4 +94,62 @@ export function connectorChildEnv(opts: {
     OA_CONNECTOR_NAME: manifest.name,
     OA_CONFIG_JSON: JSON.stringify(config),
   };
+}
+
+/**
+ * Variables of a connector's environment whose values a start error may show: names and
+ * paths that explain a failure and are no secret (`PATH`, `HOME`, the locale, the
+ * connector's name and socket). Any other value, the manifest's `env` among them, is
+ * replaced.
+ */
+const SHOWN_ENV = new Set([
+  'PATH',
+  'HOME',
+  'LOGNAME',
+  'USER',
+  'SHELL',
+  'TERM',
+  'TZ',
+  'LANG',
+  'LANGUAGE',
+  'OA_HOME',
+  'OA_CONNECTOR_NAME',
+  'OA_CORE_SOCKET',
+  'NODE_EXTRA_CA_CERTS',
+  'SSL_CERT_FILE',
+  'SSL_CERT_DIR',
+]);
+
+/**
+ * What the stderr tail in a connector's start error must not show (#358), as
+ * `[value, replacement]` pairs, longest value first: every secret the manifest names, as
+ * `[secret:<name>]` (each line of a multi-line one too, since the tail is cut by line),
+ * then every value of the program's environment and of `extraEnv` (what bwrap itself runs
+ * with) outside `SHOWN_ENV`, as `[env:<NAME>]`. Values shorter than `REDACT_MIN` are left,
+ * as in run output. Throws as `connectorChildEnv` does when a secret cannot be resolved.
+ */
+export function connectorRedactions(opts: {
+  manifest: ConnectorConfig;
+  secrets: SecretsBackend;
+  baseEnv: Record<string, string>;
+  templateEnv: Readonly<Record<string, string>>;
+  socketPath: string;
+  extraEnv?: Readonly<Record<string, string>> | undefined;
+}): [string, string][] {
+  const refs = collectTemplateRefs({ config: opts.manifest.config, env: opts.manifest.env });
+  const pairs: [string, string][] = [];
+  for (const [name, value] of Object.entries(opts.secrets.resolve(refs.secrets))) {
+    for (const v of new Set([value, ...value.split('\n')])) {
+      pairs.push([v, `[secret:${name}]`]);
+    }
+  }
+  const env = { ...opts.extraEnv, ...connectorChildEnv(opts) };
+  for (const [name, value] of Object.entries(env)) {
+    if (!SHOWN_ENV.has(name) && !name.startsWith('LC_')) {
+      pairs.push([value, `[env:${name}]`]);
+    }
+  }
+  return pairs
+    .filter(([value]) => value.length >= REDACT_MIN)
+    .sort((a, b) => b[0].length - a[0].length);
 }

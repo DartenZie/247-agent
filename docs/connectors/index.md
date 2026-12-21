@@ -63,7 +63,12 @@ poller. A `none` connector cannot list `ops`; an `acp` connector lists neither `
   then twice that, and so on up to `restart.max` (default `60s`). Once it has stayed up
   for 30 seconds the backoff starts over from the base. A program that fails at start
   (a bad token, a port in use) therefore loops with a growing delay, and
-  `oa connector list` shows its error.
+  `oa connector list` shows its error. When the program exits before it is ready, the
+  error ends with the last lines it wrote to standard error, up to 300 characters, with
+  secret values shown as `[secret:<name>]` and the values of its environment variables,
+  other than paths and names such as `PATH` and `HOME`, as `[env:<NAME>]`, for example `cannot start: the process exited with code 1 before
+  completing initialize; stderr: bwrap: Can't mount proc on /proc: Operation not
+  permitted`.
 - Whatever the connector writes to its standard error ends up in the daemon's log as
   `connector.output` lines, so `journalctl -u 247-agent -o cat | jq 'select(.msg=="connector.output")'`
   shows its own messages.

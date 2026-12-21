@@ -92,7 +92,7 @@ line, column and kind, never a quote of stdout), `exit_code` (the number, never 
 failure for a non-zero exit). In the first two modes a non-zero exit is `ShellError`
 with the last 1024 characters of stderr; the executor replaces the run's secret values
 in every failure message before it stores one. A spawn failure or a signal fails in every
-mode. A signal the daemon did not send (its own kills follow `ctx.signal` and throw the
+mode, and so does a sandbox that did not start the command (below). A signal the daemon did not send (its own kills follow `ctx.signal` and throw the
 abort's reason) is kept on the error as `ShellError.signal`. When it is SIGTERM or SIGINT,
 a signal that also stops the daemon, `processLost` is set: during a stop the executor
 then gives the attempt back instead of failing it ([`architecture.md`](architecture.md)).
@@ -113,11 +113,37 @@ not supported.
 out. The `post` gates of an `agent` action run through this runner with no `sandbox` of
 their own, so the default applies to them.
 
+### A sandbox that does not start
+
+bwrap exits 1 with its message on stderr both when it cannot set the sandbox up (a mount
+the unit forbids, a refused user namespace) and when the command inside exits 1, and a
+command can print `bwrap: …` itself. So the runner never reads stderr to tell them
+apart: it opens a fourth pipe and passes `--json-status-fd 3` (`SANDBOX_STATUS_FD`).
+bwrap writes `{"exit-code": n}` there only when its setup completed and the `execvp` of
+the command succeeded; the `{"child-pid": …}` line it writes first comes before the
+setup and proves nothing (bubblewrap's `bubblewrap.c`, `report_child_exit_status`). It
+closes the descriptor inside the sandbox, so the command cannot forge a record.
+`sandboxExitCode()` (`actions/sandbox.ts`) reads the record. When bwrap exited without
+one, the runner throws `SandboxStartError`, a `NonRetryableError`, with bwrap's exit
+code and the tail of stderr (bwrap's alone, the command never ran), in every `result`
+mode, after it has handed stdout and stderr to `ctx.output`. A bwrap that cannot be
+spawned at all (not installed, not executable) is a `SandboxStartError` too: in a sandbox
+the runner's spawn is bwrap's alone, since `cwd` travels as `--chdir`. An abort and a
+signal that killed bwrap itself are checked first and keep their own errors. A `post` gate wraps it
+with the gate's label and keeps it non-retryable: another agent turn cannot fix the host.
+Every path through `runShell` is covered: a `shell` action, a `sequence` step, a `post`
+gate and `oa dry-run`. The option exists since bubblewrap 0.3.2; Debian 13 ships
+0.12.0. The agent program of an `acp` connector is spawned without
+the channel: its start fails on `initialize`, with the program's last stderr lines in the
+error ([`connectors.md`](connectors.md)).
+
 ### The bwrap argv
 
 `actions/sandbox.ts`, `buildSandboxArgv()`, builds one bubblewrap command line:
 
-- `--unshare-pid --unshare-ipc --die-with-parent --new-session`; the host's network
+- `--unshare-pid --unshare-ipc --die-with-parent --new-session`, and
+  `--json-status-fd <fd>` when the spawner opens one (`statusFd`; a `shell` step and
+  the probe do); the host's network
   stays shared (`--unshare-net` only through `extra_args`; the `network` allowlist
   exists on `acp` manifests only, [`security.md`](security.md)).
 - `/usr`, `/lib`, `/lib64`, `/bin`, `/etc` read-only, symlinks among them recreated
