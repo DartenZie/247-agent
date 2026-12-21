@@ -22,6 +22,8 @@
  *   [[fail-env: NAME,…]]     fail the prompt with a JSON-RPC error whose message quotes the values
  *                            of those variables of its own environment, as an agent that puts its
  *                            key in an error does
+ *   [[raw-batch: NAME]]      write a malformed JSON-RPC batch to stdout, an array whose entries are
+ *                            not objects: the value of that variable of its own environment and 1
  *   [[config]]               write the session's {model, effort} to <cwd>/CONFIG.json
  *   [[fetch: http://…]]      GET that URL through $HTTP_PROXY (as a client behind a proxy does) and
  *                            write {proxy, status, body} (or {proxy, error}) to <cwd>/FETCH_RESULT.json
@@ -247,6 +249,11 @@ const app = agent({ name: 'fake-acp' })
         : { stopReason, usage: { inputTokens: 1000, outputTokens: 200, totalTokens: 1200 } };
     };
 
+    const rawBatch = marker(prompt, 'raw-batch');
+    if (rawBatch !== undefined) {
+      process.stdout.write(JSON.stringify([process.env[rawBatch] ?? '', 1]) + '\n');
+      await sleep(1000);
+    }
     const failEnv = marker(prompt, 'fail-env');
     if (failEnv !== undefined) {
       const said = failEnv.split(',').map((n) => `${n}=${process.env[n.trim()] ?? ''}`);

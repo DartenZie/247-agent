@@ -152,6 +152,17 @@ it. A `managed_by: systemd` connector with ops has no list in the daemon: its un
 spawned the process and resolved its secrets, so its op errors are masked only with the
 run's secrets.
 
+**What the ACP SDK prints** (#375). `@agentclientprotocol/sdk` reads an agent's stdout
+itself and writes some messages it cannot use to the daemon's stderr with
+`console.error`, outside the JSON logger and with nothing replaced: an object with
+neither `method` nor `id` (`Invalid message` and the object), a response whose `id` no
+request has (the id), and a notification whose params fail its schema (the whole
+message). A JSON array never gets that far: the SDK's client connection refuses batches
+(`allowBatches: false`) and closes, which `acp.test.ts` pins with a canary. Filtering
+the three would mean tracking the SDK's request ids and checking its schemas in front of
+it, so the daemon passes the agent's stdout to the SDK as it is: an agent that writes a
+secret into a malformed protocol message can put it in the journal.
+
 **A start that fails** (#358). A `stdio` or `acp` program that dies, or never answers,
 before it completes `initialize` leaves the connector `down` with `cannot start: <why>`
 as its `error` (`oa connector list`, `GET /v1/connectors`, the `connector.failed` log
