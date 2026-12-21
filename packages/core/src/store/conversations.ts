@@ -177,6 +177,18 @@ export type AcquireResult =
       status: 'read';
       by: string;
       conversation: ConversationRecord;
+    }
+  | {
+      /**
+       * The trigger is a `chat.message` whose `message_id` the conversation already holds
+       * from another event: `entry`, wherever it is (before a summary or a reset too), and
+       * read or taken over by another run. The unique `(conversation_id, message_id)` index
+       * would never record the trigger, so there is nothing for a turn to answer. Nothing
+       * is held. A message without a `message_id` is never a duplicate.
+       */
+      status: 'duplicate';
+      entry: ConversationEntry;
+      conversation: ConversationRecord;
     };
 
 export interface CatchUpOptions {
@@ -199,12 +211,14 @@ export interface CatchUpOptions {
 export interface ConversationsPort {
   /**
    * Finds or creates the conversation and takes its hold (docs/internal/store.md). Answers
-   * `read` when another run answers the run's trigger, `busy` when another active run
-   * holds the conversation, `held` otherwise. A hold left by a run that is no longer
-   * queued, running or waiting (or no longer exists) is taken over. A new conversation
-   * starts just before the earliest chat event of this chat that triggered an active run of
-   * the caller's task, not at the start of the event history. When it holds, the caller's
-   * own trigger is recorded if the cursor had already passed it, so it is never skipped.
+   * `read` when another run answers the run's trigger, `duplicate` when the trigger is a
+   * `chat.message` whose `message_id` another event already gave the conversation, `busy`
+   * when another active run holds the conversation, `held` otherwise. A hold left by a run
+   * that is no longer queued, running or waiting (or no longer exists) is taken over. A new
+   * conversation starts just before the earliest chat event of this chat that triggered an
+   * active run of the caller's task, not at the start of the event history. When it holds,
+   * the caller's own trigger is recorded if the cursor had already passed it, so it is
+   * never skipped.
    * A caller whose trigger is a `chat.message` also takes over every person's message that
    * a cancelled run, or a run that failed without an answer, had read: they are in its
    * window, and it answers them.
@@ -667,9 +681,16 @@ export class ConversationStore {
       const trigger = this.eventStmt.get(run.event_id) as EventRow | undefined;
       let conv = this.find(key) ?? this.create(key, run, trigger, connectors, now);
       const by = trigger === undefined ? undefined : this.answeredBy(conv.id, trigger.id, run.id);
+      const same =
+        by === undefined && trigger !== undefined
+          ? this.sameMessage(conv, trigger, run.id, connectors)
+          : undefined;
       if (conv.held_by !== run.id) {
         if (by !== undefined) {
           return { status: 'read', by, conversation: conv };
+        }
+        if (same !== undefined) {
+          return { status: 'duplicate', entry: rowToEntry(same), conversation: conv };
         }
         const previous = conv.held_by;
         const holderTask = previous === null ? undefined : this.activeTask(previous);
@@ -685,6 +706,9 @@ export class ConversationStore {
         // Held already, yet another run answers the trigger: it is that run's, not this turn's.
         this.releaseStmt.run(conv.id, run.id);
         return { status: 'read', by, conversation: conv };
+      } else if (same !== undefined) {
+        this.releaseStmt.run(conv.id, run.id);
+        return { status: 'duplicate', entry: rowToEntry(same), conversation: conv };
       }
       return this.held(conv, run, trigger, connectors, now);
     });
@@ -713,6 +737,35 @@ export class ConversationStore {
       return undefined; // it failed before any answer reached the chat: hand it over
     }
     return answerer;
+  }
+
+  /**
+   * The entry that already holds the `message_id` of the trigger, a `chat.message` of this
+   * conversation, when another event gave it and the run that reads or took it over is not
+   * `runId`: the trigger can never be recorded (the `(conversation_id, message_id)` index),
+   * so its run has nothing to answer. Looked up over every entry, not the window: a reset
+   * or a summary does not make the message new. Undefined for a message without an id, and
+   * when the caller itself read the entry (it answers that message).
+   */
+  private sameMessage(
+    conv: ConversationRecord,
+    trigger: EventRow,
+    runId: string,
+    connectors: readonly string[],
+  ): EntryRow | undefined {
+    if (trigger.type !== 'chat.message' || !this.belongs(conv, trigger, connectors)) {
+      return undefined;
+    }
+    const messageId = idText((JSON.parse(trigger.payload) as Record<string, JsonValue>).message_id);
+    if (messageId === null) {
+      return undefined;
+    }
+    const entry = this.entryByMessageStmt.get(conv.id, messageId) as EntryRow | undefined;
+    if (entry === undefined || entry.event_id === trigger.id) {
+      return undefined;
+    }
+    const handedTo = (this.answererStmt.get(entry.id) as { run_id: string } | undefined)?.run_id;
+    return (handedTo ?? entry.run_id) === runId ? undefined : entry;
   }
 
   /**

@@ -961,3 +961,89 @@ describe('compaction state (#316)', () => {
     expect(ctx.get(id)?.compact_requested_at).toBe(now);
   });
 });
+
+describe('a message the conversation already holds (#346)', () => {
+  /** The run of `trigger` holds, reads, answers (delivered) and ends `succeeded`. */
+  function answer(trigger: EventRecord): { id: number; runId: string; entryId: number } {
+    const { ctx, id, runId } = hold(trigger);
+    const [read] = ctx.catchUp(id);
+    const reply = ctx.append(id, {
+      role: 'assistant',
+      kind: 'reply',
+      ref: `chat:${runId}:1`,
+      text: 'answer',
+      content: { stop_reason: 'end', final: true },
+    }).entry;
+    ctx.delivered(id, reply.id, [`sent:${runId}`]);
+    ctx.release(id);
+    store.runs.setStatus(runId, 'succeeded', { finished_at: now });
+    return { id, runId, entryId: read?.id ?? -1 };
+  }
+
+  it('calls a repeat of a stored message id a duplicate, before and after a reset, and holds nothing', () => {
+    const first = answer(message('hello', { message_id: 5 }));
+    const again = port(run(message('hello', { message_id: 5 })));
+    expect(again.acquire(KEY)).toMatchObject({
+      status: 'duplicate',
+      entry: { id: first.entryId, message_id: '5', run_id: first.runId },
+    });
+    expect(again.get(first.id)?.held_by).toBeNull();
+    // The window no longer shows the message: the stored conversation still has it.
+    store.conversations.reset(first.id, again.entries(first.id).at(-1)?.id ?? null);
+    const third = port(run(message('hello', { message_id: 5 })));
+    expect(third.acquire(KEY)).toMatchObject({
+      status: 'duplicate',
+      entry: { id: first.entryId },
+    });
+    // Whatever the text says: the chat connectors ignore edits, so an id is one message.
+    const edited = port(run(message('hello, edited', { message_id: 5 })));
+    expect(edited.acquire(KEY)).toMatchObject({ status: 'duplicate' });
+    expect(again.entries(first.id).filter((e) => e.role === 'user')).toHaveLength(1);
+  });
+
+  it('never calls a message without a message id a duplicate', () => {
+    const first = answer(message('ping', { message_id: null }));
+    const second = port(run(message('ping', { message_id: null })));
+    expect(second.acquire(KEY)).toMatchObject({ status: 'held' });
+    expect(second.catchUp(first.id).map((e) => e.text)).toEqual(['ping']);
+  });
+
+  it('keeps the id of a message another chat holds apart', () => {
+    answer(message('hello', { message_id: 5 }));
+    const other = port(run(message('hello', { message_id: 5, chat_id: '43' })));
+    expect(other.acquire({ connector: 'tg', chat_id: '43' })).toMatchObject({ status: 'held' });
+  });
+
+  it('answers two deliveries at once once: the holder reads both, the other is the duplicate', () => {
+    const a = message('hello', { message_id: 5 });
+    const b = message('hello', { message_id: 5 });
+    const ra = port(run(a));
+    const rb = port(run(b));
+    const held = ra.acquire(KEY);
+    expect(held).toMatchObject({ status: 'held' });
+    // Before the holder read anything, the second delivery waits for it.
+    expect(rb.acquire(KEY)).toMatchObject({ status: 'busy', holder: `run_${a.id}` });
+    const id = held.conversation.id;
+    expect(ra.catchUp(id).map((e) => e.event_id)).toEqual([a.id]);
+    // Once it read the message, the second is a duplicate at once, held or not.
+    expect(rb.acquire(KEY)).toMatchObject({ status: 'duplicate', entry: { event_id: a.id } });
+    // The holder asked again (a retry, a resume) still holds: the message is its own.
+    expect(ra.acquire(KEY)).toMatchObject({ status: 'held', turn_started: true });
+  });
+
+  it('lets the run that read a repeat first answer it, whichever delivery it was started by', () => {
+    const a = message('hello', { message_id: 5 });
+    const b = message('hello', { message_id: 5 });
+    const ra = port(run(a, 'queued'));
+    const rb = port(run(b));
+    // The second delivery's run takes the hold first and reads the first delivery.
+    const held = rb.acquire(KEY);
+    expect(held).toMatchObject({ status: 'held' });
+    const id = held.conversation.id;
+    expect(rb.catchUp(id).map((e) => e.event_id)).toEqual([a.id]);
+    // Its own retry is no duplicate: it reads and answers the message.
+    expect(rb.acquire(KEY)).toMatchObject({ status: 'held', turn_started: true });
+    // The first delivery's run is absorbed by it, as for any message another run read.
+    expect(ra.acquire(KEY)).toMatchObject({ status: 'read', by: `run_${b.id}` });
+  });
+});

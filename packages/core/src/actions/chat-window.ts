@@ -249,6 +249,25 @@ export function windowStart(newest: readonly ConversationEntry[], maxTokens: num
   return newest[start]?.id ?? 0;
 }
 
+/**
+ * The window of a new turn over `newest`, the newest entries after the summary (`after`,
+ * the conversation's `summary_upto` or 0): from where `windowStart` puts it to the newest
+ * entry. With no entry after the summary (a reset or a compaction just covered them all)
+ * the window is empty and starts after the summary, so `upto` is `after`: the runner reads
+ * from `from` on, and an entry the summary covers never comes back after the tail, where
+ * the input would end on whatever was said last, an assistant turn included.
+ */
+export function windowBounds(
+  newest: readonly ConversationEntry[],
+  after: number,
+  maxTokens: number,
+): { from: number; upto: number } {
+  const last = newest.at(-1);
+  return last === undefined
+    ? { from: after + 1, upto: after }
+    : { from: windowStart(newest, maxTokens), upto: last.id };
+}
+
 function opensWindow(entry: ConversationEntry | undefined): boolean {
   return entry !== undefined && (entry.role === 'user' || entry.role === 'daemon');
 }
