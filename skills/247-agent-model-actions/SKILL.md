@@ -293,6 +293,19 @@ ledgers what the agent reports through `ctx.llm.record` under the connector's na
 cancels the session when the reported cost passes the cap. `oa cost --by task --since 7d`
 shows the ledger.
 
+Which run cap to set:
+
+| Cap | Binds | Use it for |
+|---|---|---|
+| the task's `budget.max_usd` | every model call of the run, in every step | a `sequence` as a whole |
+| the action's `budget.max_usd` | that action's calls only; on `agent` and `chat` it replaces `defaults.agent.budget.max_usd` or `defaults.chat.budget.max_usd` | a single action, or one step |
+
+Both are checked against the run's total spend, earlier steps and attempts included, and
+the smaller applies where both bind. A step's cap does not bind the steps after it. On a
+task whose action is not a `sequence`, set only the action's: `oa validate` warns when
+both are set. A `chat` action's `budget.daily_usd` is a per-day cap of the task, not a
+run cap.
+
 ## Status today
 
 The `llm` action is validated, cross-checked against `providers:`/`pricing:` and

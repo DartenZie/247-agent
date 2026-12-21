@@ -125,10 +125,11 @@ attempt and failed as interrupted otherwise. Waiting runs keep waiting.
 
 ## Budgets
 
-`budget: { max_usd: 0.5 }` on a task caps what one run may spend on models. An action
-may carry its own `budget`; the smaller of the two applies. The global daily cap is in
-`agent.yaml`. [Models and cost](../concepts/models-and-cost.md) explains how both are
-enforced.
+`budget: { max_usd: 0.5 }` on a model action caps what one run may spend while that
+action's calls run. The same on a task caps every step of a `sequence` together; where
+both bind a call, the smaller applies. The global daily cap is in `agent.yaml`.
+[How budgets combine](../reference/task.md#how-budgets-combine) says which cap to set,
+and [Models and cost](../concepts/models-and-cost.md) explains how they are enforced.
 
 ## In this section
 

@@ -284,9 +284,10 @@ Four hard stops cancel the session and fail the run without retry:
 
 - **`max_tool_calls`**: the number of tool calls in one run, including connector tools
   and any nudge turn. The default comes from `defaults.agent.max_tool_calls`, 40.
-- **`budget.max_usd`**: the cost cap for the run. The action's value, or
-  `defaults.agent.budget.max_usd` when the action has none, whichever is smaller than
-  the task's `budget`. The cost the agent reports is watched during the turn.
+- **`budget.max_usd`**: the cost cap for the run. The action's value replaces
+  `defaults.agent.budget.max_usd`; the smaller of that and the task's `budget` applies
+  (see [How budgets combine](../reference/task.md#how-budgets-combine)). The cost the agent reports is watched
+  during the turn.
 - **`budgets.daily_usd`** in `agent.yaml`: the session is cancelled once today's spend
   plus the cost the agent reported for the turn reaches the daily cap, with or without
   a `budget`.

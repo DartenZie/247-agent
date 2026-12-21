@@ -187,7 +187,9 @@ agent never holds the connector's secrets, only a per-run socket and token.
   without a policy check. An unannounced `tool_call_update` that reports a kind is
   judged like an announced call.
 - The cost cap is the smaller of `task.budget.max_usd` and the action's
-  (`action.budget.max_usd ?? defaults.agent.budget.max_usd`), either may be absent.
+  (`action.budget.max_usd ?? defaults.agent.budget.max_usd`), either may be absent: the
+  action's replaces the default, the task's does not ([run
+  budgets](model-actions.md#run-budgets)).
   During the turn every `usage_update.cost` asks `ctx.llm.overBudget({maxUsd,
   pendingUsd})`, `pendingUsd` being the cumulative cost less what earlier turns
   ledgered. It breaks the daily cap once today's spend plus `pendingUsd` reaches it

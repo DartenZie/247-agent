@@ -51,10 +51,26 @@ default in the table above, not the value in `agent.yaml`. For example,
 
 ### How budgets combine
 
-An `llm` or `decide` action with its own `budget.max_usd` is capped at the smaller of
-its value and the task's. An `agent` action takes its own value, else
-`defaults.agent.budget.max_usd`, and then the smaller of that and the task's. The
-daily cap `budgets.daily_usd` applies on top of every per-run budget.
+Every per-run cap is checked against the run's total spend so far, all attempts and all
+earlier steps included. The caps differ in which calls they bind:
+
+| Cap | Binds | Use it for |
+|---|---|---|
+| the task's `budget.max_usd` | every model call of the run, in every step | a `sequence` as a whole |
+| the action's `budget.max_usd` (`llm`, `decide`, `agent`, `chat`) | the calls of that action only; on `agent` and `chat` it replaces `defaults.agent.budget.max_usd` or `defaults.chat.budget.max_usd` | a single action, or one step of a `sequence` |
+| `budgets.daily_usd` in `agent.yaml` | every model call of the day, across tasks | the daemon as a whole |
+
+When a call is bound by the task's cap and the action's, the smaller applies. An `agent`
+or `chat` action without a `budget.max_usd` of its own takes the default from
+`agent.yaml` as its cap, and the smaller of that and the task's applies. On a task whose
+action is not a `sequence` both caps bind every call, so set one: `oa validate` warns
+when a task sets both, and the action's is the one to keep.
+
+In a `sequence`, a step's `budget.max_usd` binds only that step's calls. What earlier
+steps spent counts toward it, and later steps are not bound by it. With a task budget of
+`$1.00` and an `llm` step capped at `$0.10`, that step is refused once the run has spent
+`$0.10`, and the steps after it may spend up to `$1.00` in total. A `chat` action's
+`budget.daily_usd` is a cap per UTC day of the task, not per run.
 
 ## Grammars
 

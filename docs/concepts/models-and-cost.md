@@ -56,10 +56,12 @@ what the agent reports.
 Every model call passes through one place in the daemon that checks the budgets,
 makes the call and writes a ledger row. There is no unbudgeted path.
 
-- **Per run**: `budget: { max_usd: 0.05 }` on a task or an action. Before the call the
-  daemon estimates the worst case from the input size and the output cap and refuses if
-  it would not fit; after the call it checks the real cost. An agent session is
-  cancelled the moment its reported cost passes the cap.
+- **Per run**: `budget: { max_usd: 0.05 }` on an action, or on the task to cap every
+  step of a `sequence` together. Before the call the daemon estimates the worst case
+  from the input size and the output cap and refuses if it would not fit; after the
+  call it checks the real cost. An agent session is cancelled the moment its reported
+  cost passes the cap. [How budgets combine](../reference/task.md#how-budgets-combine)
+  says which cap binds which call.
 - **Per day**: `budgets.daily_usd` in `agent.yaml`, counted per UTC day from the
   ledger, so a restart changes nothing. A call still running counts at its worst case,
   so a call is refused once today's spend plus those worst cases reaches the cap. Once

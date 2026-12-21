@@ -107,7 +107,8 @@ the call is refused. The estimate counts one token for each character outside
 ASCII (CJK text, emoji), counts the `output_schema` as input, and prices the system
 prompt at the cache-write price. After the call, the real cost must fit too, or the run fails
 with the ledger row kept. The run's budget is the smaller of the task's and the
-action's `budget`, and it covers every attempt of the run together.
+action's `budget`, and it covers every attempt of the run together. Set it on the
+action; see [How budgets combine](../reference/task.md#how-budgets-combine).
 
 The global `budgets.daily_usd` applies on top. Calls in flight count against it at their
 worst case, so a call can be refused while others are still running. Once the day's
@@ -186,5 +187,5 @@ succeeded, or `error` and `retryable` when it did not.
 | `system_file` | one of the two, or neither | | the system prompt in a file under the configuration directory; no `${…}` |
 | `prompt` | yes | | the user message; templated |
 | `output_schema` | no | | a JSON Schema with `type: object`, inline or as a JSON file under the configuration directory; without it the result is `{ text }` |
-| `budget.max_usd` | no | | the cap for one run; the smaller of this and the task's applies |
+| `budget.max_usd` | no | | the cap for one run; the smaller of this and the task's applies ([How budgets combine](../reference/task.md#how-budgets-combine)) |
 | `batch` | no | `false` | `true` sends the call through Message Batches; `anthropic` providers only |

@@ -21,7 +21,8 @@ export interface TaskWarning {
  * `for.filter` as a whole, with every template in it standing in as a placeholder
  * (`lintWaitFilter`). Also every event cycle between the tasks of `all` (the whole config,
  * `tasks` by default), reported at the trigger of its first task when that task is in
- * `tasks` (`eventCycles`).
+ * `tasks` (`eventCycles`). Also a run cap a single action and its task both set
+ * (`lintBudgets`).
  */
 export function lintTasks(
   tasks: readonly TaskConfig[],
@@ -119,8 +120,33 @@ export function lintTasks(
     if (task.state_updates !== undefined) {
       templates(task.state_updates, `${at}.state_updates`, () => ROUTING_ROOTS);
     }
+    add(`${at}.budget`, lintBudgets(task));
   });
   return out;
+}
+
+/**
+ * A run cap set twice: the task's `budget.max_usd` and the action's own, on an action that
+ * is not a `sequence`. Both cap the same run's total and the smaller applies, so one of them
+ * says nothing. In a sequence a step's cap binds only while that step's calls run, so a
+ * task budget beside step budgets is the intended use. A `chat` action's `daily_usd` is a
+ * cap per day of the task, not per run, and does not count.
+ */
+function lintBudgets(task: TaskConfig): string[] {
+  const a = task.action;
+  const own =
+    a.kind === 'llm' || a.kind === 'decide' || a.kind === 'agent' || a.kind === 'chat'
+      ? a.budget?.max_usd
+      : undefined;
+  const run = task.budget?.max_usd;
+  if (own === undefined || run === undefined) {
+    return [];
+  }
+  return [
+    "the task's budget.max_usd and the action's both cap this run and the smaller " +
+      `($${String(Math.min(own, run))}) applies, so one is redundant; set it once, as the ` +
+      "action's budget.max_usd",
+  ];
 }
 
 /** `lintTasks` as issues for `oa validate`, each naming its task. */

@@ -17,7 +17,7 @@ tasks:
     retry: { attempts: 3, backoff: exponential, base: 30s, max: 1h }
     state_updates: { email.last_uid: "${result.last_uid}" }   # after success only
     emit: [ ... ]                     # routing, see below
-    budget: { max_usd: 0.5 }          # per run, for llm/decide/agent actions; the smaller of this and the action's own applies
+    budget: { max_usd: 0.5 }          # per run, every model call of every step; on a single model action set the action's budget instead
     chat: false                       # never started or resumed by anything a chat conversation set off (default true)
 ```
 
@@ -140,7 +140,8 @@ action:
 
 Steps are `shell`, `connector`, `wait`, `llm`, `decide` or `agent` (at most one
 `agent`), each with an optional `when` (bare JMESPath over the scope). A model step is
-budgeted against the whole run (task and step `budget.max_usd` cap the run total). `steps[i]` is the result of step i (`null` if skipped) for later
+budgeted against the whole run: the task's `budget.max_usd` binds every step, a step's
+own binds only that step's calls but counts what earlier steps spent. `steps[i]` is the result of step i (`null` if skipped) for later
 templates and `when`s. The run result is `{steps: [...]}`. A `wait` step checkpoints
 the sequence; after a restart or retry it resumes there. Use a sequence only for
 tightly coupled steps; anything another workflow might observe should be its own task

@@ -123,6 +123,28 @@ what the provider bills when the request was cut off early or not billed at all:
 errs on the safe side. A call that fails without an abort (a connection error, a 5xx)
 writes no row.
 
+## Run budgets
+
+Each runner computes the `maxUsd` it passes to the port from its own action and
+`ctx.task.budget`; the port checks it against `ledger.sumForRun`, every attempt and
+every earlier step of the run included.
+
+| Runner | `maxUsd` |
+|---|---|
+| `llm`, `decide` (`actions/llm.ts`, `actions/decide.ts`) | `min(action.budget.max_usd, task.budget.max_usd)`, either may be absent |
+| `agent` (`actions/agent.ts`) | `min(action.budget.max_usd ?? defaults.agent.budget.max_usd, task.budget.max_usd)` |
+| `chat` turn and compaction (`chatCallSettings` in `actions/chat-config.ts`) | `min(action.budget.max_usd ?? defaults.chat.budget.max_usd, task.budget.max_usd)`; the default is `1`, so a turn always has a cap |
+
+A sequence step is run by the same runner, so a step's cap binds only that step's calls
+and the task's binds every step. That is why the two are kept apart: the task's caps a
+sequence as a whole, the action's caps one action or one step and, on `agent` and
+`chat`, replaces the `agent.yaml` default. On a task whose action is not a `sequence`
+both bind the same calls, so the smaller makes the other redundant: `lintBudgets` in
+`config/lint.ts` warns when both are set and says to keep the action's. A `chat`
+action's `budget.daily_usd` is the [task's daily cap](#a-tasks-daily-cap), not a run
+cap, and does not count. The user-facing table is in
+[`docs/reference/task.md`](../reference/task.md#how-budgets-combine).
+
 ## A task's daily cap
 
 `LlmCall.taskDailyUsd` and `ConverseCall.taskDailyUsd` set a cap per UTC day for one task.

@@ -385,3 +385,55 @@ describe('eventCycles', () => {
     expect(lintTasks(two, all)).toEqual([]);
   });
 });
+
+describe('lintTasks: a run budget set twice', () => {
+  const llm = { kind: 'llm', prompt: 'x' };
+  const decide = {
+    kind: 'decide',
+    state: { x: 'y' },
+    questions: { ok: { type: 'choice', instructions: 'ok?', criteria: { yes: 'yes', no: 'no' } } },
+  };
+  const agent = { kind: 'agent', workspace: { kind: 'temp' }, tools: ['read'], prompt: 'x' };
+  const chat = { kind: 'chat', connector: 'tg' };
+  const task = (name: string, action: { kind: string; [k: string]: unknown }, budget?: number) => {
+    const trigger =
+      action.kind === 'chat' ? { kind: 'event', type: 'chat.message' } : { kind: 'manual' };
+    return budget === undefined
+      ? { name, trigger, action }
+      : { name, trigger, action, budget: { max_usd: budget } };
+  };
+  const twice = (tasks: unknown[]) =>
+    lintIssues(parse(tasks)).filter((w) => w.path.endsWith('.budget'));
+
+  it('warns on a single action that sets budget.max_usd next to the task budget, naming the cap', () => {
+    const issues = twice([
+      task('a', { ...llm, budget: { max_usd: 0.5 } }, 1),
+      task('b', { ...decide, budget: { max_usd: 0.01 } }, 0.005),
+      task('c', { ...agent, budget: { max_usd: 2 } }, 3),
+      task('d', { ...chat, budget: { max_usd: 0.2, daily_usd: 5 } }, 0.1),
+    ]);
+    expect(issues.map((w) => [w.task, w.path])).toEqual([
+      ['a', 'tasks[0].budget'],
+      ['b', 'tasks[1].budget'],
+      ['c', 'tasks[2].budget'],
+      ['d', 'tasks[3].budget'],
+    ]);
+    expect(issues[0]?.message).toBe(
+      "the task's budget.max_usd and the action's both cap this run and the smaller ($0.5) " +
+        "applies, so one is redundant; set it once, as the action's budget.max_usd",
+    );
+    expect(issues[1]?.message).toContain('the smaller ($0.005) applies');
+  });
+
+  it('does not warn for a sequence, a budget set once, or a chat action with only daily_usd', () => {
+    expect(
+      twice([
+        task('seq', { kind: 'sequence', steps: [{ ...llm, budget: { max_usd: 0.1 } }, llm] }, 1),
+        task('task_only', agent, 1),
+        task('action_only', { ...llm, budget: { max_usd: 1 } }),
+        task('daily', { ...chat, budget: { daily_usd: 5 } }, 0.1),
+        task('shell', { kind: 'shell', cmd: ['true'] }, 1),
+      ]),
+    ).toEqual([]);
+  });
+});

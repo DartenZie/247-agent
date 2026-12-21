@@ -206,6 +206,14 @@ that task; other cycles of the group are not named. Cycles span files, so
 `lintTasks(tasks, all)` takes the whole config: `oa validate agent.yaml` and the core's
 `activate()` pass every loaded task, while `oa validate tasks.yaml` sees one file.
 
+A run cap set twice (`lintBudgets`): a task whose action is not a `sequence` and that
+sets both its own `budget.max_usd` and the action's (`llm`, `decide`, `agent`, `chat`;
+a `chat` action's `daily_usd` does not count) is reported at `tasks[<i>].budget`. Both
+bind the same calls and the smaller applies, so one is redundant; the message gives the
+cap that applies and says to keep the action's. A sequence is left alone: there the
+task's binds every step and a step's only its own calls
+([run budgets](model-actions.md#run-budgets)).
+
 Roots (`lintRoots`): each linted expression's roots (`expressionRoots` in
 `expr/template.ts`: the identifiers read from the scope itself, not those after a `.`, a
 `|`, a projection, a filter's condition or inside `&expr`) are compared with what its

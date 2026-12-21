@@ -199,7 +199,11 @@ const TaskShape = z.strictObject({
   timeout: timerDuration({ hint: 'durations look like 30s, 15m, 24h', zero: false }).optional(),
   /** Overrides `defaults.retry` from agent.yaml. */
   retry: Retry.optional(),
-  /** Per run, for model-backed actions; the smaller of this and the action's own applies. */
+  /**
+   * The run's cap: binds every model call of every step, checked against the run's total.
+   * An action's or a step's own `budget.max_usd` binds only its own calls; where both
+   * bind, the smaller applies (docs/internal/model-actions.md, Run budgets).
+   */
   budget: Budget.optional(),
   /** Not a policy: rejected below with a pointer to `task.<name>.failed`. */
   on_failure: z.unknown().optional(),
