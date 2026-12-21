@@ -137,18 +137,20 @@ start of the line; any other transport error has the same values replaced.
 **What an op error never shows** (#375). The error the supervisor makes of a
 connector's answer gets the same list, the one built at the spawn of the process that
 answered (`Launched.redactions`, read together with the client, so a restart in between
-cannot mix two lists): the text of an `isError` result in `ConnectorOpError`
-(`toolResultToJson`), and a JSON-RPC error the connector answered an op, `tools/list` or
-a health ping with (`send`, `listTools`, `checkHealth`). The client's own error object
+cannot mix two lists): the text of an `isError` result, both in `ConnectorOpError`
+(`toolResultToJson`, for `call`: a `connector` action, a chat's tools and its answer
+port) and in the result the tool bridge hands an agent (`callTool`, its `text` content),
+and a JSON-RPC error the connector answered an op, `tools/list` or a health ping with
+(`send`, `listTools`, `checkHealth`). The client's own error object
 keeps its class, changed in place by `redactError` (`secrets/redact.ts`), so the retry
 policy reads it as before. For an `acp` agent the list covers the error it answers
 `session/new`, `session/set_config_option` or `session/prompt` with (`connectors/acp.ts`,
 `goneOr`), and the error it answers `initialize` with (`startError`, above). Without
 it, that text would reach `run.error`, the run log and a chat's or agent's tool result
-masked only with the secrets the run resolved, not with the connector's own. A result
-that is not an error is the connector's deliberate output and passes unchanged, and so
-does an `isError` result the bridge hands an agent (`callTool`), which is a result to
-it. A `managed_by: systemd` connector with ops has no list in the daemon: its unit
+masked only with the secrets the run resolved, not with the connector's own; through
+the bridge it would reach the agent, which can quote it into its transcript. A result
+that is not an error is the connector's deliberate output and passes unchanged, through
+the bridge too. A `managed_by: systemd` connector with ops has no list in the daemon: its unit
 spawned the process and resolved its secrets, so its op errors are masked only with the
 run's secrets.
 

@@ -11,7 +11,7 @@
  *   [[mcp: server op {...}]] after asking permission (kind `other`), launch the session's MCP
  *                            server `server` (from session/new), list its tools, call `op` with
  *                            the JSON args and write {tools, result} (or {tools, error}) to
- *                            <cwd>/MCP_RESULT.json
+ *                            <cwd>/MCP_RESULT.json, then say the result (or error) in a message
  *   [[result: {...}]]        write that JSON as RESULT.json in cwd (a nudge turn writes a default one
  *                            unless the first prompt said [[never-result]])
  *   [[cost: 0.25]]           this turn's cost (default 0.01); reported as cumulative session cost
@@ -439,6 +439,14 @@ const app = agent({ name: 'fake-acp' })
       }
       writeFileSync(resolve(s.cwd, 'MCP_RESULT.json'), JSON.stringify(out) + '\n');
       process.stderr.write(`fake-acp mcp ${server}.${op} ${JSON.stringify(out).slice(0, 300)}\n`);
+      // What it got back, in its own words, as an agent tells what a tool said.
+      await update({
+        sessionUpdate: 'agent_message_chunk',
+        content: {
+          type: 'text',
+          text: `The tool said: ${JSON.stringify(out.result ?? out.error)} `,
+        },
+      });
       await update({
         sessionUpdate: 'tool_call_update',
         toolCallId,

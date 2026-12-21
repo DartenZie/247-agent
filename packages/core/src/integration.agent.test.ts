@@ -48,6 +48,10 @@ connectors:
     emits: [chat.reply]
     ops: [send]
     config: { token: "\${secrets.chat_token}" }
+  - name: tools
+    exec: [node, ${FIXTURES}fake-mcp.ts]
+    ops: [fail_env]
+    env: { API_TOKEN: "\${secrets.tool_token}", API_URL: "https://internal.canary375.test/v1" }
 `;
 
 const TASKS = `
@@ -91,6 +95,17 @@ tasks:
       mcp_servers: [chat]
       prompt: "\${event.payload.body}"
 
+  - name: use_tool
+    trigger: { kind: manual }
+    timeout: 20s
+    action:
+      kind: agent
+      model: claude-sonnet-5
+      workspace: { kind: temp }
+      tools: [read, other]
+      mcp_servers: [tools]
+      prompt: "\${event.payload.body}"
+
   - name: reply_blocked
     trigger: { kind: event, type: site.change_blocked }
     action:
@@ -124,9 +139,13 @@ beforeEach(async () => {
   dir = realpathSync(mkdtempSync(join(tmpdir(), 'oa-ia-')));
   writeFileSync(join(dir, 'agent.yaml'), AGENT);
   writeFileSync(join(dir, 'tasks.yaml'), TASKS);
-  writeFileSync(join(dir, 'secrets.yaml'), 'model_key: "sk-model-not-real"\nchat_token: "tok"\n', {
-    mode: 0o600,
-  });
+  writeFileSync(
+    join(dir, 'secrets.yaml'),
+    'model_key: "sk-model-not-real"\nchat_token: "tok"\ntool_token: "tok-canary-375-bridge"\n',
+    {
+      mode: 0o600,
+    },
+  );
   mkdirSync(join(dir, 'schemas'));
   writeFileSync(join(dir, 'schemas', 'site_change.json'), SCHEMA);
   lines = [];
@@ -200,6 +219,25 @@ describe('agent task on the fake ACP connector', () => {
     expect(
       existsSync(join(dir, 'work', '.mcp')) ? readdirSync(join(dir, 'work', '.mcp')) : [],
     ).toEqual([]);
+  });
+
+  it("mcp_servers: an op's error reaches the agent and its transcript without the connector's own values (#375)", async () => {
+    const { run } = await api.run('use_tool', {
+      payload: {
+        body: '[[mcp: tools fail_env {"names":["API_TOKEN","API_URL"]}]] [[result: {"status":"done","summary":"tried"}]]',
+      },
+    });
+    expect(await settled(run.id)).toMatchObject({ status: 'succeeded' });
+    const said = 'refused: API_TOKEN=[secret:tool_token] API_URL=[env:API_URL]';
+    const mcp = JSON.parse(
+      readFileSync(join(dir, 'work', run.id, 'MCP_RESULT.json'), 'utf8'),
+    ) as Record<string, unknown>;
+    expect(mcp.result).toEqual({ isError: true, content: [{ type: 'text', text: said }] });
+    const { entries } = await api.getTranscript(run.id);
+    expect(entries.some((e) => e.kind === 'text' && (e.text ?? '').includes(said))).toBe(true);
+    const CANARY = /tok-canary-375|internal\.canary375/;
+    expect(JSON.stringify(entries)).not.toMatch(CANARY);
+    expect(JSON.stringify(lines)).not.toMatch(CANARY);
   });
 
   it('done: edits in the workspace under the policy, runs the gates, ledgers the cost, emits change_ready', async () => {
