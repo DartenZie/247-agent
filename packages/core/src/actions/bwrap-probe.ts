@@ -12,14 +12,6 @@ import {
   type SandboxHost,
 } from './sandbox.js';
 
-/**
- * Whether bubblewrap can start a sandbox on this host, as the daemon's own user, under the
- * daemon's own unit (docs/internal/security.md). The daemon runs it at start and on reload
- * when anything is configured with `sandbox: bwrap`, and logs `core.sandbox_unavailable`
- * with the cause, so an operator learns about a missing package, a host policy on user
- * namespaces or a unit option that stops bwrap before the first sandboxed run fails.
- */
-
 /** Which sandbox to try: the host's layout, and whether it gets a network namespace. */
 export interface BwrapProbeTarget {
   /** What every sandbox hides and shows here (`sandboxHost`); nothing when absent. */
@@ -51,10 +43,10 @@ export interface BwrapProbeOptions extends BwrapProbeTarget {
 
 /**
  * The probe's argv: `true` in the sandbox `buildSandboxArgv` builds for a `shell` step
- * without `cwd` on this host, so it has every namespace and mount a real one has
- * (`--proc`, `--dev`, `--tmpfs`, the OS and install binds, the host's masks) and cannot
- * pass where a real one fails. A test in `bwrap-probe.test.ts` fails when the builder
- * gains an option this argv does not exercise.
+ * without `cwd` on this host, so it has the namespaces and mounts every real one has
+ * (`--proc`, `--dev`, `--tmpfs`, the OS and install binds, the host's masks) and fails
+ * where they fail. A test in `bwrap-probe.test.ts` fails when the builder gains an option
+ * this argv does not exercise.
  */
 export function bwrapProbeArgv(
   opts: BwrapProbeTarget & Pick<BwrapProbeOptions, 'hostEnv' | 'paths'> = {},
@@ -136,7 +128,14 @@ const UNIT_CAUSES: readonly { said: RegExp; why: string }[] = [
   },
 ];
 
-/** Runs `bwrapProbeArgv` and, when it fails, names the most likely cause. */
+/**
+ * Whether bubblewrap can start a sandbox on this host, as the daemon's own user, under the
+ * daemon's own unit (docs/internal/security.md): runs `bwrapProbeArgv` and, when it fails,
+ * returns bwrap's message and the most likely cause. The daemon runs it at start and on
+ * reload when anything is configured with `sandbox: bwrap` and logs
+ * `core.sandbox_unavailable`, so an operator learns about a missing package, a host policy
+ * on user namespaces or a unit option that stops bwrap before the first sandboxed run fails.
+ */
 export async function probeBwrap(opts: BwrapProbeOptions = {}): Promise<BwrapProbeResult> {
   const run = opts.run ?? defaultRun;
   const sysctl = opts.readSysctl ?? defaultReadSysctl;
