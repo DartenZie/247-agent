@@ -159,7 +159,7 @@ with the error in `oa connector list`.
 
 ## The network allowlist
 
-`sandbox.network: { allow: [...] }` (`actions/sandbox-net.ts`,
+`sandbox.network: { allow: [...], allow_private: [...] }` (`actions/sandbox-net.ts`,
 `connectors/net-proxy.ts`). bwrap can only share the network or cut it off, so an
 allowlist is three parts:
 
@@ -176,18 +176,41 @@ allowlist is three parts:
 
 Entries are `host[:port]`: a hostname, `*.suffix` (names strictly below the suffix,
 never the suffix itself, never an IP literal), an IPv4 address or `[IPv6]`; the port a
-number or `*`, default 443; an exact entry wins over a wildcard. The proxy serves
+number or `*`, default 443; an exact entry wins over a wildcard. `allow_private` takes
+the same grammar but names only: the schema refuses an address there and points at
+`allow`. A target is admitted when an entry of either list covers it. The proxy serves
 `CONNECT` and absolute-form `http://` requests to listed targets, rewrites the `Host`
 header to the judged authority, strips hop-by-hop headers, connects upstream directly
 with a 30 s timeout, and answers 403 for anything else, 400 for a malformed request,
-502 when upstream fails. Names are resolved by the proxy on the host and the
-connection goes to the address that was checked. A wildcard match refuses (403) a
-name that resolves to a loopback, private, CGNAT, link-local, multicast or reserved
-address, a ULA or site-local one, Teredo (`2001::/32`), 6to4 (`2002::/16`) or `::/96`,
-and judges NAT64 (`64:ff9b::/96`) by the embedded IPv4: a name anyone can register
-under an allowed suffix must not reach the host's own services or a cloud metadata
-endpoint. An exact host or address entry is the operator's word and resolves anywhere.
-`allow: []` is no network at all: no proxy, no bridge.
+502 when upstream fails.
+
+Names are resolved by the proxy on the host, once per connection: the socket's `lookup`
+is a guard (`guardLookup`) around `dns.lookup` that drops the addresses the target may
+not reach and hands back the rest, so the socket connects to exactly the addresses that
+were checked and a second answer (DNS rebinding) never comes into it. `addressClass`
+sorts an address:
+
+- `public`: everything outside `NON_PUBLIC`. Every name reaches it.
+- `private`: `127.0.0.0/8`, `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`,
+  `100.64.0.0/10`, `::1`, `fc00::/7`, judged on the address as written. Only a target
+  covered by an `allow_private` entry, exact or wildcard, reaches it, whatever `allow`
+  entry also covers it.
+- `link-local`: `169.254.0.0/16`, `fe80::/10` (every cloud metadata endpoint). No name
+  reaches it.
+- `refused`: the rest of `NON_PUBLIC`: `0.0.0.0/8`, `192.0.0.0/24`, `198.18.0.0/15`,
+  multicast and reserved `224.0.0.0/3`, `::/96`, site-local `fec0::/10`, `ff00::/8`,
+  Teredo `2001::/32`, 6to4 `2002::/16`, `64:ff9b:1::/48`, and the IPv4-mapped
+  (`::ffff:0:0/96`) and NAT64 (`64:ff9b::/96`, judged by the embedded IPv4) forms of
+  every non-public IPv4 address, the private ones included. No name reaches it.
+
+A name with several records is connected to the reachable ones and refused (403,
+`denied`) only when none is left; the reason names a `private` address first when the
+target has no `allow_private` entry, because moving the name there is the fix, and then
+says so (`… a loopback or private address, which a name under network.allow does not
+reach: list the name under network.allow_private`). An IP-literal target never goes
+through a lookup: only an `allow` entry naming that address lets it through, whatever
+its range, because a wildcard never matches an address and `allow_private` takes none.
+`allow: []` with no `allow_private` is no network at all: no proxy, no bridge.
 
 Limits and logging: `sandbox.net_denied` and `sandbox.net_failed` at warn the first
 time per target, debug after, up to `MAX_NOTED` 256 targets, then
@@ -488,8 +511,10 @@ hooks and config that uid wrote, so the admin runs git there only as that uid. W
   daemon file that holds state or a credential is added to `protectedPaths()`.
 - Only `acp` manifests take `sandbox`; `config` is refused on them; no `acp` connector
   gets the core socket.
-- A wildcard allowlist entry never resolves to a non-public address; an added entry
-  grammar keeps that rule.
+- A name in the network allowlist reaches only public addresses, or under
+  `allow_private` also loopback and private ones; no name reaches a link-local or other
+  non-public address. The check is on the address the socket connects to. An added
+  entry grammar keeps that rule.
 - The API gains no secrets endpoint and no authentication substitute for the uid
   boundary.
 - A new permission field of the `chat` action gets a row in `CHAT_PERMISSIONS`

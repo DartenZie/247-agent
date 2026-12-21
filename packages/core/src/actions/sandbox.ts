@@ -48,8 +48,9 @@ export type SandboxBackend = z.infer<typeof Backend>;
 
 const AgentSandboxObject = SandboxObject.extend({
   /**
-   * What the agent program may reach: `{ allow: [host[:port], …] }`, enforced by the
-   * daemon's proxy (`sandbox-net.ts`); `allow: []` is no network. Absent: the host's.
+   * What the agent program may reach: `{ allow: [host[:port], …], allow_private: […] }`,
+   * enforced by the daemon's proxy (`sandbox-net.ts`); both empty is no network. Absent:
+   * the host's.
    */
   network: SandboxNetwork.optional(),
 }).superRefine((s, ctx) => {

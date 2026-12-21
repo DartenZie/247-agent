@@ -86,7 +86,8 @@ above are Claude Code's.
 | `sandbox: bwrap` | The program runs in bubblewrap for its whole life: the operating system and the install read-only, `defaults.agent.work_dir` the only writable path (every run's workspace and the program's home, `<work_dir>/home/<name>`), its own process namespace, the daemon's database, socket, `agent.yaml` and secrets file hidden, and an environment of `PATH`, `HOME`, `LANG` when the daemon has it, `OA_CONNECTOR_NAME` and this manifest's `env`. The host's network. |
 | `sandbox.ro_binds`, `sandbox.rw_binds` | Host paths mounted inside at the same location, read-only or read-write. List every repository that `git-worktree` workspaces use in `ro_binds`. A bind may not expose the daemon's files. |
 | `sandbox.extra_args` | Raw bubblewrap flags, added after the built-in ones. `--share-net` is refused together with `network`. |
-| `sandbox.network.allow` | The hosts the program may reach, through a filtering proxy the daemon runs for it; everything else is refused with a 403 and logged. Needs `backend: bwrap`. Without `network` the sandbox shares the host's network; `allow: []` is no network at all. |
+| `sandbox.network.allow` | The hosts the program may reach, through a filtering proxy the daemon runs for it; everything else is refused with a 403 and logged. A name listed here reaches public addresses only. Needs `backend: bwrap`. Without `network` the sandbox shares the host's network; `allow: []` with no `allow_private` is no network at all. |
+| `sandbox.network.allow_private` | Hostnames the program may reach that can also resolve to a loopback or private address, such as a Git server on your internal network. Same entries as `allow`, except IP addresses. An entry here admits the host; you do not list it in `allow` as well. |
 
 ### `network.allow` entries
 
@@ -98,13 +99,39 @@ An entry is `host[:port]`. The port is a number from 1 to 65535 or `*`; without 
 | `api.anthropic.com` | that host, port 443 |
 | `*.npmjs.org` | every name below `npmjs.org`, not `npmjs.org` itself, port 443 |
 | `mirror.example.com:80` | that host on port 80; plain HTTP needs its port named |
-| `gitea.internal:*` | that host on any port |
+| `registry.example.com:*` | that host on any port |
 | `10.0.0.5:8080`, `[fd00::5]:8080` | an IPv4 or IPv6 address on that port |
 
-Hosts are compared case-insensitively. A wildcard never matches an IP address, and a
-name matched by a wildcard is refused when it resolves to a loopback, private or
-link-local address; an entry that names the host or the address itself resolves
-anywhere. An exact entry wins over a wildcard.
+Hosts are compared case-insensitively, and a wildcard never matches an IP address.
+
+The daemon resolves a name itself and connects to the address it checked. Which
+addresses a name may reach depends on the list that admits it:
+
+| Address the name resolves to | Under `allow` | Under `allow_private` |
+|---|---|---|
+| public | reached | reached |
+| loopback (`127.0.0.0/8`, `::1`) or private (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `100.64.0.0/10`, `fc00::/7`) | refused | reached |
+| link-local (`169.254.0.0/16`, `fe80::/10`), which includes every cloud metadata endpoint | refused | refused |
+| any other non-public address (multicast, reserved, unspecified, an IPv4 address written in IPv6 form) | refused | refused |
+
+A name with several addresses is connected to the ones its list reaches and refused
+only when none is left. An IP address entry in `allow` names the address and reaches it
+whatever its range; `allow_private` takes names only, and `oa validate` refuses an
+address there.
+
+```yaml
+network:
+  allow: [api.anthropic.com, registry.npmjs.org]
+  allow_private: ["gitea.internal:*"]
+```
+
+> [!WARNING]
+> A name under `allow` that resolves to a loopback or private address is refused. The
+> request gets a 403 and the daemon logs `sandbox.net_denied` with a reason such as
+> `gitea.internal resolves to 10.0.0.5, a loopback or private address, which a name
+> under network.allow does not reach: list the name under network.allow_private`. Move
+> the entry to `allow_private`. `oa validate` does not resolve names, so it cannot find
+> such an entry for you.
 
 ## The built-in poller
 

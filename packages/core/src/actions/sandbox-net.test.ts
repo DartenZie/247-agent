@@ -129,16 +129,47 @@ describe('matchNetRule', () => {
 
 describe('SandboxNetwork', () => {
   it('accepts a list of entries, an empty one included, and names a bad entry', () => {
-    expect(SandboxNetwork.parse({ allow: [] })).toEqual({ allow: [] });
     expect(SandboxNetwork.parse({ allow: ['api.anthropic.com', '*.npmjs.org:443'] })).toEqual({
       allow: ['api.anthropic.com', '*.npmjs.org:443'],
+      allow_private: [],
     });
     const bad = SandboxNetwork.safeParse({ allow: ['api.anthropic.com', 'https://x.test'] });
     expect(bad.success).toBe(false);
     expect(bad.error?.issues[0]).toMatchObject({ path: ['allow', 1] });
     expect(bad.error?.issues[0]?.message).toContain('is not host[:port]');
-    expect(SandboxNetwork.safeParse({}).success).toBe(false);
     expect(SandboxNetwork.safeParse({ allow: [], deny: [] }).success).toBe(false);
+  });
+
+  it('takes allow_private with the same entries, on its own or beside allow', () => {
+    expect(SandboxNetwork.parse({ allow: [] })).toEqual({ allow: [], allow_private: [] });
+    expect(SandboxNetwork.parse({})).toEqual({ allow: [], allow_private: [] });
+    expect(
+      SandboxNetwork.parse({ allow_private: ['gitea.internal:*', '*.corp.test', 'cache:8080'] }),
+    ).toEqual({ allow: [], allow_private: ['gitea.internal:*', '*.corp.test', 'cache:8080'] });
+    const bad = SandboxNetwork.safeParse({ allow_private: ['ok.test', 'a/b'] });
+    expect(bad.error?.issues).toEqual([
+      expect.objectContaining({
+        path: ['allow_private', 1],
+        message: expect.stringContaining('the host must be a hostname') as string,
+      }),
+    ]);
+  });
+
+  it('refuses an address under allow_private: an address entry under allow reaches it', () => {
+    const bad = SandboxNetwork.safeParse({
+      allow_private: ['ok.test', '10.0.0.5:8080', '[fd00::5]:*'],
+    });
+    expect(bad.error?.issues).toEqual([
+      expect.objectContaining({
+        path: ['allow_private', 1],
+        message:
+          '"10.0.0.5:8080" is an address: allow_private takes names, and an address under network.allow is reached whatever its range, so put it in network.allow',
+      }),
+      expect.objectContaining({
+        path: ['allow_private', 2],
+        message: expect.stringContaining('put it in network.allow') as string,
+      }),
+    ]);
   });
 });
 

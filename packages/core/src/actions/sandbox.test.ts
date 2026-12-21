@@ -73,7 +73,7 @@ describe('Sandbox schema', () => {
       extra_args: [],
       ro_binds: [],
       rw_binds: [],
-      network: { allow: ['api.anthropic.com'] },
+      network: { allow: ['api.anthropic.com'], allow_private: [] },
     });
     expect(AgentSandbox.parse('bwrap')).toEqual(Sandbox.parse('bwrap'));
     const off = AgentSandbox.safeParse({ backend: 'none', network: { allow: [] } });
