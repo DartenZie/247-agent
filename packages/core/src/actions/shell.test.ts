@@ -94,6 +94,19 @@ describe('runShell', () => {
     );
   });
 
+  it('says where stdout is not JSON without quoting it', async () => {
+    const canary = 'sk-canary-on-stdout';
+    const err = await run({
+      cmd: ['printf', `{"ok": true,\\n "token": ${canary}}`],
+      result: 'json_stdout',
+    }).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(ShellError);
+    expect((err as ShellError).message).toBe(
+      'stdout is not JSON: JSON syntax error at line 2, column 11: unexpected token',
+    );
+    expect((err as ShellError).cause).toBeUndefined();
+  });
+
   it('returns the exit code, even non-zero, for exit_code', async () => {
     await expect(run({ cmd: ['sh', '-c', 'exit 3'], result: 'exit_code' })).resolves.toBe(3);
     await expect(run({ cmd: ['true'], result: 'exit_code' })).resolves.toBe(0);

@@ -15,7 +15,8 @@ import { errorMessage } from './errors.js';
 import { contextEvent, renderEmits, renderStateUpdates } from './executor/executor.js';
 import type { TemplateScope } from './expr/template.js';
 import { nullLogger, type Logger } from './log.js';
-import { makeTickEvent } from './scheduler/cron.js';
+import { latestBoundary, makeTickEvent } from './scheduler/cron.js';
+import { Schedule } from './scheduler/schedule.js';
 import { parseYamlText } from './parse-text.js';
 import { scrubEnv } from './secrets/secrets.js';
 import type { StateSnapshot } from './store/state.js';
@@ -168,8 +169,11 @@ function triggerEvent(task: TaskConfig, sample: DryRunEvent | undefined): EventR
     return verdict.matched ? event : noMatch(task.name, verdict);
   }
   if (trigger.kind === 'cron' && sample === undefined) {
-    // What the scheduler publishes, so `${event.payload.scheduled_at}` renders as in a run.
-    const tick = makeTickEvent(task.name, new Date());
+    // What the scheduler publishes for the schedule's latest boundary, so
+    // `${event.payload.scheduled_at}` renders as in a run.
+    const now = new Date();
+    const at = latestBoundary(new Schedule(trigger.schedule, trigger.tz), now) ?? now;
+    const tick = makeTickEvent(task.name, at);
     return { ...base, type: tick.type, source: tick.source, payload: tick.payload ?? null };
   }
   let inner: { type: string; payload: JsonValue } | null =

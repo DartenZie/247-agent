@@ -3,7 +3,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createBus, type EventBus } from '../bus/bus.js';
 import { config, shell, testEnv, type TestEnv } from '../bus/testing.js';
 import { Metrics } from '../metrics.js';
-import { CronScheduler, makeTickEvent } from './cron.js';
+import { CronScheduler, latestBoundary, makeTickEvent } from './cron.js';
+import { Schedule } from './schedule.js';
 
 let env: TestEnv;
 let bus: EventBus;
@@ -49,6 +50,25 @@ describe('makeTickEvent', () => {
     expect(env.store.events.listAfter(0, 10).map((e) => e.payload)).toEqual([
       { task: 'poll', scheduled_at: '2026-09-19T10:01:00.000Z' },
     ]);
+  });
+});
+
+describe('latestBoundary', () => {
+  const at = (iso: string): Date => new Date(iso);
+
+  it("is the latest boundary at or before now, in the schedule's zone", () => {
+    const daily = new Schedule('0 3 * * *', 'Europe/Prague');
+    expect(latestBoundary(daily, at('2026-09-19T10:00:00Z'))).toEqual(at('2026-09-19T01:00:00Z'));
+    expect(latestBoundary(daily, at('2026-09-19T01:00:00Z'))).toEqual(at('2026-09-19T01:00:00Z'));
+    expect(latestBoundary(daily, at('2026-09-19T00:59:59Z'))).toEqual(at('2026-09-18T01:00:00Z'));
+    const leap = new Schedule('0 0 29 2 *', 'UTC');
+    expect(latestBoundary(leap, at('2026-09-19T10:00:00Z'))).toEqual(at('2024-02-29T00:00:00Z'));
+  });
+
+  it('is null for a schedule that has not run yet', () => {
+    expect(
+      latestBoundary(new Schedule('0 0 0 1 1 * 2099', 'UTC'), at('2026-09-19T10:00:00Z')),
+    ).toBe(null);
   });
 });
 
