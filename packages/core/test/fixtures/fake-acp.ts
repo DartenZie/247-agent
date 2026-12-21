@@ -24,6 +24,10 @@
  *                            key in an error does
  *   [[raw-batch: NAME]]      write a malformed JSON-RPC batch to stdout, an array whose entries are
  *                            not objects: the value of that variable of its own environment and 1
+ *   [[stray: NAME]]          write three JSON-RPC messages the client cannot use, each quoting
+ *                            the value of that variable of its own environment: one with neither
+ *                            `method` nor `id`, a response to an id never sent, and a
+ *                            `session/update` whose params fail the schema; the turn goes on
  *   [[config]]               write the session's {model, effort} to <cwd>/CONFIG.json
  *   [[fetch: http://…]]      GET that URL through $HTTP_PROXY (as a client behind a proxy does) and
  *                            write {proxy, status, body} (or {proxy, error}) to <cwd>/FETCH_RESULT.json
@@ -253,6 +257,23 @@ const app = agent({ name: 'fake-acp' })
     if (rawBatch !== undefined) {
       process.stdout.write(JSON.stringify([process.env[rawBatch] ?? '', 1]) + '\n');
       await sleep(1000);
+    }
+    const stray = marker(prompt, 'stray');
+    if (stray !== undefined) {
+      // The three messages the ACP SDK writes to the client's console (#375), then the turn
+      // goes on as usual.
+      const said = process.env[stray] ?? '';
+      const line = (m: unknown): void => {
+        process.stdout.write(JSON.stringify(m) + '\n');
+      };
+      line({ jsonrpc: '2.0', result: said });
+      line({ jsonrpc: '2.0', id: said, result: {} });
+      line({
+        jsonrpc: '2.0',
+        method: 'session/update',
+        params: { sessionId, update: { sessionUpdate: said } },
+      });
+      await sleep(100);
     }
     const failEnv = marker(prompt, 'fail-env');
     if (failEnv !== undefined) {

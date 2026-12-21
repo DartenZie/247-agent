@@ -87,18 +87,22 @@ export interface OutputLimiterOptions {
   clock?: () => number;
   /** Called for every line dropped by the rate limit (a metric). */
   onDrop?: (lines: number) => void;
+  /** The message the dropped count is logged with (default `connector.output_dropped`). */
+  dropMessage?: string;
 }
 
 /**
  * A fixed-window line budget, shared by every stream of one process. Lines past the
  * budget are counted; the count is logged once at `warn` as `connector.output_dropped`
- * before the next line that fits, at the end of the window, or when a stream ends.
+ * (or `dropMessage`) before the next line that fits, at the end of the window, or when a
+ * stream ends.
  */
 export class OutputLimiter {
   private readonly lines: number;
   private readonly windowMs: number;
   private readonly clock: () => number;
   private readonly onDrop: ((lines: number) => void) | undefined;
+  private readonly dropMessage: string;
   private windowStart = -Infinity;
   private used = 0;
   private dropped = 0;
@@ -109,6 +113,7 @@ export class OutputLimiter {
     this.windowMs = opts.windowMs ?? OUTPUT_WINDOW_MS;
     this.clock = opts.clock ?? Date.now;
     this.onDrop = opts.onDrop;
+    this.dropMessage = opts.dropMessage ?? 'connector.output_dropped';
   }
 
   /** True when the line may be logged; reports earlier drops to `log` first. */
@@ -140,7 +145,7 @@ export class OutputLimiter {
     clearTimeout(this.timer);
     this.timer = undefined;
     if (this.dropped > 0) {
-      log.warn('connector.output_dropped', {
+      log.warn(this.dropMessage, {
         lines: this.dropped,
         limit: this.lines,
         window_ms: this.windowMs,

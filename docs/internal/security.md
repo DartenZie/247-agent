@@ -111,9 +111,24 @@ Where a value goes, and nowhere else:
   session, a prompt), before it reaches `run.error`, the log or a tool result; a
   `managed_by: systemd` connector has no list in the daemon, so only the run's own
   secrets are masked in its op errors. This is best effort: a value the program splits
-  across two lines, or transforms (base64, URL-encoding), is not recognised. The ACP SDK
-  prints some malformed messages from an agent's stdout to the daemon's stderr with
-  nothing replaced ([`connectors.md`](connectors.md)).
+  across two lines, or transforms (base64, URL-encoding), is not recognised.
+- Nothing reaches the daemon's stderr through `console` (`dependency-console.ts`, #375).
+  The daemon writes through its logger only, so `main.ts` replaces `console.error`,
+  `warn`, `log`, `info`, `debug` and `dir` at start with one `dependency.console` log
+  line per call: the method, the first line of the first argument when it is a string,
+  with every quoted span replaced by `…`, cut at a quote left open and at 200
+  characters, and the count of the arguments after it, never their content. The ACP SDK
+  quotes an agent's malformed messages only in those further arguments
+  ([`connectors.md`](connectors.md)). The calls in the daemon's bundle that interpolate
+  into the first argument quote what they put there (ajv under the MCP SDK: a format and
+  a schema path from a connector's tool schema; the model SDKs: a model id, a log level),
+  or put in a path from the operator's own configuration. Node prints its process warnings through `console.error` too, so they
+  arrive the same way; an uncaught exception or unhandled rejection does not, and Node
+  still prints it on stderr when the crash handler is not listening yet. The
+  replacement is rate-limited like connector output (100 lines per 10 s, the rest
+  counted in `dependency.console_dropped`) and swallows a logger failure. Nothing installs
+  it at import, so `oa` and the tests keep their `console`; `247-agent-connector-host`
+  loads no dependency that prints, and does not install it.
 - The agent transcript replaces resolved values of 4 characters or more with
   `[secret:<name>]` before a row is written ([`agent-action.md`](agent-action.md)).
 - A `chat` run's model inputs (`model_inputs`, [`store.md`](store.md#model-inputs)) and

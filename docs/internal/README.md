@@ -44,7 +44,7 @@ packages/core/src/         the daemon
   secrets/                 env, file, systemd-credentials backends
   api/                     routes (transport-free), server (node:http on the socket), client (for the CLI and TS connectors)
   expr/                    type globs, JMESPath filters, ${…} templating
-  core.ts, daemon.ts, main.ts, host-main.ts, home.ts, metrics.ts, retention.ts, log.ts, ids.ts, clock.ts, version.ts
+  core.ts, daemon.ts, main.ts, dependency-console.ts, host-main.ts, home.ts, metrics.ts, retention.ts, log.ts, ids.ts, clock.ts, version.ts
 packages/core/test/fixtures/   fake connectors, a fake ACP agent, a fake bwrap
 packages/cli/src/          oa: one file per command under commands/
 packages/connector-sdk/src/index.ts   runConnector, defineTool, CoreClient; no local imports

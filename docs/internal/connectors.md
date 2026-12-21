@@ -153,15 +153,20 @@ spawned the process and resolved its secrets, so its op errors are masked only w
 run's secrets.
 
 **What the ACP SDK prints** (#375). `@agentclientprotocol/sdk` reads an agent's stdout
-itself and writes some messages it cannot use to the daemon's stderr with
-`console.error`, outside the JSON logger and with nothing replaced: an object with
-neither `method` nor `id` (`Invalid message` and the object), a response whose `id` no
-request has (the id), and a notification whose params fail its schema (the whole
-message). A JSON array never gets that far: the SDK's client connection refuses batches
-(`allowBatches: false`) and closes, which `acp.test.ts` pins with a canary. Filtering
-the three would mean tracking the SDK's request ids and checking its schemas in front of
-it, so the daemon passes the agent's stdout to the SDK as it is: an agent that writes a
-secret into a malformed protocol message can put it in the journal.
+itself and reports three kinds of message it cannot use with `console.error`, the
+agent's words in the arguments after a fixed first one: an object with neither `method`
+nor `id` (`Invalid message`, then the object), a response whose `id` no request has
+(`Got response to unknown request`, then the id), and a notification whose params fail
+its schema (`Error handling notification`, then the message and the error). The daemon
+passes the agent's stdout to the SDK as it is, since filtering these would mean tracking
+the SDK's request ids and checking its schemas in front of it. In the daemon process
+`console` is replaced (`dependency-console.ts`, [`security.md`](security.md#secrets)), so
+each becomes one `dependency.console` line with the method, the first argument and the
+count of the others, and the agent's words reach neither stderr nor the log.
+`acp.test.ts` pins the three calls and their first arguments with a canary in the rest,
+so an SDK upgrade that changes them fails there. A JSON array never gets that far: the
+SDK's client connection refuses batches (`allowBatches: false`) and closes, which
+`acp.test.ts` pins too.
 
 **A start that fails** (#358). A `stdio` or `acp` program that dies, or never answers,
 before it completes `initialize` leaves the connector `down` with `cannot start: <why>`
