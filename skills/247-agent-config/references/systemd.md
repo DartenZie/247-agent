@@ -190,8 +190,17 @@ operation in flight on a connector in its own unit fails: systemd stops that uni
   agent), the config, state and socket directories hidden, env cleared. Needs the
   `bubblewrap` package (the .deb/.rpm recommend it) and unprivileged user namespaces
   (`sysctl kernel.unprivileged_userns_clone=1` on Debian); a setuid `bwrap` fails under
-  `NoNewPrivileges=yes`, and the unit must not set `RestrictNamespaces=`. Writable paths
-  still need `ReadWritePaths=` in the unit (`/var/lib/247-agent` is covered).
+  `NoNewPrivileges=yes`. The unit and its drop-ins must not set `RestrictNamespaces=`
+  (`bwrap: No permissions to create a new namespace`), `ProtectKernelTunables=yes`,
+  `ProtectKernelLogs=yes` or `ReadOnlyPaths=`/`InaccessiblePaths=` under `/proc` (`bwrap:
+  Can't mount proc on /proc: Operation not permitted`), `RestrictSUIDSGID=yes` (`bwrap:
+  Can't open source /usr: Function not implemented`), `ProcSubset=pid` or a
+  `SystemCallFilter=` without `@mount`. The daemon checks at start and on reload and logs
+  `core.sandbox_unavailable` with the cause; to check by hand, run `sudo systemd-run
+  --pty --wait -p User=247-agent` with one `-p` per hardening option of the unit and
+  `bwrap --unshare-pid --unshare-ipc --ro-bind / / --proc /proc --dev /dev --tmpfs /tmp
+  true`. Writable paths still need `ReadWritePaths=` in the unit (`/var/lib/247-agent` is
+  covered).
 - Agent runs get a fresh worktree, a tool allowlist and a bash allowlist inside that
   sandbox. Its network is the host's until the manifest sets `sandbox.network: { allow:
   [api.anthropic.com, registry.npmjs.org] }`: then the program reaches only those hosts,

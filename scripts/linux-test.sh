@@ -14,7 +14,9 @@
 # steps do: builds the release tree and the .deb, installs it, checks the unit is active,
 # runs `oa run hello --wait`, restarts the unit while a run is in flight and requires the
 # run to finish in the drain, restarts it again under KillMode=control-group and requires
-# the runs in flight to be given back and run again, and purges the package.
+# the runs in flight to be given back and run again, requires the sandbox check to fail with
+# bubblewrap's message under unit options that stop bwrap (and to pass without them), and
+# purges the package.
 # --keep leaves the container running afterwards (its name is printed) to look inside.
 #
 # The working tree is copied in (tracked and untracked files, minus what .gitignore drops),
@@ -52,7 +54,7 @@ while [ $# -gt 0 ]; do
   case $1 in
     --systemd=never|--systemd=always) systemd=${1#--systemd=}; shift ;;
     --keep) keep=1; shift ;;
-    -h|--help) trap - EXIT; sed -n '2,31p' "$0"; exit 0 ;;
+    -h|--help) trap - EXIT; sed -n '2,33p' "$0"; exit 0 ;;
     *) echo "unknown argument: $1" >&2; result="ERROR usage"; exit 2 ;;
   esac
 done
@@ -394,6 +396,56 @@ echo "the resumed op waited for its connector to start: $(grep -c "\"msg\":\"con
 rm -r /etc/systemd/system/247-agent.service.d
 systemctl daemon-reload
 rm /etc/247-agent/connectors.d/casualty.yaml /etc/247-agent/tasks.d/casualty.yaml "$mark"
+oa reload
+oa health
+step "the sandbox check fails under a unit option that stops bwrap, with what bwrap says (issues #343, #344)"
+cat > /etc/247-agent/tasks.d/boxed.yaml << "EOF"
+tasks:
+  - name: boxed
+    trigger: { kind: manual }
+    action: { kind: shell, cmd: ["true"], sandbox: bwrap }
+EOF
+chown root:247-agent /etc/247-agent/tasks.d/boxed.yaml
+chmod 640 /etc/247-agent/tasks.d/boxed.yaml
+mkdir -p /etc/systemd/system/247-agent.service.d
+# Restarts the unit with one more option (none: as shipped), then reloads it; what the
+# daemon logged goes to /tmp/boxed.log, the outcome of one run of boxed to /tmp/boxed.run.
+boxed_try() {
+  if [ -n "$1" ]; then
+    printf "[Service]\n%s\n" "$1" > /etc/systemd/system/247-agent.service.d/sandbox-test.conf
+  else
+    rm -f /etc/systemd/system/247-agent.service.d/sandbox-test.conf
+  fi
+  systemctl daemon-reload
+  cursor=$(journalctl -n 0 --show-cursor --no-pager | sed -n "s/^-- cursor: //p")
+  [ -n "$cursor" ] || { echo "journalctl printed no cursor"; exit 1; }
+  systemctl reset-failed 247-agent
+  # Type=notify, and the check runs before the daemon reports ready and before a reload returns.
+  systemctl restart 247-agent
+  oa reload
+  journalctl -u 247-agent --after-cursor "$cursor" --no-pager -o cat > /tmp/boxed.log
+  oa run boxed --wait > /tmp/boxed.run || true
+}
+for case in "ProtectKernelTunables=yes|Can.t mount proc on /proc: Operation not permitted" \
+  "RestrictSUIDSGID=yes|Can.t open source /usr: Function not implemented"; do
+  option=${case%%|*}
+  said=${case#*|}
+  boxed_try "$option"
+  boxed_fail() { echo "under $option: $1"; cat /tmp/boxed.log /tmp/boxed.run; exit 1; }
+  echo "under $option:"
+  warned=$(grep "\"msg\":\"core.sandbox_unavailable\"" /tmp/boxed.log | grep "\"used_by\":\"task boxed\"" | grep -c "bwrap: $said" || true)
+  # Once at the start, once on the reload.
+  [ "$warned" = 2 ] || boxed_fail "core.sandbox_unavailable with \"bwrap: $said\" logged $warned times, not 2"
+  grep "\"msg\":\"core.sandbox_unavailable\"" /tmp/boxed.log | head -n 1
+  grep "^failed .* for boxed: .*bwrap: $said" /tmp/boxed.run || boxed_fail "the sandboxed run did not fail with what bwrap says"
+done
+boxed_try ""
+if grep "\"msg\":\"core.sandbox_unavailable\"" /tmp/boxed.log; then
+  cat /tmp/boxed.log; echo "core.sandbox_unavailable under the shipped unit"; exit 1
+fi
+grep "^succeeded .* for boxed" /tmp/boxed.run || { cat /tmp/boxed.log /tmp/boxed.run; echo "the sandboxed run failed under the shipped unit"; exit 1; }
+rm -r /etc/systemd/system/247-agent.service.d /etc/247-agent/tasks.d/boxed.yaml
+systemctl daemon-reload
 oa reload
 oa health
 step "an upgrade checks the config and that the daemon came up (issue #61)"

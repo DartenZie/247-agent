@@ -4,37 +4,63 @@ import { readFileSync } from 'node:fs';
 import type { ConnectorConfig } from '../config/connector.js';
 import type { TaskConfig } from '../config/schema.js';
 import { taskActions } from '../config/walk.js';
-import type { SandboxConfig } from './sandbox.js';
+import { sandboxOf } from '../connectors/child-env.js';
+import {
+  buildSandboxArgv,
+  type PathProbe,
+  type SandboxConfig,
+  type SandboxHost,
+} from './sandbox.js';
 
-/**
- * Whether bubblewrap can start a sandbox on this host, as the daemon's own user, with
- * the namespaces every sandbox gets (`buildSandboxArgv`)
- * (docs/internal/security.md). The daemon runs it at start and on reload when anything is
- * configured with `sandbox: bwrap`, and logs `core.sandbox_unavailable` with the cause, so
- * an operator learns about a missing package or a host policy on user namespaces before
- * the first sandboxed run fails.
- */
-export const BWRAP_PROBE_ARGV: readonly string[] = [
-  'bwrap',
-  '--unshare-pid',
-  '--unshare-ipc',
-  '--ro-bind',
-  '/',
-  '/',
-  'true',
-];
+/** Which sandbox to try: the host's layout, and whether it gets a network namespace. */
+export interface BwrapProbeTarget {
+  /** What every sandbox hides and shows here (`sandboxHost`); nothing when absent. */
+  host?: SandboxHost | undefined;
+  /** Adds `--unshare-net`, as an agent program with `sandbox.network` gets (`bwrapNeedsNet`). */
+  net?: boolean | undefined;
+}
 
 /** Runs the probe; tests pass a stub. */
-export type ProbeRun = (
-  argv: readonly string[],
-) => Promise<{ status?: number | null; stderr?: string; error?: NodeJS.ErrnoException }>;
+export type ProbeRun = (argv: readonly string[]) => Promise<{
+  status?: number | null;
+  /** The signal that ended bwrap, such as `SIGSYS` from a seccomp filter. */
+  signal?: string | null;
+  stderr?: string;
+  error?: NodeJS.ErrnoException;
+}>;
 
 export type BwrapProbeResult = { ok: true } | { ok: false; cause: string };
 
-export interface BwrapProbeOptions {
+export interface BwrapProbeOptions extends BwrapProbeTarget {
   run?: ProbeRun | undefined;
   /** A sysctl by its dotted name (`kernel.unprivileged_userns_clone`); undefined when absent. */
   readSysctl?: ((name: string) => string | undefined) | undefined;
+  /** Where `PATH` and `LANG` come from; defaults to the daemon's environment. */
+  hostEnv?: NodeJS.ProcessEnv | undefined;
+  /** Filesystem probe for the argv builder; tests pass a stub. */
+  paths?: PathProbe | undefined;
+}
+
+/**
+ * The probe's argv: `true` in the sandbox `buildSandboxArgv` builds for a `shell` step
+ * without `cwd` on this host, so it has the namespaces and mounts every real one has
+ * (`--proc`, `--dev`, `--tmpfs`, the OS and install binds, the host's masks) and fails
+ * where they fail. A test in `bwrap-probe.test.ts` fails when the builder gains an option
+ * this argv does not exercise.
+ */
+export function bwrapProbeArgv(
+  opts: BwrapProbeTarget & Pick<BwrapProbeOptions, 'hostEnv' | 'paths'> = {},
+): string[] {
+  return buildSandboxArgv({
+    sandbox: { backend: 'bwrap', extra_args: [], ro_binds: [], rw_binds: [] },
+    cmd: ['true'],
+    writable: undefined,
+    env: {},
+    host: opts.host,
+    hostEnv: opts.hostEnv,
+    net: opts.net === true ? {} : undefined,
+    probe: opts.paths,
+  });
 }
 
 const PROBE_TIMEOUT_MS = 10_000;
@@ -50,7 +76,7 @@ const defaultRun: ProbeRun = (argv) =>
           resolve({ status: 0, stderr });
           return;
         }
-        const e = err as NodeJS.ErrnoException & { code?: unknown };
+        const e = err as NodeJS.ErrnoException & { code?: unknown; signal?: unknown };
         // A spawn failure has a string code (ENOENT, EACCES); an exit has a numeric one.
         if (typeof e.code === 'string') {
           resolve({ error: e });
@@ -59,9 +85,8 @@ const defaultRun: ProbeRun = (argv) =>
         const killed = (e as { killed?: boolean }).killed === true;
         resolve({
           status: typeof e.code === 'number' ? e.code : null,
-          stderr: killed
-            ? `timed out after ${String(PROBE_TIMEOUT_MS / 1000)} s`
-            : stderr || e.message,
+          signal: killed || typeof e.signal !== 'string' ? null : e.signal,
+          stderr: killed ? `timed out after ${String(PROBE_TIMEOUT_MS / 1000)} s` : stderr,
         });
       },
     );
@@ -75,13 +100,48 @@ const defaultReadSysctl = (name: string): string | undefined => {
   }
 };
 
-const MANUAL = `check by hand as the service user: ${BWRAP_PROBE_ARGV.join(' ')}`;
+/** One argument as a POSIX shell reads it back. */
+function shellQuote(arg: string): string {
+  return /^[\w@%+=:,./-]+$/.test(arg) ? arg : `'${arg.replaceAll("'", "'\\''")}'`;
+}
 
-/** Runs `BWRAP_PROBE_ARGV` and, when it fails, names the most likely cause. */
+/**
+ * What a unit option or a host setting makes bwrap print, and what to change. Each was
+ * seen on Debian 13 (systemd 257, bubblewrap 0.12.0) with the option alone in the
+ * daemon's unit. Checked before the user-namespace causes: "Operation not permitted" is
+ * in both.
+ */
+const UNIT_CAUSES: readonly { said: RegExp; why: string }[] = [
+  {
+    // A fresh /proc is refused in a user namespace while part of the outer one is covered.
+    said: /Can't mount proc on \/proc/,
+    why: 'the service unit hides part of /proc, so bwrap cannot mount its own: remove ProtectKernelTunables=yes, ProtectKernelLogs=yes and any ReadOnlyPaths= or InaccessiblePaths= under /proc from the unit',
+  },
+  {
+    // systemd refuses openat2 with ENOSYS under RestrictSUIDSGID=yes.
+    said: /Function not implemented/,
+    why: 'a seccomp filter of the service unit refuses a call bwrap makes: remove RestrictSUIDSGID=yes from the unit',
+  },
+  {
+    said: /\/proc\/sys\/kernel\/overflow[ug]id/,
+    why: 'the service unit hides /proc/sys: remove ProcSubset=pid from the unit',
+  },
+];
+
+/**
+ * Whether bubblewrap can start a sandbox on this host, as the daemon's own user, under the
+ * daemon's own unit (docs/internal/security.md): runs `bwrapProbeArgv` and, when it fails,
+ * returns bwrap's message and the most likely cause. The daemon runs it at start and on
+ * reload when anything is configured with `sandbox: bwrap` and logs
+ * `core.sandbox_unavailable`, so an operator learns about a missing package, a host policy
+ * on user namespaces or a unit option that stops bwrap before the first sandboxed run fails.
+ */
 export async function probeBwrap(opts: BwrapProbeOptions = {}): Promise<BwrapProbeResult> {
   const run = opts.run ?? defaultRun;
   const sysctl = opts.readSysctl ?? defaultReadSysctl;
-  const r = await run(BWRAP_PROBE_ARGV);
+  const argv = bwrapProbeArgv(opts);
+  const manual = `check by hand as the service user, under the same unit options: ${argv.map(shellQuote).join(' ')}`;
+  const r = await run(argv);
   if (r.error !== undefined) {
     if (r.error.code === 'ENOENT') {
       return {
@@ -89,19 +149,30 @@ export async function probeBwrap(opts: BwrapProbeOptions = {}): Promise<BwrapPro
         cause: 'bwrap is not installed or not on PATH: apt install bubblewrap',
       };
     }
-    return { ok: false, cause: `bwrap could not be started: ${r.error.message}; ${MANUAL}` };
+    return { ok: false, cause: `bwrap could not be started: ${r.error.message}; ${manual}` };
   }
   if (r.status === 0) {
     return { ok: true };
   }
-  const said = (r.stderr ?? '').trim() || `exit status ${String(r.status)}`;
+  const stderr = (r.stderr ?? '').trim();
+  const signal = r.signal ?? undefined;
+  const said =
+    signal === undefined
+      ? stderr || `exit status ${String(r.status)}`
+      : [`killed by ${signal}`, stderr].filter((s) => s !== '').join(': ');
   let why: string;
+  const unit = UNIT_CAUSES.find((c) => c.said.test(said));
   // Only a failure to create the user namespace points at the host's userns policy.
   const userns = /uid map|No permissions to creat|Operation not permitted|Permission denied/.test(
     said,
   );
-  if (!userns) {
-    why = MANUAL;
+  if (unit !== undefined) {
+    why = unit.why;
+  } else if (signal === 'SIGSYS') {
+    why =
+      'a seccomp filter of the service unit kills bwrap: a SystemCallFilter= in the unit must also allow @mount';
+  } else if (!userns) {
+    why = manual;
   } else if (sysctl('kernel.apparmor_restrict_unprivileged_userns') === '1') {
     why =
       'AppArmor restricts unprivileged user namespaces (kernel.apparmor_restrict_unprivileged_userns=1, the Ubuntu 23.10+ default): add an AppArmor profile for bwrap that allows userns';
@@ -110,9 +181,17 @@ export async function probeBwrap(opts: BwrapProbeOptions = {}): Promise<BwrapPro
   } else if (sysctl('user.max_user_namespaces') === '0') {
     why = 'user namespaces are off (user.max_user_namespaces=0): raise it';
   } else {
-    why = MANUAL;
+    why = manual;
   }
   return { ok: false, cause: `bwrap cannot start a sandbox (${said}); ${why}` };
+}
+
+/**
+ * Whether a sandbox under this config gets a network namespace of its own from the builder:
+ * an `acp` connector in bwrap with `sandbox.network`.
+ */
+export function bwrapNeedsNet(manifests: readonly ConnectorConfig[]): boolean {
+  return manifests.some((m) => sandboxOf(m)?.network !== undefined);
 }
 
 /**

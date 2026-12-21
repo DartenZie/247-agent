@@ -167,24 +167,49 @@ profile bwrap /usr/bin/bwrap flags=(unconfined) {
 sudo apparmor_parser -r /etc/apparmor.d/bwrap
 ```
 
-To check the host before you enable a sandbox, run a minimal sandbox as the service user
-with the unit's `NoNewPrivileges`:
+Some hardening options of a systemd unit also stop bubblewrap. When anything uses
+`sandbox: bwrap`, the unit and its drop-ins must not set any of these:
+
+| Unit option | What bubblewrap prints |
+|---|---|
+| `RestrictNamespaces=` (any value that denies user namespaces) | `bwrap: No permissions to create a new namespace` |
+| `ProtectKernelTunables=yes` | `bwrap: Can't mount proc on /proc: Operation not permitted` |
+| `ProtectKernelLogs=yes` | `bwrap: Can't mount proc on /proc: Operation not permitted` |
+| `ReadOnlyPaths=` or `InaccessiblePaths=` on a path under `/proc` | `bwrap: Can't mount proc on /proc: Operation not permitted` |
+| `RestrictSUIDSGID=yes` | `bwrap: Can't open source /usr: Function not implemented` (`/` in the check below) |
+| `ProcSubset=pid` | `bwrap: Can't read /proc/sys/kernel/overflowuid: No such file or directory` |
+| `SystemCallFilter=` without `@mount`, such as `@system-service` alone | nothing: the kernel kills bwrap with `SIGSYS` |
+
+A setuid `bwrap` does not work under `NoNewPrivileges=yes`. The options of the shipped
+unit, and `ProtectHome=`, `PrivateDevices=`, `ProtectKernelModules=`,
+`ProtectControlGroups=`, `ProtectClock=`, `ProtectHostname=`, `ProtectProc=invisible`,
+`LockPersonality=`, `MemoryDenyWriteExecute=`, `RestrictRealtime=` and
+`RestrictAddressFamilies=`, leave bubblewrap working.
+
+To check the host before you enable a sandbox, run a sandbox that mounts `/proc` as the
+daemon's do. Run it as the service user with the same options as your unit: add one `-p`
+for each hardening option that `systemctl cat 247-agent` shows, drop-ins included.
 
 ```sh
 sudo systemd-run --pty --wait -p User=247-agent -p NoNewPrivileges=yes \
-  bwrap --unshare-pid --unshare-ipc --ro-bind / / true
+  -p ProtectSystem=strict -p PrivateTmp=yes \
+  bwrap --unshare-pid --unshare-ipc --ro-bind / / --proc /proc --dev /dev --tmpfs /tmp true
 ```
 
-The daemon runs the same check at start and on every reload when a task or an agent
-connector uses `sandbox: bwrap`. When the check fails, the daemon logs
-`core.sandbox_unavailable` with the cause and keeps running. A setuid `bwrap`
-does not work under `NoNewPrivileges=yes`, and the unit must not set
-`RestrictNamespaces=`. Directories a sandboxed step or agent writes to still need
-`ReadWritePaths=` in the unit, because the sandbox lives inside the service's own mount
-namespace; the agents' `work_dir` under `/var/lib/247-agent` is already covered.
+The command prints nothing when bubblewrap works, and one of the messages above when it
+does not.
 
-Without bubblewrap a sandboxed shell step fails and a sandboxed agent connector stays
-`down` with the spawn error in `oa connector list`.
+The daemon runs its own check at start and on every reload when a task or an agent
+connector uses `sandbox: bwrap`: it starts `true` in a sandbox built as for a step, under
+its own unit. When the check fails, the daemon logs `core.sandbox_unavailable` with
+bubblewrap's message and the likely cause as `cause`, and keeps running. Directories a
+sandboxed step or agent writes to still need `ReadWritePaths=` in the unit, because the
+sandbox lives inside the service's own mount namespace; the agents' `work_dir` under
+`/var/lib/247-agent` is already covered.
+
+While bubblewrap cannot start a sandbox, a sandboxed shell step fails with bubblewrap's
+message, and a sandboxed agent connector stays `down` with the spawn error in `oa
+connector list`.
 
 ## Changing configuration: reload or restart
 
