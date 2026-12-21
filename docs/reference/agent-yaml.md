@@ -205,5 +205,5 @@ respawns every sandboxed agent program, since the sandbox mounts that directory.
 
 These resolve against the directory that holds `agent.yaml`: `db`, `socket`, every
 entry of `tasks` and `connectors`, `defaults.agent.work_dir`, `secrets.path`,
-`secrets.dir`, and the `system_file` and `result.schema` paths of `llm` and `agent`
+`secrets.dir`, and the `system_file` and `output_schema` paths of `llm` and `agent`
 actions, which must also stay under that directory.

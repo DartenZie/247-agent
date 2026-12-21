@@ -659,7 +659,9 @@ still open or true is carried over; the order to keep things in when space runs 
 shrinks first); to write relative dates as absolute ones from each entry's `at`; and to
 copy names, ids, paths and numbers verbatim, untranslated and uninflected. The call uses
 `context.summary_model` (`effort: low` only on a model that takes it), the turn's
-provider, `maxUsd` and `taskDailyUsd` (`chatCallSettings()`, the rule the runner uses),
+provider, `maxUsd` and `taskDailyUsd` (`chatCallSettings()`, the rule the runner uses:
+the action's `budget.max_usd` replaces `defaults.chat.budget.max_usd`, the smaller of
+that and the task's applies, see [run budgets](model-actions.md#run-budgets)),
 `SUMMARY_MAX_TOKENS` (2048), and a signal that also aborts after `COMPACT_TIMEOUT_MS`
 (60s), since the hold makes the next message wait. Its input is recorded as
 `summary:<reason>`. Only a stop of `end` with text counts; the summary is cut at 12000

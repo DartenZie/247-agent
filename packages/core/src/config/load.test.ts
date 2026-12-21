@@ -73,13 +73,39 @@ describe('parseTasks', () => {
 
   it('formats schema issues with indexed paths', () => {
     const r = parseTasks(
-      'tasks:\n  - name: a\n    trigger: { kind: event, type_any: [ok, "bad*"] , filter: "x ==" }\n    action: { kind: shell, cmd: ["true"] }\n',
+      'tasks:\n  - name: a\n    trigger: { kind: event, type: [ok, "bad*"] , filter: "x ==" }\n    action: { kind: shell, cmd: ["true"] }\n',
       'x.yaml',
     );
     expect(formatLoadResult(r)).toEqual([
-      expect.stringMatching(/^x\.yaml:3: tasks\[0\]\.trigger\.type_any\[1\]: task "a": /),
+      expect.stringMatching(/^x\.yaml:3: tasks\[0\]\.trigger\.type\[1\]: task "a": /),
       expect.stringMatching(/^x\.yaml:3: tasks\[0\]\.trigger\.filter: task "a": invalid JMESPath/),
     ]);
+  });
+
+  it('reports an issue in a value under an older name at that name', () => {
+    const r = parseTasks(
+      'tasks:\n  - name: a\n    trigger:\n      kind: event\n      type_any: [ok, "bad*"]\n    action: { kind: shell, cmd: ["true"] }\n',
+      'x.yaml',
+    );
+    expect(formatLoadResult(r)).toEqual([
+      expect.stringMatching(/^x\.yaml:5: tasks\[0\]\.trigger\.type_any\[1\]: task "a": /),
+    ]);
+  });
+
+  it('warns about each older name, at its line, naming the new one', () => {
+    const r = parseTasks(
+      'tasks:\n  - name: a\n    trigger:\n      kind: event\n      type_any: [ok]\n    action: { kind: shell, cmd: ["true"] }\n  - name: b\n    trigger: { kind: event, type: [ok] }\n    action: { kind: shell, cmd: ["true"] }\n',
+      'x.yaml',
+    );
+    expect(r.ok && r.aliases).toEqual([
+      {
+        path: 'tasks[0].trigger.type_any',
+        message: '"type_any" is an older name of "type" and is still read; write "type" instead',
+        task: 'a',
+        line: 5,
+      },
+    ]);
+    expect(r.ok && r.config.tasks[0]?.trigger).toEqual(r.ok && r.config.tasks[1]?.trigger);
   });
 });
 

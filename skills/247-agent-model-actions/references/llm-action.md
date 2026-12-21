@@ -11,9 +11,9 @@ One model call, structured output, no loop. `docs/tasks/llm.md`, `docs/internal/
 | `effort` | `low`/`medium`/`high`; Sonnet/Opus 5 (and reasoning models elsewhere); dropped on models without it |
 | `max_tokens` | output cap; default `defaults.llm.max_tokens` (1024) |
 | `system` / `system_file` | static system prompt inline, or a path relative to the config dir; one of the two; no `${…}` (it is prompt-cached) |
-| `input` | templated user content, rendered last |
-| `output_schema` | JSON Schema (`type: object`) for the result; without it the result is `{ text }` |
-| `budget` | `{ max_usd }` per run; the smaller of this and the task's `budget` applies |
+| `prompt` | templated user content, rendered last |
+| `output_schema` | JSON Schema (`type: object`) for the result, inline or a JSON file path relative to the config dir; without it the result is `{ text }` |
+| `budget` | `{ max_usd }` per run; the smaller of this and the task's `budget` applies. Set this one, not the task's (see SKILL.md, Budgets) |
 | `batch` | `true`: Anthropic Message Batches at half price; the run waits (up to 25h) for the result, which arrives as an `llm.batch.ended` event. `anthropic` providers only |
 
 ## `batch: true`
@@ -76,7 +76,7 @@ budgets: { daily_usd: 10 }
 
 ## How a call runs (`packages/core/src/actions/llm.ts` → `src/llm/service.ts`)
 
-1. The runner fills defaults, reads `system_file`, renders `input`, takes the smaller
+1. The runner fills defaults, reads `system_file`, renders `prompt`, takes the smaller
    budget and calls `ctx.llm.call()`. It never touches an SDK or the store.
 2. The service refuses before any network call when the daily cap is already reached
    (`budget.exceeded` was emitted for that UTC day) or when the worst case (input at

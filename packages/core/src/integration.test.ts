@@ -98,7 +98,7 @@ tasks:
       kind: llm
       max_tokens: 512
       system_file: prompts/classify_email.md
-      input: |
+      prompt: |
         Subject: \${event.payload.subject}
 
         <email>
@@ -196,7 +196,7 @@ tasks:
   - name: notify
     trigger:
       kind: event
-      type_any: [task.publish_site.succeeded, "task.*.failed", budget.exceeded]
+      type: [task.publish_site.succeeded, "task.*.failed", budget.exceeded]
     action:
       kind: connector
       connector: chat

@@ -21,7 +21,7 @@ describe('Task schema: budget and llm actions', () => {
         ...base,
         action: {
           kind: 'llm',
-          input: 'Classify: ${event.payload.body}',
+          prompt: 'Classify: ${event.payload.body}',
           output_schema: { type: 'object' },
         },
         budget: { max_usd: 0.5 },
@@ -30,11 +30,11 @@ describe('Task schema: budget and llm actions', () => {
     expect(issues({ ...base, budget: { max_usd: 0 } })).toEqual([
       'budget.max_usd: Too small: expected number to be >0',
     ]);
-    expect(issues({ ...base, action: { kind: 'llm', input: 'x', batch: true } })).toEqual([]);
-    expect(issues({ ...base, action: { kind: 'llm', input: 'x', batch: 'yes' } })).toEqual([
+    expect(issues({ ...base, action: { kind: 'llm', prompt: 'x', batch: true } })).toEqual([]);
+    expect(issues({ ...base, action: { kind: 'llm', prompt: 'x', batch: 'yes' } })).toEqual([
       'action.batch: Invalid input: expected boolean, received string',
     ]);
-    expect(issues({ ...base, action: { kind: 'llm', input: '${secrets.x}' } })).toEqual([]);
+    expect(issues({ ...base, action: { kind: 'llm', prompt: '${secrets.x}' } })).toEqual([]);
     const agent = {
       kind: 'agent',
       connector: 'claude',
@@ -54,7 +54,7 @@ describe('Task schema: budget and llm actions', () => {
       'action.mcp_servers[1]: connector "email" is listed twice',
     ]);
     expect(
-      issues({ ...base, action: { ...agent, post: [{ shell: ['true'], when: 'result.[' }] } }),
+      issues({ ...base, action: { ...agent, post: [{ cmd: ['true'], when: 'result.[' }] } }),
     ).toEqual([expect.stringMatching(/^action\.post\[0\]\.when: invalid JMESPath/)]);
   });
 });
@@ -207,7 +207,7 @@ describe('chat tasks', () => {
       expect.stringMatching(/"chat\.\*" matches chat\.sent/),
     ]);
     expect(
-      messages(parse({ trigger: { kind: 'event', type_any: ['chat.message', 'chat.sent'] } })),
+      messages(parse({ trigger: { kind: 'event', type: ['chat.message', 'chat.sent'] } })),
     ).toEqual([expect.stringMatching(/"chat\.sent" matches chat\.sent/)]);
     expect(messages(parse({ trigger: { kind: 'event', type: 'chat.reply' } }))).toEqual([
       expect.stringMatching(/"chat\.reply" matches chat\.reply: an answer to a task's question/),
@@ -221,13 +221,13 @@ describe('chat tasks', () => {
         parse({
           trigger: {
             kind: 'event',
-            type_any: ['chat.message', 'deploy.failed', 'task.*.failed', 'chat.refused'],
+            type: ['chat.message', 'deploy.failed', 'task.*.failed', 'chat.refused'],
           },
         }),
       ),
     ).toEqual([]);
     expect(messages(parse({ trigger: { kind: 'event', type: '*.message' } }))).toEqual([]);
-    expect(messages(parse({ trigger: { kind: 'event', type_any: ['chat.message'] } }))).toEqual([]);
+    expect(messages(parse({ trigger: { kind: 'event', type: ['chat.message'] } }))).toEqual([]);
   });
 
   it('takes tasks and events lists, refusing core types and bad patterns', () => {

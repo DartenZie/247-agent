@@ -250,14 +250,14 @@ function shellFacts(sb: SandboxLike, cwd: string | undefined): Fact[] {
 
 /** A post gate in words: its command, its env names and its condition, masked. */
 function gateText(gate: {
-  shell: string[];
+  cmd: string[];
   env?: Record<string, string> | undefined;
   when?: string | undefined;
 }): string {
   const env = Object.entries(gate.env ?? {})
     .sort(([x], [y]) => (x < y ? -1 : 1))
     .map(([k, v]) => `${quote(k)}=${quoteLong(secretName(k) ? maskValue(v) : maskText(v))}`);
-  return `${quoteLong(maskArgv(gate.shell).join(' '))}${env.length > 0 ? ` with env ${env.join(', ')}` : ''}${gate.when === undefined ? '' : ` when ${quoteLong(gate.when)}`}`;
+  return `${quoteLong(maskArgv(gate.cmd).join(' '))}${env.length > 0 ? ` with env ${env.join(', ')}` : ''}${gate.when === undefined ? '' : ` when ${quoteLong(gate.when)}`}`;
 }
 
 const GATE_RUNS = 'after the agent: unsandboxed, as the daemon user, over what the agent wrote';
@@ -387,8 +387,8 @@ function triggerFacts(task: TaskConfig): Fact[] {
   if (t.kind !== 'event') {
     return [];
   }
-  const types = ['trigger.kind', 'trigger.type', 'trigger.type_any'];
-  const out: Fact[] = (t.type_any ?? (t.type === undefined ? [] : [t.type])).map((p) => ({
+  const types = ['trigger.kind', 'trigger.type'];
+  const out: Fact[] = t.type.map((p) => ({
     key: `trigger:type:${p}`,
     cls: 'grant' as const,
     kind: 'task.trigger',
@@ -478,7 +478,7 @@ function restText(a: TaskAction): string {
     case 'connector':
       return `calls ${quote(a.op)} of connector ${quote(a.connector)} with args ${quoteLong(canonical(maskDeep(a.args)))}`;
     case 'llm':
-      return `input ${quoteLong(maskText(typeof a.input === 'string' ? a.input : canonical(a.input)))}`;
+      return `prompt ${quoteLong(maskText(a.prompt))}`;
     case 'wait':
       return `waits for ${quote(a.for.type)}`;
     default:
@@ -487,7 +487,7 @@ function restText(a: TaskAction): string {
 }
 
 /** The fields of the model files of a step, by the kind `modelFiles` gives. */
-const FILE_SRC = { prompt: 'system_file', schema: 'result.schema', skill: 'skills' } as const;
+const FILE_SRC = { prompt: 'system_file', schema: 'output_schema', skill: 'skills' } as const;
 
 /** The secrets of `value` (templates and secret-prefixed `env` names), each sent to `dest`. */
 function secretsOf(

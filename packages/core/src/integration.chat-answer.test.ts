@@ -92,7 +92,7 @@ ${opts.veto === true ? '    chat: false\n' : ''}    action:
 const tasksYaml = (o: RigOptions): string => `
 tasks:
   - name: assistant
-    trigger: { kind: event, type_any: [${['chat.message', ...(o.types ?? [])].join(', ')}] }
+    trigger: { kind: event, type: [${['chat.message', ...(o.types ?? [])].join(', ')}] }
     retry: { attempts: 2, base: 0s }
     action: { kind: chat, connector: chat, system: "You are the test assistant."${o.action === undefined ? '' : `, ${o.action}`} }
 ${asker('approve')}

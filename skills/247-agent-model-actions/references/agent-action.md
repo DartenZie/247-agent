@@ -12,7 +12,7 @@ a tool-call cap and a budget, ending in a RESULT.json that routing reads.
 | `model` | optional; the session's model, set through the agent's ACP config option of category `model` (an alias the agent resolves is fine). Also prices the reported tokens when the agent reports no cost, so it needs a price. Unset: the agent program's own default |
 | `effort` | optional; the session's effort level, set through the option of category `thought_level` after the model (claude-agent-acp: `low`…`max` by model; codex-acp: `minimal`…`xhigh`). Must be a value the agent offers for that model. Unset: the agent's own default |
 | `max_tool_calls` | tool calls allowed in one run; past it the session is cancelled and the run fails. Default `defaults.agent.max_tool_calls` (40) |
-| `budget` | `{ max_usd }`; the smaller of this and the task's applies. The session is cancelled when the agent's reported cost passes it |
+| `budget` | `{ max_usd }`; replaces `defaults.agent.budget.max_usd`, and the smaller of this and the task's applies. The session is cancelled when the agent's reported cost passes it |
 | `workspace` | `{ kind: git-worktree, repo, branch }` (a worktree on branch `agent/<run_id>`) or `{ kind: temp }`; at `<defaults.agent.work_dir>/<run_id>`, `${run.workspace}` |
 | `tools` | ACP tool kinds the agent may use: `read`, `edit`, `delete`, `move`, `search`, `execute`, `think`, `fetch`, `switch_mode`, `other`. Required |
 | `bash_allow` | what a tool call may run, whatever kind the agent reports (`rawInput.command` of any kind; the title only for `execute`): the command must equal an entry, or be a linear chain (`&&`, `\|\|`, `\|`, `;`, `&`) whose every segment equals an entry or starts with one followed by a space, with no redirection, substitution or line break (`<`, `>`, backticks, `$(`, `${`) anywhere. A chain operator inside quotes or backslash-escaped is an argument, not a chain (`grep -E "a\|b" x` passes under `grep`); an unterminated quote is refused |
@@ -20,8 +20,9 @@ a tool-call cap and a budget, ending in a RESULT.json that routing reads.
 | `mcp_servers` | connector ops as agent tools: a `stdio` connector's name (every op its manifest allows; every tool the server lists when the manifest has `ops: []`, which `oa validate` warns about) or `{ connector, ops: [..] }`. Served through the core's tool bridge (a per-run socket and a stdio proxy), so the agent never gets the connector's secrets. The agent reports these calls as tool calls of its own kind (claude-agent-acp: `other`), so add that kind to `tools`; they count toward `max_tool_calls`. Default `[]` |
 | `system_file` | static text prepended to the prompt (ACP has no separate system channel); relative to agent.yaml |
 | `prompt` | templated; the task |
-| `result` | `{ path: RESULT.json, schema: schemas/x.json }`, both optional; `path` is relative to the workspace |
-| `post` | ordered gates after `status: done`: `- shell: [argv]`, optional `env`, optional `when` (JMESPath over `{event, result, state, env, run}`) |
+| `result` | `{ path: RESULT.json }`, optional; `path` is relative to the workspace |
+| `output_schema` | a JSON Schema checked on top of `status` and `summary`: an inline object, or a file path relative to the config dir (`schemas/x.json`) |
+| `post` | ordered gates after `status: done`: `- cmd: [argv]`, optional `env`, optional `when` (JMESPath over `{event, result, state, env, run}`) |
 
 ## Scoping an agent
 
@@ -80,7 +81,7 @@ object with at least:
   done: missing information, out of scope, refused);
 - `summary`: one or two sentences for a human.
 
-`result.schema` adds the task's own fields (`files_changed`, `diff_stat`, `missing`, …)
+`output_schema` adds the task's own fields (`files_changed`, `diff_stat`, `missing`, …)
 and is validated on top. The run result is the document itself, so `emit` and `post`
 read `${result.summary}`, `${result.missing}`.
 
@@ -133,7 +134,7 @@ provider` shows the agent's spend next to the direct model calls.
   `connectors/acp.ts` is the only file that imports `@agentclientprotocol/sdk`.
 - `agent-policy.ts` (`decidePermission`) is pure; `agent-workspace.ts` creates and removes
   workspaces; `agent-result.ts` reads and validates RESULT.json (zod's `fromJSONSchema`
-  for `result.schema`).
+  for `output_schema`).
 - The turn is an async iterator of normalised updates (`connectors/acp-types.ts`); the
   runner counts `tool_call`s, watches `usage`, cancels on the run's signal, and rethrows
   the executor's timeout/stop reason.

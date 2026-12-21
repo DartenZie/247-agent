@@ -15,7 +15,7 @@ tasks:
   - name: notify
     trigger:
       kind: event
-      type_any: ["task.*.failed", budget.exceeded, task.publish_site.succeeded]
+      type: ["task.*.failed", budget.exceeded, task.publish_site.succeeded]
     action:
       kind: connector
       connector: chat
@@ -62,7 +62,7 @@ caused it; past `limits.max_event_depth`, or once its chain has started
 ## Make it yours
 
 - **Only the tasks that matter.** Replace `task.*.failed` with a list:
-  `type_any: [task.publish_site.failed, task.update_event_list.failed]`.
+  `type: [task.publish_site.failed, task.update_event_list.failed]`.
 - **A richer message.** `${event.payload.run_id}` lets you paste the id straight into
   `oa runs show`. For an agent task's failure, `oa runs logs <id>` has the transcript.
 - **Email instead of chat.** Use the email connector's `send` op with the same template.

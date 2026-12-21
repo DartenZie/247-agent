@@ -13,7 +13,7 @@ const TASKS = `tasks:
     action:
       kind: llm
       model: claude-haiku-4-5
-      input: "Classify: \${event.payload.subject}"
+      prompt: "Classify: \${event.payload.subject}"
       output_schema: { type: object }
     emit:
       - type: email.classified

@@ -27,7 +27,7 @@ read`), so a FIFO or a device named as configuration cannot hang a start, a relo
 
 Relative paths resolve against the directory of `agent.yaml`: `db`, `socket`, every
 `tasks` and string `connectors` entry, `defaults.agent.work_dir`, `secrets.path` and
-`secrets.dir`, and every `system_file` and `result.schema` of an action. A manifest's
+`secrets.dir`, and every `system_file` and `output_schema` file of an action. A manifest's
 `cwd` resolves against the manifest file. `work_dir` unset means `work/` next to the
 database (`parseAgent`); set, it resolves against the `agent.yaml` directory, not the
 database's.
@@ -43,7 +43,8 @@ platform `oa validate` runs on: a Mac judges a Linux server's config by 103 byte
 
 Every schema is `z.strictObject`: an unknown key is an error, which is what keeps a typo
 from silently becoming a default. The exceptions are `config` and `env` of a manifest
-(free-form, the connector's own) and `output_schema` of an `llm` action.
+(free-form, the connector's own) and an inline `output_schema` of an `llm` or `agent`
+action.
 
 ## Each action kind validates itself
 
@@ -92,7 +93,7 @@ no wildcard where a concrete type is emitted), JMESPath compilation of `filter` 
 `secrets.<name>` and only inside `action`, the self-trigger rule (`a task never triggers
 on its own "<pattern>" event`), `on_failure` rejected in favour of a task on
 `task.<name>.failed`, `each` as a single whole template, exactly one of
-`type`/`type_any`, exactly one of `exec`/`builtin`, the manifest refinements per
+`type` present, both names of an aliased field refused (`config/aliases.ts`), exactly one of `exec`/`builtin`, the manifest refinements per
 transport (`health` only on an effective `stdio` process; `sandbox` other than `none`
 only on `acp`; `acp` with empty `ops`/`emits` and no `config`; `managed_by: systemd`
 not on a built-in or an `acp`; `socket` only with `managed_by: systemd` and `stdio`),
@@ -111,9 +112,11 @@ task or connector names across files, a poller's target connector and op.
 - `checkLlmTasks`: every `llm`/`decide` task has a provider (its own or the default) that
   exists in `providers:`; a `decide` provider is of type `openrouter`; `batch: true`
   needs an `anthropic` provider; the model has a price unless the provider is
-  `openrouter`; `system_file` and `result.schema` resolve under the config directory,
-  exist and are none of `skillProtectedPaths` (`protectedFileProblemSync`); an `agent`
-  task's `model`, when set, has a price.
+  `openrouter`; `system_file` and an `output_schema` file resolve under the config
+  directory, exist and are none of `skillProtectedPaths` (`protectedFileProblemSync`); an
+  `output_schema` file holds a JSON object, with `"type": "object"` for an `llm`
+  (`parseSchemaText`, `actions/output-schema.ts`); an `agent` task's `model`, when set, has
+  a price.
 - `checkAgentTools`: every `mcp_servers` entry names a process `stdio` connector and
   only ops its manifest lists.
 - `checkChatTasks`: a `chat` task's provider (its own, `defaults.chat.provider`, else
@@ -165,6 +168,7 @@ parsed tasks file and prints them with `formatWarnings` as
 `<file>:<line>: <path>: warning: task "<name>": <message>` without changing the exit code; the
 core runs the same lint in `activate()` (`core.ts`), so at start and on every reload,
 and logs each as `core.config_warning` (`task`, `file`, `path`, `line`, `warning`).
+Each use of an older field name is such a warning too ([Older field names](#older-field-names)).
 One more warning needs the manifests: `agentToolWarnings` (`crosscheck.ts`) flags an
 `agent` grant in `mcp_servers` that has no `ops` of its own on a stdio connector whose
 manifest `ops` is empty, so every tool the server lists is reachable. Grants that
@@ -194,13 +198,21 @@ task's action and its sequence steps; the lint, `checkLlmTasks`, `checkAgentTool
 dry-run` and the core's connector-reference and `core.unknown_agent` warnings use it.
 
 Event cycles (`eventCycles`): edges go from a task to every other task whose event
-trigger's `type` or `type_any` matches a type it produces (its `emit` types and its
+trigger's `type` matches a type it produces (its `emit` types and its
 three lifecycle events); filters are ignored, since only the author can tell whether
 one ends the cycle. Each strongly connected group is reported once, at
 `tasks[<i>].trigger` of its first task in config order, with the shortest cycle through
 that task; other cycles of the group are not named. Cycles span files, so
 `lintTasks(tasks, all)` takes the whole config: `oa validate agent.yaml` and the core's
 `activate()` pass every loaded task, while `oa validate tasks.yaml` sees one file.
+
+A run cap set twice (`lintBudgets`): a task whose action is not a `sequence` and that
+sets both its own `budget.max_usd` and the action's (`llm`, `decide`, `agent`, `chat`;
+a `chat` action's `daily_usd` does not count) is reported at `tasks[<i>].budget`. Both
+bind the same calls and the smaller applies, so one is redundant; the message gives the
+cap that applies and says to keep the action's. A sequence is left alone: there the
+task's binds every step and a step's only its own calls
+([run budgets](model-actions.md#run-budgets)).
 
 Roots (`lintRoots`): each linted expression's roots (`expressionRoots` in
 `expr/template.ts`: the identifiers read from the scope itself, not those after a `.`, a
@@ -219,7 +231,10 @@ since `map(&secrets.x, [@])` reads the scope. A leading `@.` is dropped (`@.even
 top of `lint.ts`. The hint names the nearest known name (exact, or within an edit distance
 of a third of the root's length, at most 2) and where that name exists: `steps` in `emit`
 points at `result.steps[0]`, `event` in a filter at `payload`, `payload` in a template
-at `event.payload`. Fields named like a literal (`true`, `"1"`) are left to
+at `event.payload`, and where `result` is in scope too (`emit`, `state_updates`, a post
+gate) at `event.payload.x` or `result.x`. The user page's table of what each field is
+evaluated over is [`../tasks/templates.md`](../tasks/templates.md#what-each-field-reads);
+a new position or scope key changes it with the tables in `lint.ts`. Fields named like a literal (`true`, `"1"`) are left to
 `lintJmespath`.
 
 `lintJmespath` (`expr/jmespath.ts`) walks the jmespath.js AST (every node that holds a
@@ -239,6 +254,40 @@ quoting the number from the source (the lexer keeps only the integer part of `10
 What validation cannot see: a secret's existence (resolved at run time; a missing one
 fails the run non-retryably), a connector's own `config` schema (the connector validates
 it at start and exits 1), whether a `transport: acp` connector really speaks ACP.
+
+## Older field names
+
+`config/aliases.ts` holds every older name of a task field, one table per position
+(`TRIGGER_ALIASES`, `ACTION_ALIASES` by action kind, `POST_GATE_ALIASES`). An older name
+is read until 1.0 as exactly its new name; the user page mirrors this table in
+[`../reference/task.md`](../reference/task.md#older-field-names).
+
+| Older name | Name | Where |
+|---|---|---|
+| `type_any` | `type` (a string or a non-empty list) | an event trigger |
+| `shell` | `cmd` | an `agent` action's `post` gate |
+| `input` | `prompt` | an `llm` action |
+| `result.schema` | `output_schema` (a path, or an inline object) | an `agent` action |
+
+- **Parsing.** `Task` is a `z.preprocess` of `normaliseTask` over `TaskShape`: each older
+  name is moved to its new name before the schema sees it, so the schema, the runners and
+  the rest of the core know only the new names. Both names in one place is an issue at the
+  older one (`aliasConflict`). An event trigger's `type` comes out of the schema as a list
+  whatever was written (`EventTrigger`'s `transform`), and `typePath` gives the issue path
+  of a pattern as written (`type` when it is the only one).
+- **Idempotent.** A normalised value passes the normalisers unchanged, so parsing what the
+  schema returned yields it again. The executor runs what a run pinned (`runs.config`)
+  through `pinnedTask`, and each runner parses its action through `currentAction`, so a run
+  pinned by an older build under older names still runs.
+- **Warnings.** `parseTasks` lists each use in the raw document (`tasksFileAliases`) as
+  `LoadResult.aliases`, located like any issue; `oa validate` adds them to the file's
+  warnings and `activate()` logs them as `core.config_warning`, once per load or reload.
+  A schema issue inside a value given under an older name is reported at the older name
+  (`asWritten` in `load.ts`), so its path and line match the text.
+- **Comparing.** `oa diff` compares the parsed trees, so an older name and its new name
+  are no change.
+
+A new older name is one row in its table here, in `aliases.ts` and on the user page.
 
 ## Comparing two configurations
 
@@ -436,8 +485,8 @@ genuinely cannot change at run time joins `FIXED_KEYS` and is documented as rest
 ## Where the schemas feed other things
 
 The same zod objects validate configuration and build the structured-output format of
-an `llm` action (`output_schema` is handed to the adapters as JSON Schema), the
-`result.schema` of an `agent` action is read as JSON Schema into zod with
-`fromJSONSchema` (`actions/agent-result.ts`), and the manifest schema's effective
+an `llm` action (`output_schema`, inline or read from its file, is handed to the
+adapters as JSON Schema), the `output_schema` of an `agent` action is read as JSON Schema
+into zod with `fromJSONSchema` (`actions/agent-result.ts`), and the manifest schema's effective
 `transport` and `emits` are filled in by `parseManifest` so the rest of the core never
 sees an unset transport.

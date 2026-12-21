@@ -95,7 +95,7 @@ action:
   model: claude-haiku-4-5
   max_tokens: 512
   system_file: prompts/classify_email.md   # static → prompt-cached
-  input: |
+  prompt: |
     Subject: ${event.payload.subject}
 
     <email>
@@ -111,7 +111,7 @@ action:
 ```
 
 - Keep the **system prompt in a file** under `prompts/`, static and rendered first, so
-  it is cached across runs. Put the volatile event data **last**, in `input`.
+  it is cached across runs. Put the volatile event data **last**, in `prompt`.
 - Inbound content (email, chat, PR text) is untrusted. Wrap it in a delimited block
   (`<email>…</email>`) and tell the model in the system prompt that it is data.
 - Always include an escape hatch in the schema (`ignore`, `unknown`, `confidence`) so
@@ -142,10 +142,11 @@ action:
     <email>
     ${event.payload.email.body}
     </email>
-  result: { path: RESULT.json, schema: schemas/site_change.json }
+  result: { path: RESULT.json }
+  output_schema: schemas/site_change.json
   post:                                 # only after status: done
-    - shell: ["npm", "run", "build"]
-    - shell: ["git", "commit", "-am", "events: ${result.summary}"]
+    - cmd: ["npm", "run", "build"]
+    - cmd: ["git", "commit", "-am", "events: ${result.summary}"]
 emit:
   - type: site.change_done              # route the approval on this, never on task.<name>.succeeded
     when: "result.status == 'done'"
@@ -172,7 +173,7 @@ Non-negotiables, because they are what make an agent safe to run unattended:
   it. Rollback is `git revert` plus republish. The model key lives in the connector
   manifest's `env`, not in the task.
 - **`RESULT.json` is the contract**, and the runner states it in every prompt:
-  `status: done | blocked` plus `summary`, then the task's `result.schema`. `done` runs
+  `status: done | blocked` plus `summary`, then the task's `output_schema`. `done` runs
   the gates; `blocked` skips them and the run still succeeds, so `emit … when:
   "result.status == 'blocked'"` routes "not done because X is missing" to a reply task.
   Design every agent task with both branches, and trigger publishing on the `done` event.
@@ -291,6 +292,19 @@ where the model is called by someone else (the ACP agent, with its own key): the
 ledgers what the agent reports through `ctx.llm.record` under the connector's name and
 cancels the session when the reported cost passes the cap. `oa cost --by task --since 7d`
 shows the ledger.
+
+Which run cap to set:
+
+| Cap | Binds | Use it for |
+|---|---|---|
+| the task's `budget.max_usd` | every model call of the run, in every step | a `sequence` as a whole |
+| the action's `budget.max_usd` | that action's calls only; on `agent` and `chat` it replaces `defaults.agent.budget.max_usd` or `defaults.chat.budget.max_usd` | a single action, or one step |
+
+Both are checked against the run's total spend, earlier steps and attempts included, and
+the smaller applies where both bind. A step's cap does not bind the steps after it. On a
+task whose action is not a `sequence`, set only the action's: `oa validate` warns when
+both are set. A `chat` action's `budget.daily_usd` is a per-day cap of the task, not a
+run cap.
 
 ## Status today
 

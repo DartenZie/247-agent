@@ -271,7 +271,7 @@ describe('runSequence', () => {
         steps: [
           {
             kind: 'llm',
-            input: 'classify ${event.payload.summary}',
+            prompt: 'classify ${event.payload.summary}',
             output_schema: { type: 'object' },
             budget: { max_usd: 0.2 },
           },
@@ -304,7 +304,7 @@ describe('runSequence', () => {
       kind: 'sequence',
       steps: [
         { kind: 'shell', cmd: ['echo', 'a'] },
-        { kind: 'llm', input: 'x', batch: true },
+        { kind: 'llm', prompt: 'x', batch: true },
         { kind: 'shell', cmd: ['echo', 'got ${steps[1].text}'] },
       ],
     };
@@ -347,7 +347,7 @@ describe('runSequence', () => {
       SequenceAction.safeParse({
         kind: 'sequence',
         steps: [
-          { kind: 'llm', input: 'x', when: 'event' },
+          { kind: 'llm', prompt: 'x', when: 'event' },
           {
             kind: 'decide',
             questions: { ok: { type: 'noul', instructions: 'ok?' } },
