@@ -96,11 +96,17 @@ Where a value goes, and nowhere else:
 - A provider's `api_key` and `headers` are resolved per model call inside the
   `ctx.llm` service and handed to the adapter; never to a runner.
 - A connector's `config` and `env` are rendered at spawn (`connectors/child-env.ts`,
-  `connectorChildEnv()`) and again on `oa connector restart` (a new value only with the
+  `connectorChild()`) and again on `oa connector restart` (a new value only with the
   `file` backend; see the table above); `OA_CONFIG_JSON` carries
   them into that one process, and the SDK's `connectorEnv()` deletes the variable after
   reading it so children do not inherit it. The built-in poller renders `${secrets.*}`
   in `args` fresh on every poll.
+- A connector's output in the log (`connector.output`, `connector.transport_error`) and
+  its start error replace every secret its manifest names with `[secret:<name>]` and
+  every value of its environment and of bwrap's, but paths and names, with
+  `[env:<NAME>]`, from a list built at each spawn (`connectorChild`,
+  [`connectors.md`](connectors.md)). This is best effort: a value the program splits
+  across two lines, or transforms (base64, URL-encoding), is not recognised.
 - The agent transcript replaces resolved values of 4 characters or more with
   `[secret:<name>]` before a row is written ([`agent-action.md`](agent-action.md)).
 - A `chat` run's model inputs (`model_inputs`, [`store.md`](store.md#model-inputs)) and
@@ -161,7 +167,7 @@ repositories worktrees come from, read-only unless the agent itself commits), th
 protected set masked, and after `--clearenv` an environment of exactly `PATH` (with
 `<OA_HOME>/bin` and the daemon's Node first), `HOME` (that home), the manifest's `env`
 and `OA_CONNECTOR_NAME`, nothing of the daemon's (`connectors/child-env.ts`,
-`connectorChildEnv()`; `actions/sandbox.ts`, `buildSandboxArgv()`). `LANG` and
+`connectorChild()`; `actions/sandbox.ts`, `buildSandboxArgv()`). `LANG` and
 `OA_HOME` are passed only when the supervisor's base environment has them. That base
 (`connectorBaseEnv()`) is the MCP SDK's default set, `HOME`, `LOGNAME`, `PATH`, `SHELL`,
 `TERM`, `USER`, plus the proxy, CA, locale and zone variables (docs/internal/connectors.md),

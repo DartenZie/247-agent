@@ -33,7 +33,9 @@
  * resets it to `medium` when the level is gone). An unknown value is an error.
  *
  * With `FAKE_START_GATE=<file>` in its environment it answers `initialize` only once that file
- * exists, so a test holds the connector in `starting` for as long as it needs.
+ * exists, so a test holds the connector in `starting` for as long as it needs. With
+ * `FAKE_ECHO_ENV=<NAME>,<NAME>…` it writes `echo <NAME>=<value>` to stderr for each at start,
+ * as a program that prints its config does, so a test can check what the log shows.
  *
  * Run with `node fake-acp.ts` (Node strips the types).
  */
@@ -133,6 +135,9 @@ async function fetchViaProxy(
 }
 
 process.stderr.write(`fake-acp starting pid=${String(process.pid)}\n`);
+for (const name of (process.env.FAKE_ECHO_ENV ?? '').split(',').filter((n) => n !== '')) {
+  process.stderr.write(`echo ${name}=${process.env[name] ?? ''}\n`);
+}
 
 async function askPermission(
   client: AgentContext,

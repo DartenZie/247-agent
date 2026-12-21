@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { parseManifest, type ConnectorConfig } from '../config/connector.js';
 import { redact } from '../secrets/redact.js';
 import { staticSecrets } from '../secrets/secrets.js';
-import { connectorRedactions } from './child-env.js';
+import { connectorChild } from './child-env.js';
 
 function manifest(over: Record<string, unknown>): ConnectorConfig {
   const r = parseManifest({ name: 'fake', exec: ['fake'], ...over }, '/x/connectors.d/fake.yaml');
@@ -13,9 +13,9 @@ function manifest(over: Record<string, unknown>): ConnectorConfig {
   return r.config;
 }
 
-describe('connectorRedactions (#358)', () => {
+describe('connectorChild(…).redactions, what connector output must not show (#358, #372)', () => {
   const key = '-----BEGIN KEY-----\nAAAAsecretline\n-----END KEY-----';
-  const pairs = connectorRedactions({
+  const pairs = connectorChild({
     manifest: manifest({
       config: { token: 'Bearer ${secrets.tok}', key: '${secrets.key}' },
       env: { REGION: 'eu-internal-7' },
@@ -24,8 +24,7 @@ describe('connectorRedactions (#358)', () => {
     baseEnv: { PATH: '/usr/bin:/bin', HOME: '/home/daemon', HTTPS_PROXY: 'http://u:pw@proxy:3128' },
     templateEnv: {},
     socketPath: '/run/247-agent/core.sock',
-    extraEnv: { LC_ALL: 'C.UTF-8', BWRAP_ONLY: 'from-bwrap-env' },
-  });
+  }).redactions({ LC_ALL: 'C.UTF-8', BWRAP_ONLY: 'from-bwrap-env' });
   const shown = (text: string): string => redact(text, pairs);
 
   it('replaces every secret the manifest names, by name, and each line of a multi-line one', () => {
@@ -48,5 +47,40 @@ describe('connectorRedactions (#358)', () => {
     expect(shown('cannot reach /run/247-agent/core.sock as fake with C.UTF-8')).toBe(
       'cannot reach /run/247-agent/core.sock as fake with C.UTF-8',
     );
+  });
+});
+
+describe('connectorChild, one resolution per spawn (#372)', () => {
+  it('builds the environment and the list from the same values, however the backend rotates', () => {
+    let n = 0;
+    const rotating = {
+      ...staticSecrets({}),
+      resolve: (names: readonly string[]) => {
+        n++;
+        return Object.fromEntries(names.map((name) => [name, `rotated-value-${String(n)}`]));
+      },
+    };
+    const child = connectorChild({
+      manifest: manifest({ env: { TOKEN: '${secrets.tok}' } }),
+      secrets: rotating,
+      baseEnv: {},
+      templateEnv: {},
+      socketPath: '/run/247-agent/core.sock',
+    });
+    expect(child.env.TOKEN).toBe('rotated-value-1');
+    expect(redact('token rotated-value-1', child.redactions())).toBe('token [secret:tok]');
+    expect(n).toBe(1);
+  });
+
+  it('replaces each line of a multi-line secret written with CRLF', () => {
+    const pairs = connectorChild({
+      manifest: manifest({ config: { key: '${secrets.key}' } }),
+      secrets: staticSecrets({ key: 'first-line-canary\r\nsecond-line-canary' }),
+      baseEnv: {},
+      templateEnv: {},
+      socketPath: '/run/247-agent/core.sock',
+    }).redactions();
+    expect(redact('got second-line-canary', pairs)).toBe('got [secret:key]');
+    expect(redact('got first-line-canary', pairs)).toBe('got [secret:key]');
   });
 });

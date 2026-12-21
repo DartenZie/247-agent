@@ -2,16 +2,37 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import type { Transport } from '@modelcontextprotocol/sdk/shared/transport.js';
 
 import type { Logger } from '../../log.js';
+import { redact } from '../../secrets/redact.js';
 import { VERSION } from '../../version.js';
+import type { Redactions } from '../output.js';
 import type { Launched } from './index.js';
 
 /** A client transport the core can close, with the pid of its child when it has one. */
 export type McpTransport = Transport & { readonly pid?: number | null | undefined };
 
-/** The core's MCP client for `transport`, its transport errors logged. */
-export function mcpClient(transport: McpTransport, log: Logger): Client {
+/**
+ * A transport error as the log shows it (#372). A line on stdout that is not JSON fails
+ * in `JSON.parse`, whose message quotes the start of the line: a fragment of a value that
+ * no replacement matches, so the message is replaced whole. Any other message, such as a
+ * schema error over what the connector sent, has `redactions` replaced.
+ */
+export function transportErrorText(err: Error, redactions: Redactions): string {
+  return err instanceof SyntaxError
+    ? 'a line on stdout is not JSON (stdout carries MCP messages only; a connector logs to stderr)'
+    : redact(err.message, redactions);
+}
+
+/**
+ * The core's MCP client for `transport`, its transport errors logged without the values
+ * of `redactions` (the spawn's, `connectorRedactions`).
+ */
+export function mcpClient(
+  transport: McpTransport,
+  log: Logger,
+  redactions: Redactions = [],
+): Client {
   transport.onerror = (err) => {
-    log.warn('connector.transport_error', { error: err.message });
+    log.warn('connector.transport_error', { error: transportErrorText(err, redactions) });
   };
   return new Client({ name: '247-agent-core', version: VERSION });
 }

@@ -41,16 +41,16 @@ export class AcpLauncher implements Launcher {
   constructor(private readonly opts: AcpLauncherOptions) {}
 
   async launch(req: LaunchRequest): Promise<Launched | undefined> {
-    const { env } = childCommand(req);
+    // A sandboxed program's output comes through bwrap, which runs with the host
+    // environment: its values are replaced too.
+    const sandboxed = sandboxOf(req.manifest) !== undefined;
+    const { env, redactions } = childCommand(req, sandboxed ? this.opts.hostEnv : undefined);
     let agent: AcpAgent;
     let proxy: NetProxy | undefined;
     const stderr = new LastLines();
-    // What the spawn ran with: bwrap's own environment for a sandboxed program.
-    let spawnEnv: Record<string, string> | undefined;
     try {
       const spawn = await this.spawnArgs(req, env);
       proxy = spawn.proxy;
-      spawnEnv = spawn.env;
       if (!req.wanted()) {
         // Stopped, killed or replaced while the proxy was opening: start nothing.
         void proxy?.close();
@@ -64,11 +64,12 @@ export class AcpLauncher implements Launcher {
         log: req.log,
         outputLimiter: req.outputLimiter(),
         stderrTail: stderr,
+        redactions,
         signal: req.signal,
       });
     } catch (err) {
       void proxy?.close();
-      throw await startError(err, req, stderr, spawnEnv);
+      throw await startError(err, req, stderr, redactions);
     }
     // The proxy serves this process alone: it goes when the process does, however.
     const ended = agent.exited.then(() => {

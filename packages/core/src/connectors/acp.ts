@@ -30,7 +30,7 @@ import { execa } from 'execa';
 import type { ProcessLost } from '../actions/types.js';
 import { errorMessage } from '../errors.js';
 import type { Logger } from '../log.js';
-import { type LastLines, type OutputLimiter, pipeLines } from './output.js';
+import { type LastLines, type OutputLimiter, pipeLines, type Redactions } from './output.js';
 import { exitOf, killGroup, releasePipes, sweepGroupAfter } from '../process-group.js';
 import {
   PERMISSION_CANCELLED,
@@ -59,6 +59,8 @@ export interface AcpSpawnOptions {
   outputLimiter?: OutputLimiter | undefined;
   /** Gets each stderr line logged, for the error of a start that fails (#358). */
   stderrTail?: LastLines | undefined;
+  /** What no logged stderr line may show (`connectorRedactions`, #372). */
+  redactions?: Redactions | undefined;
   /** Reported to the agent as `clientInfo.version`. */
   version?: string | undefined;
   /** How long `initialize` may take before the spawn counts as failed. */
@@ -364,7 +366,11 @@ export class AcpAgent {
       Readable.toWeb(child.stdout) as ReadableStream<Uint8Array>,
     );
     const conn = app.connect(stream);
-    void pipeLines(child.stderr, 'stderr', opts.log, opts.outputLimiter, opts.stderrTail);
+    void pipeLines(child.stderr, 'stderr', opts.log, {
+      limiter: opts.outputLimiter,
+      tail: opts.stderrTail,
+      redactions: opts.redactions,
+    });
     // On the exit, not execa's result, which waits for pipes a helper can hold (#198).
     const exited = sweepGroupAfter(child.pid, exitOf(child)).then(async () => {
       await releasePipes(child); // even from a helper outside the group (#200)

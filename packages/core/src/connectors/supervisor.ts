@@ -30,12 +30,7 @@ import type { SecretsBackend } from '../secrets/secrets.js';
 import type { JsonValue } from '../store/types.js';
 import { withoutMeta } from './acp-meta.js';
 import type { AgentInfo, AgentSession } from './acp-types.js';
-import {
-  connectorBaseEnv,
-  connectorChildEnv,
-  connectorRedactions,
-  sandboxOf,
-} from './child-env.js';
+import { connectorBaseEnv, connectorChild, type ConnectorChild, sandboxOf } from './child-env.js';
 import { AcpLauncher } from './launchers/acp.js';
 import {
   launcherKind,
@@ -729,9 +724,9 @@ export class ConnectorSupervisor implements ConnectorClients, AgentClients, Conn
     return new ConnectorDownError(connector, { stopping: this.stopping });
   }
 
-  /** The child's environment, secrets rendered (docs/internal/connectors.md); see `connectorChildEnv`. */
-  private childEnv(m: Managed): Record<string, string> {
-    return connectorChildEnv({
+  /** The child's environment and what its output must not show; see `connectorChild`. */
+  private child(m: Managed): ConnectorChild {
+    return connectorChild({
       manifest: m.manifest,
       secrets: this.secrets,
       baseEnv: this.baseEnv,
@@ -796,18 +791,9 @@ export class ConnectorSupervisor implements ConnectorClients, AgentClients, Conn
     try {
       launched = await this.launchers[kind].launch({
         manifest: m.manifest,
-        env: () => this.childEnv(m),
+        child: () => this.child(m),
         log,
         outputLimiter: () => this.outputLimiter(m.manifest.name),
-        redactions: (extraEnv) =>
-          connectorRedactions({
-            manifest: m.manifest,
-            secrets: this.secrets,
-            baseEnv: this.baseEnv,
-            templateEnv: this.templateEnv,
-            socketPath: this.socketPath,
-            extraEnv,
-          }),
         signal,
         wanted: () => this.stillWanted(m, epoch),
       });

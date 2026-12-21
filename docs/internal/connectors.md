@@ -104,12 +104,35 @@ running. Stderr lines
 (`connectors/output.ts`), bounded so that a chatty or broken connector cannot flood the
 log or the core's memory (#91): a line keeps its first 2000 characters, and a longer one
 gets `truncated: true` and its full length in `chars`, so an unterminated line holds
-no more than that in memory; and every process gets one `OutputLimiter`, shared by its
+no more than that, plus the longest redacted value, in memory; and every process gets one `OutputLimiter`, shared by its
 streams, that logs 100 lines per 10-second window and drops the rest. The dropped count
 goes to `oa_connector_output_dropped_total` at once and to the log as one `warn`
 `connector.output_dropped` (`lines`, `limit`, `window_ms`) before the next line
 that fits, at the end of the window, or when the stream ends. The lines carry the
 connector's name and no run id: a connector process is not part of a run.
+
+**What connector output never shows** (#372). Every line `pipeLines` logs, from every
+launcher (`stdio`, `acp`, sandboxed `acp`, `none`) and from `247-agent-connector-host`,
+has every secret the manifest names replaced by `[secret:<name>]`, each line of a
+multi-line one too, and every value of the program's environment, and for a sandboxed
+`acp` program of bwrap's own (the daemon's base environment), replaced by `[env:<NAME>]`,
+except the names and paths that explain a failure (`PATH`, `HOME`, the locale, the user,
+`OA_HOME`, `OA_CONNECTOR_NAME`, `OA_CORE_SOCKET`, the CA paths). Values shorter than 4
+characters stay, as in run output. The list is built once per spawn by `connectorChild`
+(`child-env.ts`), from the same resolution of the secrets that rendered the environment,
+so a restart, which resolves the secrets again, rebuilds it; a secret that cannot be
+resolved stops the spawn (`cannot prepare environment: …`), so no line is ever logged
+without a list. Replacement comes before the 2000-character cut: the reader holds the
+longest value less one character past the cut, and a value that starts past the cut is
+dropped before replacing (`redactLine`), so neither a value cut in two nor a fragment
+pulled forward by a shorter replacement reaches the log. A line the rate limit drops is
+never redacted, so the cost per logged line is a few microseconds with 30 values and
+the cost per process is bounded by the limit. Two cases stay out of reach: a value split
+across two lines the program wrote (the multi-line rule covers a multi-line secret
+printed as it is), and a value the program transforms, such as base64 or URL-encoding.
+A line on a `stdio` connector's stdout that is not JSON is logged as a
+`connector.transport_error` with a fixed message, since `JSON.parse` would quote the
+start of the line; any other transport error has the same values replaced.
 
 **A start that fails** (#358). A `stdio` or `acp` program that dies, or never answers,
 before it completes `initialize` leaves the connector `down` with `cannot start: <why>`
@@ -119,14 +142,11 @@ cause shows where the operator looks first: bwrap's message for a sandbox that c
 start, a missing login, a bad config (`launchers/index.ts`, `startError`). The lines come
 from `pipeLines` through `LastLines` (`output.ts`), so they are only lines the log
 showed, each already cut at 2000 characters and past the rate limit; blank lines are
-skipped and the lines joined with ` | `. Before the tail is cut to its last 300
-characters (`START_ERROR_TAIL_CHARS`), `connectorRedactions` (`child-env.ts`) replaces
-every secret the manifest names as `[secret:<name>]`, each line of a multi-line one too,
-and every value of the program's environment and of bwrap's as `[env:<NAME>]`, except
-the names and paths that explain a failure (`PATH`, `HOME`, the locale, the user,
-`OA_HOME`, `OA_CONNECTOR_NAME`, `OA_CORE_SOCKET`, the CA paths), because the API shows
-the error to whoever holds the socket and the log line goes wherever the journal goes. A
-start the supervisor aborted carries no tail. Spawn happens at start, after a crash, on `oa connector restart`, and on a
+skipped and the lines joined with ` | `, then cut to their last 300 characters
+(`START_ERROR_TAIL_CHARS`). The lines were redacted as they were logged (above), and
+`<why>`, which can quote the program (the error it answered `initialize` with), gets the
+same list, because the API shows the error to whoever holds the socket and the log line
+goes wherever the journal goes. A start the supervisor aborted carries no tail. Spawn happens at start, after a crash, on `oa connector restart`, and on a
 reload that changed the manifest. `core.start()` does not wait for the spawns: a
 connector that hangs in setup shows as `starting` while the API, pollers, retention and
 batch polling run (#195). It calls `supervisor.start()` before `executor.start()`, and
@@ -156,7 +176,7 @@ in flight, which ends the wait; a reload that removed the connector leaves the c
 `unknown connector`. With no op waiting, `callTool` sends in the same turn of the event
 loop, so an abort right after it returns finds the op sent.
 
-**Environment** (`connectors/child-env.ts`, `connectorChildEnv`). The base
+**Environment** (`connectors/child-env.ts`, `connectorChild`). The base
 (`connectorBaseEnv`) is picked from the daemon's scrubbed environment (`ctx.childEnv`):
 the MCP SDK's default set, `HOME`, `LOGNAME`, `PATH`, `SHELL`, `TERM`, `USER`, plus `TZ`,
 `LANG`, `LANGUAGE`, `LC_*`, `HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY`, `ALL_PROXY` (either
@@ -229,7 +249,8 @@ unit `247-agent-connector@<name>.service` runs `247-agent-connector-host <name>`
 (`host-main.ts`, `connectors/host.ts`), which reads the same `agent.yaml` and manifest,
 refuses a connector not marked `managed_by: systemd` (so nothing runs twice), resolves
 the connector's secrets from its own process environment (the unit's `LoadCredential=`
-or `OA_SECRET_*`), builds the child environment with the same `connectorChildEnv`, and:
+or `OA_SECRET_*`), builds the child environment and the redaction list with the same
+`connectorChild`, again for every process, and:
 
 - `transport: none`: runs the process for the life of the unit, its stdout and stderr
   logged as JSON `connector.output` lines with the supervisor's bounds, exits with the child's code when it dies on its own, turning a
@@ -246,7 +267,7 @@ or `OA_SECRET_*`), builds the child environment with the same `connectorChildEnv
   the daemon keeps running.
 
 The host logs JSON on stderr at `info` with `connector` on every line, the
-connector's own stderr included (as `connector.output`, bounded as above), so the
+connector's own stderr included (as `connector.output`, bounded and redacted as above), so the
 journal holds no free text from it. The host has no metrics, so its drops show only as
 `connector.output_dropped` in the journal. Once the process exits, the host gives its
 pipes one second and then destroys them (`releasePipes`), so a helper that holds them

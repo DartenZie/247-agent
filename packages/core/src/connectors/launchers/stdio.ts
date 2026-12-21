@@ -6,7 +6,7 @@ import { connectUntil, mcpClient, mcpLaunched } from './mcp.js';
 /** A `stdio` connector: an MCP server spawned with the protocol on its pipes, stderr logged. */
 export const stdioLauncher: Launcher = {
   async launch(req) {
-    const { command, args, env } = childCommand(req);
+    const { command, args, env, redactions } = childCommand(req);
     const cwd = req.manifest.cwd;
     const transport = new ProcessClientTransport({
       command,
@@ -14,13 +14,17 @@ export const stdioLauncher: Launcher = {
       env,
       ...(cwd === undefined ? {} : { cwd }),
     });
-    const client = mcpClient(transport, req.log);
+    const client = mcpClient(transport, req.log, redactions);
     const stderr = new LastLines();
-    void pipeLines(transport.stderr, 'stderr', req.log, req.outputLimiter(), stderr);
+    void pipeLines(transport.stderr, 'stderr', req.log, {
+      limiter: req.outputLimiter(),
+      tail: stderr,
+      redactions,
+    });
     try {
       await connectUntil(client, transport, req.signal);
     } catch (err) {
-      throw await startError(err, req, stderr);
+      throw await startError(err, req, stderr, redactions);
     }
     return mcpLaunched(client, transport, 'process exited');
   },

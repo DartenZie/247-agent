@@ -57,50 +57,71 @@ export function connectorBaseEnv(env: Readonly<Record<string, string>>): Record<
   return out;
 }
 
-/**
- * A connector process's environment, secrets rendered (docs/internal/connectors.md): the base
- * environment, the manifest's `env`, `OA_CORE_SOCKET`, `OA_CONNECTOR_NAME` and
- * `OA_CONFIG_JSON`. An acp agent gets the manifest's `env` and its name but no
- * `OA_CORE_SOCKET` and no `OA_CONFIG_JSON`: it runs sessions, not ops, and a sandboxed one
- * cannot reach the socket anyway. A sandboxed agent gets no base environment either (bwrap
- * clears it and sets `PATH`, `HOME` and, when the daemon has one, `LANG` itself); `OA_HOME`
- * is passed through when the base environment carries it, so bundled launchers still
- * resolve. `${env.X}` in the manifest renders from `templateEnv`, the daemon's scrubbed
- * environment, as in a task. Shared by the supervisor and `247-agent-connector-host`.
- */
-export function connectorChildEnv(opts: {
+/** What `connectorChild` takes. */
+export interface ConnectorChildOptions {
   manifest: ConnectorConfig;
   secrets: SecretsBackend;
   baseEnv: Record<string, string>;
   templateEnv: Readonly<Record<string, string>>;
   socketPath: string;
-}): Record<string, string> {
+}
+
+/** One spawn of a connector, from one resolution of its secrets. */
+export interface ConnectorChild {
+  /** The process's whole environment, secrets rendered. */
+  readonly env: Record<string, string>;
+  /**
+   * What the process's logged output and start error must not show
+   * (`connectorRedactions`), given what else the spawn runs with: bwrap's own environment
+   * for a sandboxed program.
+   */
+  redactions(extraEnv?: Readonly<Record<string, string>>): [string, string][];
+}
+
+/**
+ * A connector process's environment, secrets rendered (docs/internal/connectors.md), and
+ * what its output must not show, from one resolution of the secrets its manifest names,
+ * so the two never disagree about a value that rotated in between. Throws when a secret
+ * cannot be resolved: nothing is spawned. The environment is the base environment, the
+ * manifest's `env`, `OA_CORE_SOCKET`, `OA_CONNECTOR_NAME` and `OA_CONFIG_JSON`. An acp
+ * agent gets the manifest's `env` and its name but no `OA_CORE_SOCKET` and no
+ * `OA_CONFIG_JSON`: it runs sessions, not ops, and a sandboxed one cannot reach the socket
+ * anyway. A sandboxed agent gets no base environment either (bwrap clears it and sets
+ * `PATH`, `HOME` and, when the daemon has one, `LANG` itself); `OA_HOME` is passed through
+ * when the base environment carries it, so bundled launchers still resolve. `${env.X}` in
+ * the manifest renders from `templateEnv`, the daemon's scrubbed environment, as in a
+ * task. Shared by the supervisor and `247-agent-connector-host`.
+ */
+export function connectorChild(opts: ConnectorChildOptions): ConnectorChild {
   const { manifest, baseEnv } = opts;
   const refs = collectTemplateRefs({ config: manifest.config, env: manifest.env });
   const secrets = opts.secrets.resolve(refs.secrets);
   const scope = { secrets, env: opts.templateEnv };
-  const env = renderValue(manifest.env, scope) as Record<string, string>;
+  const rendered = renderValue(manifest.env, scope) as Record<string, string>;
+  let env: Record<string, string>;
   if (manifest.transport === 'acp') {
     const home = baseEnv.OA_HOME;
     const base =
       sandboxOf(manifest) === undefined ? baseEnv : home === undefined ? {} : { OA_HOME: home };
-    return { ...base, ...env, OA_CONNECTOR_NAME: manifest.name };
+    env = { ...base, ...rendered, OA_CONNECTOR_NAME: manifest.name };
+  } else {
+    const config = renderValue(manifest.config, scope);
+    env = {
+      ...baseEnv,
+      ...rendered,
+      OA_CORE_SOCKET: opts.socketPath,
+      OA_CONNECTOR_NAME: manifest.name,
+      OA_CONFIG_JSON: JSON.stringify(config),
+    };
   }
-  const config = renderValue(manifest.config, scope);
-  return {
-    ...baseEnv,
-    ...env,
-    OA_CORE_SOCKET: opts.socketPath,
-    OA_CONNECTOR_NAME: manifest.name,
-    OA_CONFIG_JSON: JSON.stringify(config),
-  };
+  return { env, redactions: (extraEnv) => connectorRedactions(secrets, { ...extraEnv, ...env }) };
 }
 
 /**
- * Variables of a connector's environment whose values a start error may show: names and
- * paths that explain a failure and are no secret (`PATH`, `HOME`, the locale, the
- * connector's name and socket). Any other value, the manifest's `env` among them, is
- * replaced.
+ * Variables of a connector's environment whose values its logged output and start error
+ * may show: names and paths that explain a failure and are no secret (`PATH`, `HOME`, the
+ * locale, the connector's name and socket). Any other value, the manifest's `env` among
+ * them, is replaced.
  */
 const SHOWN_ENV = new Set([
   'PATH',
@@ -121,29 +142,24 @@ const SHOWN_ENV = new Set([
 ]);
 
 /**
- * What the stderr tail in a connector's start error must not show (#358), as
- * `[value, replacement]` pairs, longest value first: every secret the manifest names, as
- * `[secret:<name>]` (each line of a multi-line one too, since the tail is cut by line),
- * then every value of the program's environment and of `extraEnv` (what bwrap itself runs
- * with) outside `SHOWN_ENV`, as `[env:<NAME>]`. Values shorter than `REDACT_MIN` are left,
- * as in run output. Throws as `connectorChildEnv` does when a secret cannot be resolved.
+ * What a connector's logged output (#372) and the stderr tail in its start error (#358)
+ * must not show, as `[value, replacement]` pairs, longest value first: every secret the
+ * manifest names (`secrets`, resolved), as `[secret:<name>]` (each line of a multi-line one
+ * too, since output is logged by line), then every value of `env` (the program's
+ * environment and what else its spawn runs with) outside `SHOWN_ENV`, as `[env:<NAME>]`.
+ * Values shorter than `REDACT_MIN` are left, as in run output. Built once per spawn
+ * (`connectorChild`).
  */
-export function connectorRedactions(opts: {
-  manifest: ConnectorConfig;
-  secrets: SecretsBackend;
-  baseEnv: Record<string, string>;
-  templateEnv: Readonly<Record<string, string>>;
-  socketPath: string;
-  extraEnv?: Readonly<Record<string, string>> | undefined;
-}): [string, string][] {
-  const refs = collectTemplateRefs({ config: opts.manifest.config, env: opts.manifest.env });
+export function connectorRedactions(
+  secrets: Readonly<Record<string, string>>,
+  env: Readonly<Record<string, string>>,
+): [string, string][] {
   const pairs: [string, string][] = [];
-  for (const [name, value] of Object.entries(opts.secrets.resolve(refs.secrets))) {
-    for (const v of new Set([value, ...value.split('\n')])) {
+  for (const [name, value] of Object.entries(secrets)) {
+    for (const v of new Set([value, ...value.split(/\r?\n/)])) {
       pairs.push([v, `[secret:${name}]`]);
     }
   }
-  const env = { ...opts.extraEnv, ...connectorChildEnv(opts) };
   for (const [name, value] of Object.entries(env)) {
     if (!SHOWN_ENV.has(name) && !name.startsWith('LC_')) {
       pairs.push([value, `[env:${name}]`]);

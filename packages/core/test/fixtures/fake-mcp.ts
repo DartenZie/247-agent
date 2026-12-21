@@ -5,7 +5,9 @@
  * first, when given), `freeze` blocks the event
  * loop (so pings go unanswered). With `FAKE_START_GATE=<file>` in its environment it answers
  * `initialize` only once that file exists, so a test holds it in `starting` for as long as it
- * needs. Run with `node fake-mcp.ts` (Node strips the types).
+ * needs. With `FAKE_ECHO_ENV=<NAME>,<NAME>…` it writes `echo <NAME>=<value>` to stderr for each
+ * at start, as a program that prints its config does. Run with `node fake-mcp.ts` (Node strips
+ * the types).
  */
 import { existsSync, writeFileSync } from 'node:fs';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -22,6 +24,9 @@ import {
 
 const env = connectorEnv();
 process.stderr.write(`fake-mcp ${env.name} starting\n`);
+for (const name of (process.env.FAKE_ECHO_ENV ?? '').split(',').filter((n) => n !== '')) {
+  process.stderr.write(`echo ${name}=${process.env[name] ?? ''}\n`);
+}
 
 const server = createConnectorServer({
   name: env.name,
