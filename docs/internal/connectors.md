@@ -24,7 +24,7 @@ A connector is any executable with a manifest. It may do one or both halves:
   only the ops the manifest's `ops` allows (`[]` = whatever the server lists). A result
   is `structuredContent`, else one text block parsed as JSON when it parses, else the
   string; several texts become an array; `isError` becomes `ConnectorOpError`
-  (`<connector>.<op>: <text>`), non-retryable unless the result carries
+  (`<connector>.<op>: <text>`, the connector's values replaced, below), non-retryable unless the result carries
   `_meta: {"oa/transient": true}` (`TRANSIENT_META_KEY`). The mark is the connector's
   claim that a later call may succeed and that repeating the op is safe (it did not take
   effect, or it can run twice), the same line the core draws for an op that got no
@@ -104,12 +104,78 @@ running. Stderr lines
 (`connectors/output.ts`), bounded so that a chatty or broken connector cannot flood the
 log or the core's memory (#91): a line keeps its first 2000 characters, and a longer one
 gets `truncated: true` and its full length in `chars`, so an unterminated line holds
-no more than that in memory; and every process gets one `OutputLimiter`, shared by its
+no more than that, plus the longest redacted value, in memory; and every process gets one `OutputLimiter`, shared by its
 streams, that logs 100 lines per 10-second window and drops the rest. The dropped count
 goes to `oa_connector_output_dropped_total` at once and to the log as one `warn`
 `connector.output_dropped` (`lines`, `limit`, `window_ms`) before the next line
 that fits, at the end of the window, or when the stream ends. The lines carry the
-connector's name and no run id: a connector process is not part of a run. Spawn happens at start, after a crash, on `oa connector restart`, and on a
+connector's name and no run id: a connector process is not part of a run.
+
+**What connector output never shows** (#372). Every line `pipeLines` logs, from every
+launcher (`stdio`, `acp`, sandboxed `acp`, `none`) and from `247-agent-connector-host`,
+has every secret the manifest names replaced by `[secret:<name>]`, each line of a
+multi-line one too, and every value of the program's environment, and for a sandboxed
+`acp` program of bwrap's own (the daemon's base environment), replaced by `[env:<NAME>]`,
+except the names and paths that explain a failure (`PATH`, `HOME`, the locale, the user,
+`OA_HOME`, `OA_CONNECTOR_NAME`, `OA_CORE_SOCKET`, the CA paths). Values shorter than 4
+characters stay, as in run output. The list is built once per spawn by `connectorChild`
+(`child-env.ts`), from the same resolution of the secrets that rendered the environment,
+so a restart, which resolves the secrets again, rebuilds it; a secret that cannot be
+resolved stops the spawn (`cannot prepare environment: …`), so no line is ever logged
+without a list. Replacement comes before the 2000-character cut: the reader holds the
+longest value less one character past the cut, and a value that starts past the cut is
+dropped before replacing (`redactLine`), so neither a value cut in two nor a fragment
+pulled forward by a shorter replacement reaches the log. A line the rate limit drops is
+never redacted, so the cost per logged line is a few microseconds with 30 values and
+the cost per process is bounded by the limit. Two cases stay out of reach: a value split
+across two lines the program wrote (the multi-line rule covers a multi-line secret
+printed as it is), and a value the program transforms, such as base64 or URL-encoding.
+A line on a `stdio` connector's stdout that is not JSON is logged as a
+`connector.transport_error` with a fixed message, since `JSON.parse` would quote the
+start of the line; any other transport error has the same values replaced.
+
+**What an op error never shows** (#375). The error the supervisor makes of a
+connector's answer gets the same list, the one built at the spawn of the process that
+answered (`Launched.redactions`, read together with the client, so a restart in between
+cannot mix two lists): the text of an `isError` result in `ConnectorOpError`
+(`toolResultToJson`), and a JSON-RPC error the connector answered an op, `tools/list` or
+a health ping with (`send`, `listTools`, `checkHealth`). The client's own error object
+keeps its class, changed in place by `redactError` (`secrets/redact.ts`), so the retry
+policy reads it as before. For an `acp` agent the list covers the error it answers
+`session/new`, `session/set_config_option` or `session/prompt` with (`connectors/acp.ts`,
+`goneOr`), and the error it answers `initialize` with (`startError`, above). Without
+it, that text would reach `run.error`, the run log and a chat's or agent's tool result
+masked only with the secrets the run resolved, not with the connector's own. A result
+that is not an error is the connector's deliberate output and passes unchanged, and so
+does an `isError` result the bridge hands an agent (`callTool`), which is a result to
+it. A `managed_by: systemd` connector with ops has no list in the daemon: its unit
+spawned the process and resolved its secrets, so its op errors are masked only with the
+run's secrets.
+
+**What the ACP SDK prints** (#375). `@agentclientprotocol/sdk` reads an agent's stdout
+itself and writes some messages it cannot use to the daemon's stderr with
+`console.error`, outside the JSON logger and with nothing replaced: an object with
+neither `method` nor `id` (`Invalid message` and the object), a response whose `id` no
+request has (the id), and a notification whose params fail its schema (the whole
+message). A JSON array never gets that far: the SDK's client connection refuses batches
+(`allowBatches: false`) and closes, which `acp.test.ts` pins with a canary. Filtering
+the three would mean tracking the SDK's request ids and checking its schemas in front of
+it, so the daemon passes the agent's stdout to the SDK as it is: an agent that writes a
+secret into a malformed protocol message can put it in the journal.
+
+**A start that fails** (#358). A `stdio` or `acp` program that dies, or never answers,
+before it completes `initialize` leaves the connector `down` with `cannot start: <why>`
+as its `error` (`oa connector list`, `GET /v1/connectors`, the `connector.failed` log
+line). When the program wrote to stderr, `; stderr: <its last lines>` follows, so the
+cause shows where the operator looks first: bwrap's message for a sandbox that cannot
+start, a missing login, a bad config (`launchers/index.ts`, `startError`). The lines come
+from `pipeLines` through `LastLines` (`output.ts`), so they are only lines the log
+showed, each already cut at 2000 characters and past the rate limit; blank lines are
+skipped and the lines joined with ` | `, then cut to their last 300 characters
+(`START_ERROR_TAIL_CHARS`). The lines were redacted as they were logged (above), and
+`<why>`, which can quote the program (the error it answered `initialize` with), gets the
+same list, because the API shows the error to whoever holds the socket and the log line
+goes wherever the journal goes. A start the supervisor aborted carries no tail. Spawn happens at start, after a crash, on `oa connector restart`, and on a
 reload that changed the manifest. `core.start()` does not wait for the spawns: a
 connector that hangs in setup shows as `starting` while the API, pollers, retention and
 batch polling run (#195). It calls `supervisor.start()` before `executor.start()`, and
@@ -139,7 +205,7 @@ in flight, which ends the wait; a reload that removed the connector leaves the c
 `unknown connector`. With no op waiting, `callTool` sends in the same turn of the event
 loop, so an abort right after it returns finds the op sent.
 
-**Environment** (`connectors/child-env.ts`, `connectorChildEnv`). The base
+**Environment** (`connectors/child-env.ts`, `connectorChild`). The base
 (`connectorBaseEnv`) is picked from the daemon's scrubbed environment (`ctx.childEnv`):
 the MCP SDK's default set, `HOME`, `LOGNAME`, `PATH`, `SHELL`, `TERM`, `USER`, plus `TZ`,
 `LANG`, `LANGUAGE`, `LC_*`, `HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY`, `ALL_PROXY` (either
@@ -212,7 +278,8 @@ unit `247-agent-connector@<name>.service` runs `247-agent-connector-host <name>`
 (`host-main.ts`, `connectors/host.ts`), which reads the same `agent.yaml` and manifest,
 refuses a connector not marked `managed_by: systemd` (so nothing runs twice), resolves
 the connector's secrets from its own process environment (the unit's `LoadCredential=`
-or `OA_SECRET_*`), builds the child environment with the same `connectorChildEnv`, and:
+or `OA_SECRET_*`), builds the child environment and the redaction list with the same
+`connectorChild`, again for every process, and:
 
 - `transport: none`: runs the process for the life of the unit, its stdout and stderr
   logged as JSON `connector.output` lines with the supervisor's bounds, exits with the child's code when it dies on its own, turning a
@@ -229,7 +296,7 @@ or `OA_SECRET_*`), builds the child environment with the same `connectorChildEnv
   the daemon keeps running.
 
 The host logs JSON on stderr at `info` with `connector` on every line, the
-connector's own stderr included (as `connector.output`, bounded as above), so the
+connector's own stderr included (as `connector.output`, bounded and redacted as above), so the
 journal holds no free text from it. The host has no metrics, so its drops show only as
 `connector.output_dropped` in the journal. Once the process exits, the host gives its
 pipes one second and then destroys them (`releasePipes`), so a helper that holds them

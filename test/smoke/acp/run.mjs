@@ -23,21 +23,23 @@ import { homedir, tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import process from 'node:process';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { parse, stringify } from 'yaml';
 
-import { finish, nodeWarning, reclaimDaemon, scanFiles } from '../lib.mjs';
+import { CORE_SOCKET, finish, nodeWarning, reclaimDaemon, scanFiles, socketDir } from '../lib.mjs';
 
 const RIG = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(RIG, '../../..');
 const STATE = join(RIG, '.state');
 const REPO = join(STATE, 'repo');
-const SOCKET = join(STATE, 'core.sock');
 const LOG = join(STATE, 'daemon.log');
 const CORE = join(ROOT, 'packages/core/dist/main.js');
 const OA = join(ROOT, 'packages/cli/dist/main.js');
 const SDK = join(ROOT, 'packages/connector-sdk/dist/index.js');
+/** The core's own ACP client and connector environment, for pickOverrideModel. */
+const ACP_CLIENT = join(ROOT, 'packages/core/dist/connectors/acp.js');
+const CHILD_ENV = join(ROOT, 'packages/core/dist/connectors/child-env.js');
 /** First start downloads the pinned adapter through npx. */
 const STARTUP_MS = 180_000;
 /** An API key or OAuth token of any provider the agents use (Codex's tokens are JWTs). */
@@ -56,6 +58,9 @@ const die = (msg) => {
 };
 const readYaml = (file) => parse(readFileSync(file, 'utf8'));
 const expandHome = (p) => (p.startsWith('~/') ? join(homedir(), p.slice(2)) : p);
+
+/** The daemon's socket, in a short directory of this run's own (`socketDir`, below). */
+let SOCKET;
 
 /**
  * `oa <args>` against the rig's socket; returns stdout. Throws on a non-zero exit, except
@@ -184,29 +189,142 @@ if (NODE_WARNING !== '') {
 }
 try {
   // The config path is the one buildConfig writes for this agent.
-  await reclaimDaemon(STATE, join(STATE, AGENT, 'agent.yaml'), SOCKET, (l) =>
-    say(`smoke:acp: ${l}`),
-  );
+  await reclaimDaemon(STATE, join(STATE, AGENT, 'agent.yaml'), (l) => say(`smoke:acp: ${l}`));
+  // The daemon's socket and the proxy sockets beside it go to a short directory, not under
+  // .state/: a Unix socket path must fit in 103 bytes on macOS, which a checkout deep in
+  // .claude/worktrees/ overruns. Removed when the rig exits.
+  SOCKET = join(socketDir(STATE, 'oa-acp-'), CORE_SOCKET);
 } catch (err) {
   die(err.message);
 }
 
-// Workspaces live in a short temp directory, not under .state/: the tool bridge's socket
-// (<work_dir>/.mcp/<id>.sock) must fit in 103 bytes on macOS, which a checkout deep in
-// .claude/worktrees/ overruns. Its real path, since agents report resolved paths.
+// Workspaces live in a short temp directory too, for the same reason: the tool bridge's
+// socket is <work_dir>/.mcp/<id>.sock. Its real path, since agents report resolved paths.
 const WORK = realpathSync(mkdtempSync(join(tmpdir(), 'oa-acp-')));
 
 // --- the daemon config for this agent --------------------------------------------------
 
 /**
- * .state/<agent>/agent.yaml and tasks.yaml: agent.base.yaml with absolute paths, the probe
- * and the agent as connectors (the agent named after its profile, so `oa cost --by
- * provider` tells agents apart), tasks.yaml with the profile's `tasks:` fields and
- * smoke_override's model and effort filled in, and copies of prompts/ and schemas/ (a
- * task's files must sit under the config's directory). A connector inherits only a
- * minimal environment (`PATH`, `HOME`, …), so what it needs from this run goes into its
- * manifest's `env`: the probe's stamp, the agent's login dir, and `{state}` in the
- * profile's values replaced by the state directory.
+ * The agent's manifest `env`: the profile's values with `{state}` replaced by the state
+ * directory, plus the login dir. A connector inherits only a minimal environment (`PATH`,
+ * `HOME`, …), so what it needs from this run goes here.
+ */
+function agentEnvironment() {
+  const env = Object.fromEntries(
+    Object.entries(profile.connector.env ?? {}).map(([k, v]) => [
+      k,
+      v.replaceAll('{state}', STATE),
+    ]),
+  );
+  if (loginDir !== undefined) {
+    env[login.dir.env] = loginDir;
+  }
+  return env;
+}
+
+/**
+ * smoke_override's model when the profile's `override` names none (#362): the first model
+ * the agent offers at `session/new`, other than the one the other tasks run on and matching
+ * `override.match`, that offers `override.effort` once selected. Asked through the core's
+ * own ACP client, with the environment the daemon gives the agent, so the rig follows the
+ * agent's roster instead of naming a model the provider may drop.
+ */
+async function pickOverrideModel() {
+  const { AcpAgent } = await import(pathToFileURL(ACP_CLIENT).href);
+  const { connectorBaseEnv } = await import(pathToFileURL(CHILD_ENV).href);
+  const lines = [];
+  const log = {
+    debug: (msg, f) => lines.push(`${msg} ${JSON.stringify(f ?? {})}`),
+    info: (msg, f) => lines.push(`${msg} ${JSON.stringify(f ?? {})}`),
+    warn: (msg, f) => lines.push(`${msg} ${JSON.stringify(f ?? {})}`),
+    error: (msg, f) => lines.push(`${msg} ${JSON.stringify(f ?? {})}`),
+    child: () => log,
+  };
+  const { effort, match = '' } = profile.override;
+  const pattern = new RegExp(match);
+  const select = (options, category) =>
+    options.find((o) => o.category === category && o.type === 'select');
+  const controller = new globalThis.AbortController();
+  let agent;
+  const pick = async () => {
+    agent = await AcpAgent.spawn({
+      name: AGENT,
+      exec: profile.connector.exec,
+      cwd: RIG,
+      env: { ...connectorBaseEnv(process.env), ...agentEnvironment(), OA_CONNECTOR_NAME: AGENT },
+      log,
+      initTimeoutMs: STARTUP_MS,
+    });
+    const session = await agent.openSession({
+      cwd: WORK,
+      onPermission: () => 'cancelled',
+      signal: controller.signal,
+      log,
+    });
+    const option = select(session.configOptions, 'model');
+    if (option === undefined) {
+      throw new Error(`${AGENT} offers no model option at session/new`);
+    }
+    const tried = [];
+    for (const model of option.values) {
+      if (model === profile.tasks?.model || !pattern.test(model)) {
+        continue;
+      }
+      const efforts = select(await session.setConfigOption(option.id, model), 'thought_level');
+      if (efforts?.values.includes(effort)) {
+        return model;
+      }
+      tried.push(`${model} (${efforts === undefined ? 'no effort' : efforts.values.join('/')})`);
+    }
+    throw new Error(
+      `${AGENT} offers no model matching /${match}/ other than ${String(profile.tasks?.model)} with effort ${effort}: ${tried.join(', ') || `it offers ${option.values.join(', ')}`}`,
+    );
+  };
+  try {
+    return await Promise.race([
+      pick(),
+      sleep(STARTUP_MS, undefined, { signal: controller.signal }).then(
+        () => {
+          throw new Error(`no answer from ${AGENT} after ${STARTUP_MS / 1000}s`);
+        },
+        () => new Promise(() => {}), // aborted once the pick settled
+      ),
+    ]);
+  } catch (err) {
+    throw new Error(
+      `could not pick the smoke_override model: ${err instanceof Error ? err.message : String(err)}${lines.length === 0 ? '' : `\n${lines.slice(-20).join('\n')}`}`,
+      { cause: err },
+    );
+  } finally {
+    controller.abort();
+    if (agent !== undefined) {
+      agent.kill('SIGTERM');
+      await Promise.race([agent.exited, sleep(5_000)]);
+    }
+  }
+}
+
+/** smoke_override's model and effort, and the model name `agent.config` logs for it. */
+const override = { ...profile.override };
+if (override.model === undefined) {
+  try {
+    override.model = await pickOverrideModel();
+  } catch (err) {
+    rmSync(WORK, { recursive: true, force: true });
+    die(err.message);
+  }
+  say(`smoke:acp: smoke_override runs on ${override.model}, effort ${override.effort}`);
+}
+override.reports ??= override.model;
+
+/**
+ * .state/<agent>/agent.yaml and tasks.yaml: agent.base.yaml with absolute paths and this
+ * run's socket, the probe and the agent as connectors (the agent named after its profile,
+ * so `oa cost --by provider` tells agents apart; the probe's stamp and agentEnvironment()
+ * in their manifests' `env`), tasks.yaml with the profile's `tasks:` fields and
+ * smoke_override's model and effort filled in, the profile's pricing plus
+ * `override.pricing` for a picked model, and copies of prompts/ and schemas/ (a task's
+ * files must sit under the config's directory).
  */
 function buildConfig(stamp) {
   const dir = join(STATE, AGENT);
@@ -216,29 +334,26 @@ function buildConfig(stamp) {
   }
   const base = readYaml(join(RIG, 'agent.base.yaml'));
   const probe = readYaml(join(RIG, 'probe.yaml'));
-  const agentEnv = Object.fromEntries(
-    Object.entries(profile.connector.env ?? {}).map(([k, v]) => [
-      k,
-      v.replaceAll('{state}', STATE),
-    ]),
-  );
-  if (loginDir !== undefined) {
-    agentEnv[login.dir.env] = loginDir;
-  }
+  const pricing = {
+    ...profile.pricing,
+    ...(profile.override.model === undefined && override.pricing !== undefined
+      ? { [override.model]: override.pricing }
+      : {}),
+  };
   const config = {
     ...base,
     db: resolve(RIG, base.db),
-    socket: resolve(RIG, base.socket),
+    socket: SOCKET,
     tasks: 'tasks.yaml',
     connectors: [
       { ...probe, cwd: RIG, env: { SMOKE_PROBE_STAMP: stamp } },
-      { name: AGENT, ...profile.connector, env: agentEnv },
+      { name: AGENT, ...profile.connector, env: agentEnvironment() },
     ],
     defaults: {
       ...base.defaults,
       agent: { ...base.defaults.agent, connector: AGENT, work_dir: WORK },
     },
-    ...(profile.pricing === undefined ? {} : { pricing: profile.pricing }),
+    ...(Object.keys(pricing).length === 0 ? {} : { pricing }),
   };
   const { tasks } = readYaml(join(RIG, 'tasks.yaml'));
   for (const task of tasks) {
@@ -247,8 +362,8 @@ function buildConfig(stamp) {
       a[key] ??= value;
     }
     if (task.name === 'smoke_override') {
-      a.model = profile.override.model;
-      a.effort = profile.override.effort;
+      a.model = override.model;
+      a.effort = override.effort;
     }
   }
   const header = `# Generated by test/smoke/acp/run.mjs for ${AGENT}; edits are overwritten.\n`;
@@ -488,7 +603,7 @@ try {
     );
   });
   section('smoke_override', () => {
-    const { model, effort, reports = model } = profile.override;
+    const { effort, reports } = override;
     const run = (runs.smoke_override = runTask('smoke_override'));
     const line = agentConfig(run.id);
     check(

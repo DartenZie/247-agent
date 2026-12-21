@@ -682,6 +682,7 @@ export function createCore(opts: CoreOptions): Core {
     const probe = await (opts.bwrapProbe ?? probeBwrap)({
       host: opts.sandboxHost,
       net: bwrapNeedsNet(manifests),
+      env: childEnv,
     });
     if (!probe.ok) {
       log.warn('core.sandbox_unavailable', { cause: probe.cause, used_by: users.join(', ') });

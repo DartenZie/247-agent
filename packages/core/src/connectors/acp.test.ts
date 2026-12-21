@@ -2,7 +2,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { createLogger } from '../log.js';
 import { AcpAgent, normalisePermission, normaliseUpdate, normaliseUsage } from './acp.js';
@@ -199,6 +199,41 @@ describe('AcpAgent', () => {
         log: log(),
       }),
     ).rejects.toThrow(/exited with code 2 before completing initialize/);
+  });
+
+  it("keeps a malformed batch from the agent's stdout off the daemon's stderr (#375)", async () => {
+    // SDK 1.9.0 closes the connection on any batch (`allowBatches: false`), so the line never
+    // reaches its `console.error("Invalid message", …)`; an upgrade that accepts batches
+    // again would print the agent's words raw and fail here.
+    const said: string[] = [];
+    const write = vi.spyOn(process.stderr, 'write').mockImplementation((chunk) => {
+      said.push(String(chunk));
+      return true;
+    });
+    const consoleError = vi.spyOn(console, 'error').mockImplementation((...args: unknown[]) => {
+      said.push(args.map((a) => (typeof a === 'string' ? a : JSON.stringify(a))).join(' '));
+    });
+    try {
+      agent = await AcpAgent.spawn({
+        exec: ['node', `${FIXTURES}fake-acp.ts`],
+        env: { PATH: process.env.PATH ?? '', FAKE_KEY: 'key-canary-375-batch' },
+        log: log(),
+      });
+      const session = await agent.openSession({
+        cwd: dir,
+        signal: new AbortController().signal,
+        log: log(),
+        onPermission: () => 'yes',
+      });
+      const err = await drain(session, '[[raw-batch: FAKE_KEY]]').catch((e: unknown) => e);
+      expect(String(err)).toMatch(/batches are not supported/);
+      await agent.closed;
+    } finally {
+      write.mockRestore();
+      consoleError.mockRestore();
+    }
+    expect(said.join('').includes('key-canary')).toBe(false);
+    expect(JSON.stringify(lines).includes('key-canary')).toBe(false);
   });
 
   it('reports the process exit and closes the connection', async () => {

@@ -923,6 +923,62 @@ describe('secrets and child processes (GHSA-7pxm-h374-rwf3)', () => {
     expect(events).toHaveLength(1);
     expect(JSON.stringify(events[0]?.payload)).not.toContain('not-a-real-secret');
   });
+
+  it("keeps a connector's own secret out of the run, the log, the store and stderr when its op error quotes it (#375)", async () => {
+    await daemon.stop();
+    writeFileSync(
+      join(dir, 'agent.yaml'),
+      [
+        'db: state.db',
+        'socket: core.sock',
+        'secrets: { backend: env, prefix: T_ }',
+        'connectors:',
+        `  - { name: fake, exec: [node, "${FIXTURES}fake-mcp.ts"], env: { API_TOKEN: "\${secrets.tok}" } }`,
+        '',
+      ].join('\n'),
+    );
+    writeFileSync(
+      join(dir, 'tasks.yaml'),
+      [
+        'tasks:',
+        '  - name: quoted',
+        '    trigger: { kind: manual }',
+        '    action: { kind: connector, connector: fake, op: fail_env, args: { names: [API_TOKEN] } }',
+        '',
+      ].join('\n'),
+    );
+    const stderr: string[] = [];
+    const write = vi.spyOn(process.stderr, 'write').mockImplementation((chunk) => {
+      stderr.push(String(chunk));
+      return true;
+    });
+    try {
+      const env: NodeJS.ProcessEnv = { PATH: process.env.PATH, T_TOK: 'tok-canary-375-daemon' };
+      daemon = await startDaemon({ configFile: join(dir, 'agent.yaml'), log: log(), env });
+      api = new ApiClient({ socketPath: daemon.config.socket });
+      while (daemon.core.supervisor?.status()[0]?.state !== 'up') {
+        await new Promise((r) => setTimeout(r, 10));
+      }
+      const { run } = await api.run('quoted');
+      const done = await settled(run.id);
+      expect(done).toMatchObject({
+        status: 'failed',
+        error: 'fake.fail_env: refused: API_TOKEN=[secret:tok]',
+      });
+      await daemon.stop();
+    } finally {
+      write.mockRestore();
+    }
+    // Every byte the store wrote, the write-ahead log too.
+    const db = ['state.db', 'state.db-wal']
+      .filter((f) => existsSync(join(dir, f)))
+      .map((f) => readFileSync(join(dir, f)).toString('latin1'))
+      .join('');
+    expect(db).toContain('[secret:tok]');
+    for (const where of [JSON.stringify(lines), db, stderr.join('')]) {
+      expect(where.includes('tok-canary-375')).toBe(false);
+    }
+  });
 });
 
 /**

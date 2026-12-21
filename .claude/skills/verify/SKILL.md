@@ -48,7 +48,9 @@ Notes per rung:
   secrets live there). The hello-world example (`docs/examples/hello-world/`) needs no
   secrets. Show the run record, not just the exit code.
 - **linux** copies the working tree, so uncommitted changes are tested. On Apple Silicon
-  it tests linux-arm64; CI tests linux-x64.
+  it tests linux-arm64; CI tests linux-x64. Without `--keep` it removes its own container
+  however it ends (a failed step, a timeout, a signal); if it prints "could not remove the
+  container", remove that one container, by the name printed, and no other.
 - **acp**: run `opencode-acp` first; it uses free models and needs no login, but it is
   flaky (see the exit codes). `claude-acp` is the agent production uses. It runs on the
   user's Claude subscription, so it costs nothing extra; run it whenever the plan lists
@@ -68,7 +70,7 @@ Every rung script ends with one line: `RESULT: PASS …`, `RESULT: FAIL …` or
 | 0 | every check passed | record the RESULT line |
 | 1 | a check failed | it is your bug until proven otherwise: read the FAIL lines and the logs, fix, rerun |
 | 2 | the rig could not start: usage, missing build, no login, a server that never came up, another run holds the lock | fix the environment (section 3) and rerun |
-| 3 | `test:linux`: the environment (no engine, the image or container could not be set up, a step OOM-killed). `smoke:acp`: every failure was the provider being unavailable, even after a retry | section 3; for acp, rerun later or test another agent |
+| 3 | `test:linux`: the environment (no engine, the image or container could not be set up, a step killed with SIGKILL). `smoke:acp`: every failure was the provider being unavailable, even after a retry | section 3; for acp, rerun later or test another agent |
 | 130 | interrupted | everything it started was stopped |
 
 A check that throws is a FAIL (exit 1), not a 2. Rerun a failed rung only when the failure
@@ -89,9 +91,10 @@ Where to look on failure:
 |---|---|
 | podman cannot connect, or linux exit 3 "no container engine" | `podman machine start`, then rerun |
 | linux exit 3 "did not build", `no space left on device` | `podman machine ssh df -h /` and `podman system df`. Remove only images this repo made (`247-agent-linux-test:*`, `oa-smoke/*`, and dangling images whose `podman history` shows the linux-test Dockerfile). Anything else on the machine belongs to the user: ask before removing it |
-| a step killed (exit 137, OOM) | run the rungs one at a time; if it persists, tell the user that the podman machine needs more memory |
+| a step killed with SIGKILL (exit 137) | the OOM killer, or the step's `podman exec` killed (a timeout). Run the rungs one at a time; if it persists without a timeout, tell the user that the podman machine needs more memory |
 | compose provider missing | `podman compose version`; installing `podman-compose` needs the user's go-ahead, otherwise use the ci rung |
 | `dist/` missing or stale (exit 2) | `npm run build` |
+| smoke rig exit 2 "the socket path … over the 103-byte limit" | the rigs run from any checkout, a worktree included, and put their sockets under `$TMPDIR`; this says `$TMPDIR` itself is too long. Rerun with a shorter one (`TMPDIR=/tmp npm run smoke:…`); never copy the checkout elsewhere |
 | claude-acp exit 2 "no working login" | the user has to run `claude /login`, the one step here that needs them. Run `opencode-acp` meanwhile |
 | "another … run holds the lock" | another checkout is running the rig. Wait for it, or stop the holder if its pid is one of your own stuck runs |
 | a warning that Node is not the `.node-version` major | the result still counts; say in the report which Node ran it |

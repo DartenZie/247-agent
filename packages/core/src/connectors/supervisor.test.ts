@@ -388,6 +388,213 @@ describe('ConnectorSupervisor', () => {
     await bad.stop();
   });
 
+  it('shows what a program printed before it died in start, without secret or env values (#358)', async () => {
+    // A stdio server that echoes its config secret and an env value, then exits before
+    // `initialize`: the error carries its last lines with both replaced.
+    const script =
+      "const c = JSON.parse(process.env.OA_CONFIG_JSON); console.error('auth with ' + c.token + ' at ' + process.env.API_URL + ' failed'); process.exit(4)";
+    const s = make(
+      [
+        manifest({
+          exec: ['node', '-e', script],
+          config: { token: '${secrets.tok}' },
+          env: { API_URL: 'https://internal.example.test/v1' },
+        }),
+      ],
+      { tok: 'tok-not-real-5678' },
+    );
+    await s.start();
+    const error = s.status()[0]?.error ?? '';
+    expect(error).toMatch(
+      /^cannot start: .*; stderr: auth with \[secret:tok\] at \[env:API_URL\] failed$/,
+    );
+    expect(error).not.toContain('tok-not-real-5678');
+    expect(error).not.toContain('internal.example.test');
+    expect(lines).toContainEqual(expect.objectContaining({ msg: 'connector.failed', error }));
+    await s.stop();
+  });
+
+  describe('connector.output without secret or env values (#372)', () => {
+    const tok = 'tok-canary-372';
+    const pem = 'pem-canary-line-one\npem-canary-line-two';
+    const url = 'https://internal.canary.test/v1';
+    /** Every value a connector below prints; none may reach the log. */
+    const CANARY = /tok-canary|pem-canary|internal\.canary/;
+    const env = {
+      FAKE_ECHO_ENV: 'API_TOKEN,KEY_PEM,API_URL',
+      API_TOKEN: '${secrets.tok}',
+      KEY_PEM: '${secrets.pem}',
+      API_URL: url,
+    };
+    const outputs = (connector: string): string[] =>
+      lines
+        .filter((l) => l.msg === 'connector.output' && l.connector === connector)
+        .map((l) => String(l.line));
+    const echoed = [
+      'echo API_TOKEN=[secret:tok]',
+      'echo KEY_PEM=[secret:pem]',
+      '[secret:pem]',
+      'echo API_URL=[env:API_URL]',
+    ];
+
+    it('replaces them on every stream of stdio, acp and none connectors', async () => {
+      // A `none` program prints its config's secret on stdout, a line of the multi-line
+      // secret and an env value on stderr, then idles.
+      const script = [
+        'const c = JSON.parse(process.env.OA_CONFIG_JSON);',
+        "console.log('token ' + c.token);",
+        "console.error('pem ' + process.env.KEY_PEM.split('\\n')[1] + ' at ' + process.env.API_URL);",
+        'setInterval(() => 0, 60000);',
+      ].join(' ');
+      const s = make(
+        [
+          manifest({ name: 'mcp', env }),
+          manifest({
+            name: 'agent',
+            transport: 'acp',
+            exec: ['node', `${FIXTURES}fake-acp.ts`],
+            env,
+          }),
+          manifest({
+            name: 'plain',
+            transport: 'none',
+            exec: ['node', '-e', script],
+            config: { token: '${secrets.tok}' },
+            env: { KEY_PEM: '${secrets.pem}', API_URL: url },
+          }),
+        ],
+        { tok, pem },
+      );
+      await s.start();
+      await until(
+        () =>
+          outputs('mcp').includes(echoed[3] ?? '') &&
+          outputs('agent').includes(echoed[3] ?? '') &&
+          outputs('plain').length >= 2,
+      );
+      expect(outputs('mcp')).toEqual(expect.arrayContaining(echoed));
+      expect(outputs('agent')).toEqual(expect.arrayContaining(echoed));
+      expect(outputs('plain').sort()).toEqual([
+        'pem [secret:pem] at [env:API_URL]',
+        'token [secret:tok]',
+      ]);
+      expect(JSON.stringify(lines)).not.toMatch(CANARY);
+    });
+
+    it('rebuilds the list when a restart resolves a rotated secret', async () => {
+      const secrets = { tok, pem };
+      const s = make([manifest({ name: 'mcp', env })], secrets);
+      await s.start();
+      await until(() => outputs('mcp').includes(echoed[0] ?? ''));
+      secrets.tok = 'tok-canary-rotated';
+      lines.length = 0;
+      await s.restart('mcp');
+      await until(() => outputs('mcp').includes(echoed[3] ?? ''));
+      expect(outputs('mcp')).toContain('echo API_TOKEN=[secret:tok]');
+      expect(JSON.stringify(lines)).not.toMatch(CANARY);
+    });
+
+    it('spawns nothing, so logs nothing, when a secret cannot be resolved', async () => {
+      const s = make([manifest({ name: 'mcp', env })], { pem });
+      await s.start();
+      expect(s.status()[0]).toMatchObject({ state: 'down' });
+      expect(s.status()[0]?.error).toMatch(/^cannot prepare environment: /);
+      expect(outputs('mcp')).toEqual([]);
+      expect(JSON.stringify(lines)).not.toMatch(CANARY);
+    });
+  });
+
+  describe("an op error without the connector's secret or env values (#375)", () => {
+    const tok = 'tok-canary-375';
+    const url = 'https://internal.canary375.test/v1';
+    const CANARY = /tok-canary|internal\.canary/;
+    const env = { API_TOKEN: '${secrets.tok}', API_URL: url };
+    /** An MCP server that answers every request but `initialize` with a JSON-RPC error quoting its env. */
+    const rawServer = [
+      "const send = (m) => process.stdout.write(JSON.stringify(m) + '\\n');",
+      "require('readline').createInterface({ input: process.stdin }).on('line', (l) => {",
+      'const m = JSON.parse(l);',
+      'if (m.id === undefined) return;',
+      "if (m.method === 'initialize') send({ jsonrpc: '2.0', id: m.id, result: { protocolVersion: m.params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: 'raw', version: '0' } } });",
+      "else send({ jsonrpc: '2.0', id: m.id, error: { code: -32000, message: 'bad token ' + process.env.API_TOKEN + ' at ' + process.env.API_URL } });",
+      '});',
+    ].join(' ');
+
+    it('replaces them in the error a stdio connector returns', async () => {
+      const s = make([manifest({ name: 'mcp', env })], { tok });
+      await s.start();
+      const err = await s
+        .call('mcp', 'fail_env', { names: ['API_TOKEN', 'API_URL'] }, { signal: signal() })
+        .catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(ConnectorOpError);
+      expect(String(err)).toBe(
+        'ConnectorOpError: mcp.fail_env: refused: API_TOKEN=[secret:tok] API_URL=[env:API_URL]',
+      );
+      expect(isRetryable(err)).toBe(false);
+    });
+
+    it('replaces them in the JSON-RPC error a stdio connector answers, for an op and a tool call', async () => {
+      const s = make([manifest({ name: 'raw', exec: ['node', '-e', rawServer], env })], { tok });
+      await s.start();
+      expect(s.status()[0]?.state).toBe('up');
+      const err = await s.call('raw', 'any', {}, { signal: signal() }).catch((e: unknown) => e);
+      expect(String(err)).toMatch(/bad token \[secret:tok\] at \[env:API_URL\]$/);
+      expect(String(err)).not.toMatch(CANARY);
+      // Still the error the client raised: the retry policy sees what it saw before.
+      expect(isRetryable(err)).toBe(true);
+      const viaTool = await s
+        .callTool('raw', 'any', {}, { signal: signal() })
+        .catch((e: unknown) => e);
+      expect(String(viaTool)).toMatch(/bad token \[secret:tok\] at \[env:API_URL\]$/);
+      const listed = await s.listTools('raw', { signal: signal() }).catch((e: unknown) => e);
+      expect(String(listed)).toMatch(/bad token \[secret:tok\] at \[env:API_URL\]$/);
+    });
+
+    it('replaces them in the error a health ping is answered with', async () => {
+      const health = { interval: '20ms', timeout: '500ms', failures: 100 };
+      const s = make([manifest({ name: 'raw', exec: ['node', '-e', rawServer], env, health })], {
+        tok,
+      });
+      await s.start();
+      await until(() => lines.some((l) => l.msg === 'connector.unhealthy'));
+      expect(lines.find((l) => l.msg === 'connector.unhealthy')?.error).toMatch(
+        /bad token \[secret:tok\] at \[env:API_URL\]$/,
+      );
+      expect(JSON.stringify(lines)).not.toMatch(CANARY);
+    });
+
+    it("replaces them in the error an agent's prompt fails with", async () => {
+      const s = make(
+        [
+          manifest({
+            name: 'claude',
+            transport: 'acp',
+            exec: ['node', `${FIXTURES}fake-acp.ts`],
+            env,
+          }),
+        ],
+        { tok },
+      );
+      await s.start();
+      const session = await s.open('claude', {
+        cwd: tempDir('oa-sup-375-'),
+        signal: signal(),
+        log: createLogger({ sink: () => undefined }),
+        onPermission: () => 'cancelled',
+      });
+      const gen = session.prompt('[[fail-env: API_TOKEN,API_URL]]');
+      const err = await (async () => {
+        for (;;) {
+          if ((await gen.next()).done) {
+            return undefined;
+          }
+        }
+      })().catch((e: unknown) => e);
+      session.close();
+      expect(String(err)).toMatch(/refused: API_TOKEN=\[secret:tok\] API_URL=\[env:API_URL\]$/);
+    });
+  });
+
   it('restart() respawns one connector with freshly resolved secrets and resets backoff', async () => {
     const secrets = { tok: 'v1' };
     const s = make([manifest({ config: { token: '${secrets.tok}' } })], secrets);
@@ -1468,6 +1675,8 @@ describe('ConnectorSupervisor with a sandboxed acp connector', () => {
   /** The fake bwrap on PATH records the argv the supervisor built, then runs the agent. */
   const makeSandboxed = (
     sandbox: unknown = { backend: 'bwrap', ro_binds: ['/srv/repos/site'] },
+    bwrapEnv: Record<string, string> = {},
+    agentEnv: Record<string, string> = {},
   ): ConnectorSupervisor => {
     lines = [];
     sup = new ConnectorSupervisor({
@@ -1476,7 +1685,7 @@ describe('ConnectorSupervisor with a sandboxed acp connector', () => {
           name: 'claude',
           transport: 'acp',
           exec: ['node', `${FIXTURES}fake-acp.ts`],
-          env: { FAKE_MODEL_KEY: '${secrets.model_key}' },
+          env: { FAKE_MODEL_KEY: '${secrets.model_key}', ...agentEnv },
           sandbox,
         }),
       ],
@@ -1492,6 +1701,7 @@ describe('ConnectorSupervisor with a sandboxed acp connector', () => {
         OA_HOME: '/opt/oa-test',
         FAKE_EXTRA: 'from-base',
         HOME: '/home/daemon',
+        ...bwrapEnv,
       },
       agents: { defaults: AgentDefaults.parse({}), workDir: work },
       sandboxHost: { protected: [], masks: [join(dir, 'cfg'), '/nonexistent'], ro_binds: [] },
@@ -1520,6 +1730,43 @@ describe('ConnectorSupervisor with a sandboxed acp connector', () => {
       .map((l) => JSON.parse(l) as string[]);
   const pairs = (argv: string[], flag: string): string[][] =>
     argv.flatMap((a, i) => (a === flag ? [argv.slice(i + 1, i + 3)] : []));
+
+  it("stays down with bubblewrap's message in its error when the sandbox does not start (#358)", async () => {
+    const said = "Can't mount proc on /proc: Operation not permitted";
+    const s = makeSandboxed(undefined, { FAKE_BWRAP_FAIL: '1' });
+    await s.start();
+    expect(s.status()[0]).toMatchObject({
+      name: 'claude',
+      state: 'down',
+      error: `cannot start: the process exited with code 1 before completing initialize; stderr: bwrap: ${said}`,
+    });
+  });
+
+  it("logs the agent's and bwrap's output without secret or env values (#372)", async () => {
+    const outputs = (): string[] =>
+      lines.filter((l) => l.msg === 'connector.output').map((l) => String(l.line));
+    const s = makeSandboxed(
+      undefined,
+      {},
+      { FAKE_ECHO_ENV: 'FAKE_MODEL_KEY,REGION', REGION: 'eu-canary-7' },
+    );
+    await s.start();
+    await until(() => outputs().some((l) => l.startsWith('echo REGION=')));
+    expect(outputs()).toEqual(
+      expect.arrayContaining([
+        'echo FAKE_MODEL_KEY=[secret:model_key]',
+        'echo REGION=[env:REGION]',
+      ]),
+    );
+    await s.stop();
+
+    // bwrap itself runs with the daemon's environment: a value of it it prints is replaced too.
+    const b = makeSandboxed(undefined, { FAKE_BWRAP_FAIL: 'bwrap-env-canary-value' });
+    await b.start();
+    expect(outputs()).toContain('bwrap: [env:FAKE_BWRAP_FAIL]');
+    expect(b.status()[0]?.error).toMatch(/; stderr: bwrap: \[env:FAKE_BWRAP_FAIL\]$/);
+    expect(JSON.stringify(lines)).not.toMatch(/sk-not-real|eu-canary|bwrap-env-canary/);
+  });
 
   it('runs the agent program in bwrap with work_dir writable, its home inside and only its own env', async () => {
     const s = makeSandboxed();

@@ -80,7 +80,7 @@ node skills/247-agent-operate/scripts/oa-api.mjs GET '/v1/runs?task=fetch_email&
 ## Local run in five steps
 
 1. Build: `npm install && npm run build`.
-2. Config in a scratch dir with short paths (macOS caps socket paths at 104 bytes):
+2. Config in a scratch dir with short paths (a socket path may be at most 103 bytes on macOS, 107 on Linux):
    `docs/examples/hello-world/agent.yaml` is a ready-made one under `/tmp/247-agent`.
 3. `oa validate <agent.yaml>`.
 4. Start in the foreground: `node packages/core/dist/main.js --config <agent.yaml>`.
@@ -152,11 +152,13 @@ scripts/linux-test.sh --systemd=always   # also: release tree, .deb, install, `o
 scripts/linux-test.sh --keep             # leave the container running to look inside
 ```
 
-The last line is `RESULT: PASS`, `RESULT: FAIL <step>` or `RESULT: ERROR <reason>`.
-Exit 0 passed, 1 a step failed (a regression), 2 usage, 3 the environment: no container
-engine (Docker not running, no podman machine), or the image, container or systemd could
-not be set up, or a step was OOM-killed (a small podman machine: stop other containers,
-free its disk). The tests run with `OA_REQUIRE_BWRAP=1`, so a bwrap that does not work
+Without `--keep` the run removes its own container however it ends, a failed step, a
+timeout or a signal included. The last line is `RESULT: PASS`, `RESULT: FAIL <step>` or
+`RESULT: ERROR <reason>`. Exit 0 passed, 1 a step failed (a regression), 2 usage, 3 the
+environment: no container engine (Docker not running, no podman machine), or the image,
+container or systemd could not be set up, or a step was killed with SIGKILL (the OOM
+killer of a small podman machine: stop other containers, free its disk; or its
+`podman exec` was killed, as by a timeout), 130 interrupted. The tests run with `OA_REQUIRE_BWRAP=1`, so a bwrap that does not work
 fails them instead of skipping them. Run it alone, not next to the smoke rigs. On 3, CI is
 the Linux run (it installs bubblewrap and does the same steps on ubuntu-latest):
 

@@ -2,12 +2,18 @@ import { join } from 'node:path';
 
 import { netReachesAny } from '../../actions/sandbox-net.js';
 import { buildSandboxArgv, type SandboxHost } from '../../actions/sandbox.js';
-import { errorMessage } from '../../errors.js';
 import { mkdirPrivate } from '../../private-fs.js';
 import { AcpAgent } from '../acp.js';
 import { sandboxOf } from '../child-env.js';
 import type { NetProxy } from '../net-proxy.js';
-import { childCommand, type Launched, type Launcher, type LaunchRequest } from './index.js';
+import { LastLines } from '../output.js';
+import {
+  childCommand,
+  type Launched,
+  type Launcher,
+  type LaunchRequest,
+  startError,
+} from './index.js';
 import type { NetProxyPool } from './net-proxy-pool.js';
 import { stopProcess } from './process.js';
 
@@ -35,9 +41,13 @@ export class AcpLauncher implements Launcher {
   constructor(private readonly opts: AcpLauncherOptions) {}
 
   async launch(req: LaunchRequest): Promise<Launched | undefined> {
-    const { env } = childCommand(req);
+    // A sandboxed program's output comes through bwrap, which runs with the host
+    // environment: its values are replaced too.
+    const sandboxed = sandboxOf(req.manifest) !== undefined;
+    const { env, redactions } = childCommand(req, sandboxed ? this.opts.hostEnv : undefined);
     let agent: AcpAgent;
     let proxy: NetProxy | undefined;
+    const stderr = new LastLines();
     try {
       const spawn = await this.spawnArgs(req, env);
       proxy = spawn.proxy;
@@ -53,11 +63,13 @@ export class AcpLauncher implements Launcher {
         env: spawn.env,
         log: req.log,
         outputLimiter: req.outputLimiter(),
+        stderrTail: stderr,
+        redactions,
         signal: req.signal,
       });
     } catch (err) {
       void proxy?.close();
-      throw new Error(`cannot start: ${errorMessage(err)}`, { cause: err });
+      throw await startError(err, req, stderr, redactions);
     }
     // The proxy serves this process alone: it goes when the process does, however.
     const ended = agent.exited.then(() => {
