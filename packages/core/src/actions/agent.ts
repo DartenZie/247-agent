@@ -2,6 +2,7 @@ import { isAbsolute } from 'node:path';
 
 import { z } from 'zod';
 
+import { currentAction } from '../config/aliases.js';
 import { validateJmespath } from '../config/validators.js';
 import {
   PERMISSION_CANCELLED,
@@ -15,7 +16,6 @@ import { evaluateExpr } from '../expr/template.js';
 import { Budget } from '../llm/config.js';
 import { BudgetExceededError, UnpricedModelError } from '../llm/errors.js';
 import type { LlmCallContext, LlmPort } from '../llm/types.js';
-import { parseJsonText } from '../parse-text.js';
 import type { JsonValue } from '../store/types.js';
 import {
   decidePermission,
@@ -39,15 +39,19 @@ import {
   Workspace,
   type WorkspaceHandle,
 } from './agent-workspace.js';
+import { OutputSchemaFile, readSchemaFile } from './output-schema.js';
 import { runShell, ShellError } from './shell.js';
 import { NonRetryableError, withScope, type ActionContext } from './types.js';
 
 const NAME = /^[a-z][a-z0-9_-]*$/;
 
-/** One deterministic gate after a `done` result: argv run in the workspace, templated over `result`. */
+/**
+ * One deterministic gate after a `done` result: argv run in the workspace, templated over
+ * `result`. `cmd` as in a `shell` action; `shell` is its older name (`config/aliases.ts`).
+ */
 const PostGate = z
   .strictObject({
-    shell: z.array(z.string().min(1)).min(1),
+    cmd: z.array(z.string().min(1)).min(1),
     env: z.record(z.string(), z.string()).optional(),
     /** JMESPath over `{event, result, state, env, run}`; a falsy value skips the gate. */
     when: z.string().min(1).optional(),
@@ -131,10 +135,13 @@ export const AgentAction = z
             'result.path is relative to the workspace and cannot leave it',
           )
           .default(DEFAULT_RESULT_PATH),
-        /** A JSON Schema file relative to agent.yaml, checked on top of the baseline `{status, summary}`. */
-        schema: z.string().min(1).optional(),
       })
       .prefault({}),
+    /**
+     * Checked on top of the baseline `{status, summary}`: an inline JSON Schema object, or a
+     * JSON Schema file relative to agent.yaml (`result.schema` is its older name).
+     */
+    output_schema: z.union([OutputSchemaFile, z.record(z.string(), z.unknown())]).optional(),
     post: z.array(PostGate).default([]),
   })
   .superRefine((a, ctx) => {
@@ -409,19 +416,6 @@ function abortReason(signal: AbortSignal): Error {
   return signal.reason instanceof Error ? signal.reason : new Error('cancelled');
 }
 
-function parseSchema(text: string, file: string): Record<string, unknown> {
-  let doc: unknown;
-  try {
-    doc = parseJsonText(text);
-  } catch (err) {
-    throw new NonRetryableError(`result.schema ${file}: ${errorMessage(err)}`);
-  }
-  if (doc === null || typeof doc !== 'object' || Array.isArray(doc)) {
-    throw new NonRetryableError(`result.schema ${file} must be a JSON Schema object`);
-  }
-  return doc as Record<string, unknown>;
-}
-
 /** How much of the previous attempt's error goes into a retry's prompt. */
 const PREVIOUS_ERROR_MAX = 2000;
 
@@ -466,7 +460,7 @@ async function runPostGates(
   ws.assertIntact();
   const scoped = withScope(ctx, { result });
   for (const [i, gate] of gates.entries()) {
-    const label = `post[${String(i)}] (${gate.shell.join(' ').slice(0, 80)})`;
+    const label = `post[${String(i)}] (${gate.cmd.join(' ').slice(0, 80)})`;
     if (gate.when !== undefined && !isJmesTruthy(evaluateExpr(gate.when, scoped.scope))) {
       ctx.log.info('agent.post_gate', { index: i, skipped: true });
       continue;
@@ -476,7 +470,7 @@ async function runPostGates(
       await runShell(
         {
           kind: 'shell',
-          cmd: gate.shell,
+          cmd: gate.cmd,
           cwd: ws.path,
           env: { ...gitNoProgramsEnv(), ...gate.env },
         },
@@ -499,7 +493,8 @@ async function runPostGates(
 }
 
 export async function runAgent(action: unknown, ctx: ActionContext): Promise<JsonValue> {
-  const cfg = AgentAction.parse(action);
+  // A run pinned by an older build may hold older field names.
+  const cfg = AgentAction.parse(currentAction(action));
   const agents = ctx.agents;
   if (agents === undefined) {
     throw new NonRetryableError(
@@ -523,9 +518,9 @@ export async function runAgent(action: unknown, ctx: ActionContext): Promise<Jso
   const maxUsd = caps.length === 0 ? undefined : Math.min(...caps);
   const system = cfg.system_file === undefined ? undefined : llm.readSystemFile(cfg.system_file);
   const schema =
-    cfg.result.schema === undefined
-      ? undefined
-      : parseSchema(llm.readSystemFile(cfg.result.schema), cfg.result.schema);
+    typeof cfg.output_schema === 'string'
+      ? readSchemaFile((f) => llm.readSystemFile(f), cfg.output_schema, { object: false })
+      : cfg.output_schema;
   const prompt = [
     system,
     ctx.renderText(cfg.prompt),

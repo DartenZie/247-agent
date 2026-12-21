@@ -90,4 +90,15 @@ describe('api server', () => {
     expect(await post('a'.repeat(1024))).toMatchObject({ status: 400 });
     expect(await post('a'.repeat(1025))).toMatchObject({ status: 413 });
   });
+
+  it('answers 400 for a body that is not JSON without quoting it', async () => {
+    const canary = 'sk-canary-in-the-body';
+    expect(await post(`{"token": ${canary}}`)).toEqual({
+      status: 400,
+      text: JSON.stringify({
+        error: 'invalid JSON body: JSON syntax error at line 1, column 11: unexpected token',
+      }),
+    });
+    expect(lines.join('\n')).not.toContain(canary);
+  });
 });

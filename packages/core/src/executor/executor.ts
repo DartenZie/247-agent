@@ -30,6 +30,7 @@ import {
 } from '../bus/matcher.js';
 import type { Clock } from '../clock.js';
 import { parseDuration } from '../config/duration.js';
+import { pinnedTask } from '../config/aliases.js';
 import { Retry, type EmitRuleConfig, type RetryConfig, type TaskConfig } from '../config/schema.js';
 import { errorMessage } from '../errors.js';
 import { isJmesTruthy } from '../expr/jmespath.js';
@@ -689,7 +690,8 @@ export class Executor {
       return undefined;
     }
     const config = this.store.runs.config(run.id);
-    return config === undefined ? task : compileTask(config as TaskConfig);
+    // Pinned by an older build, it may use older field names (`config/aliases.ts`).
+    return config === undefined ? task : compileTask(pinnedTask(config) as TaskConfig);
   }
 
   private retryFor(task: CompiledTask | undefined): RetryConfig {
@@ -1254,7 +1256,8 @@ export class Executor {
   private finishCancelled(run: RunRecord, log: Logger): void {
     const finishedAt = this.clock.now().toISOString();
     // Read before the pin is cleared below; a queued run has none yet.
-    const pinned = this.store.runs.config(run.id) as TaskConfig | undefined;
+    const stored = this.store.runs.config(run.id);
+    const pinned = stored === undefined ? undefined : (pinnedTask(stored) as TaskConfig);
     const origins = runOrigins(
       pinned ?? this.config().byName.get(run.task)?.config,
       this.waitOrigin(run, this.store.events.getById(run.event_id)),

@@ -11,7 +11,7 @@ One call to a classification-only model, typed answers with probabilities, no te
 | `model` | default `defaults.decide.model`, which defaults to `typesafe/jev-1.13`; `~typesafe/jev-latest` follows the newest Jev |
 | `state` | what is judged: a templated string, or an object/array whose strings are templated (keys never are); a whole-string `${event.payload}` injects the raw value |
 | `questions` | map of `[a-z][a-z0-9_]*` ids to typed questions (below); at least one; static, `${…}` is refused |
-| `budget` | `{ max_usd }` per run; the smaller of this and the task's `budget` applies |
+| `budget` | `{ max_usd }` per run; the smaller of this and the task's `budget` applies. Set this one, not the task's (see SKILL.md, Budgets) |
 
 ### Question types and answers
 

@@ -40,10 +40,11 @@ tasks:
         <email>
         ${event.payload.email.body}
         </email>
-      result: { path: RESULT.json, schema: schemas/site_change.json }
+      result: { path: RESULT.json }
+      output_schema: schemas/site_change.json
       post:
-        - shell: ["npm", "run", "build"]
-        - shell: ["git", "commit", "-am", "events: ${result.summary}"]
+        - cmd: ["npm", "run", "build"]
+        - cmd: ["git", "commit", "-am", "events: ${result.summary}"]
     emit:
       - type: site.change_blocked
         when: "result.status == 'blocked'"
@@ -224,8 +225,9 @@ workspace with at least:
   be done: missing information, out of scope, refused;
 - `summary`: one or two sentences for a human.
 
-`result.schema` names a JSON Schema file that adds your own fields, such as
-`files_changed`, `diff_stat` or `missing`, and is checked on top. The run's result is
+`output_schema` is a JSON Schema that adds your own fields, such as `files_changed`,
+`diff_stat` or `missing`, and is checked on top. Write it inline as a YAML object, or
+name a JSON file under the configuration directory. The run's result is
 the document itself.
 
 `done` runs the `post` gates. `blocked` skips them and the run still **succeeds**, so an
@@ -250,10 +252,10 @@ through the [`shell`](shell.md) runner, templated over the result:
 
 ```yaml
 post:
-  - shell: ["npm", "run", "build"]
-  - shell: ["npm", "test"]
+  - cmd: ["npm", "run", "build"]
+  - cmd: ["npm", "test"]
     when: "result.files_changed"
-  - shell: ["git", "commit", "-am", "site: ${result.summary}"]
+  - cmd: ["git", "commit", "-am", "site: ${result.summary}"]
     env: { GIT_AUTHOR_NAME: 247-agent }
 ```
 
@@ -282,9 +284,10 @@ Four hard stops cancel the session and fail the run without retry:
 
 - **`max_tool_calls`**: the number of tool calls in one run, including connector tools
   and any nudge turn. The default comes from `defaults.agent.max_tool_calls`, 40.
-- **`budget.max_usd`**: the cost cap for the run. The action's value, or
-  `defaults.agent.budget.max_usd` when the action has none, whichever is smaller than
-  the task's `budget`. The cost the agent reports is watched during the turn.
+- **`budget.max_usd`**: the cost cap for the run. The action's value replaces
+  `defaults.agent.budget.max_usd`; the smaller of that and the task's `budget` applies
+  (see [How budgets combine](../reference/task.md#how-budgets-combine)). The cost the agent reports is watched
+  during the turn.
 - **`budgets.daily_usd`** in `agent.yaml`: the session is cancelled once today's spend
   plus the cost the agent reported for the turn reaches the daily cap, with or without
   a `budget`.
@@ -346,5 +349,5 @@ reads a failed agent run step by step.
 | `system_file` | no | | a static file under the configuration directory, prepended to the prompt; no `${…}` |
 | `prompt` | yes | | the task; templated |
 | `result.path` | no | `RESULT.json` | where the agent writes its result, relative to the workspace, inside it |
-| `result.schema` | no | | a JSON Schema file under the configuration directory, checked on top of `status` and `summary` |
-| `post` | no | `[]` | gates after `done`: each `{ shell: [argv], env?, when? }` |
+| `output_schema` | no | | a JSON Schema, inline or as a file under the configuration directory, checked on top of `status` and `summary` |
+| `post` | no | `[]` | gates after `done`: each `{ cmd: [argv], env?, when? }` |

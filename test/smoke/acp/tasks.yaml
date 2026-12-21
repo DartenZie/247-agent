@@ -22,10 +22,11 @@ tasks:
       tools: [read, edit, search, execute]
       bash_allow: ['npm run check', 'git status', 'git diff', 'ls', 'cat', 'head', 'tail']
       system_file: prompts/list_editor.md
-      result: { path: RESULT.json, schema: schemas/change.json }
+      result: { path: RESULT.json }
+      output_schema: schemas/change.json
       post:
-        - shell: ['npm', 'run', 'check']
-        - shell: ['git', 'commit', '-am', 'items: ${result.summary}'] # identity: repo config
+        - cmd: ['npm', 'run', 'check']
+        - cmd: ['git', 'commit', '-am', 'items: ${result.summary}'] # identity: repo config
     emit:
       - type: smoke.done
         when: "result.status == 'done'"
@@ -48,9 +49,10 @@ tasks:
       tools: [read, edit, search, execute]
       bash_allow: ['npm run check', 'git status', 'git diff', 'ls', 'cat', 'head', 'tail']
       system_file: prompts/list_editor.md
-      result: { path: RESULT.json, schema: schemas/change.json }
+      result: { path: RESULT.json }
+      output_schema: schemas/change.json
       post:
-        - shell: ['npm', 'run', 'check']
+        - cmd: ['npm', 'run', 'check']
     emit:
       - type: smoke.blocked
         when: "result.status == 'blocked'"
@@ -75,7 +77,8 @@ tasks:
       tools: [other, execute, think, read, edit]
       mcp_servers: [{ connector: probe, ops: [stamp] }]
       max_tool_calls: 5
-      result: { path: RESULT.json, schema: schemas/stamp.json }
+      result: { path: RESULT.json }
+      output_schema: schemas/stamp.json
 
   # The model and effort of the session, set over ACP: run.mjs takes both from the agent's
   # `override:` and checks the `agent.config` log line against them.

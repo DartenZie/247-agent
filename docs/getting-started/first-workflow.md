@@ -143,7 +143,7 @@ tasks:
       kind: llm
       max_tokens: 256
       system_file: prompts/classify_email.md
-      input: |
+      prompt: |
         From: ${event.payload.from}
         Subject: ${event.payload.subject}
 
@@ -316,7 +316,7 @@ total since 2026-09-27T18:05:11.004Z: $0.0006
   - name: notify
     trigger:
       kind: event
-      type_any: ["task.*.failed", budget.exceeded]
+      type: ["task.*.failed", budget.exceeded]
     action:
       kind: connector
       connector: email

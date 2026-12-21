@@ -118,7 +118,7 @@ export const DecideDefaults = z
   .prefault({});
 export type DecideDefaultsConfig = z.infer<typeof DecideDefaults>;
 
-/** Per run (`budget:` on a task or an `llm`/`decide` action). The smaller of the two applies. */
+/** Per run (`budget:` on a task or an `llm`/`decide`/`agent` action). The smaller of the two applies. */
 export const Budget = z.strictObject({ max_usd: z.number().positive() });
 export type BudgetConfig = z.infer<typeof Budget>;
 

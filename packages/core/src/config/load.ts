@@ -5,6 +5,7 @@ import type { ZodError } from 'zod';
 
 import { errorMessage } from '../errors.js';
 import { parseYamlText } from '../parse-text.js';
+import { aliasWarning, tasksFileAliases, type AliasUse } from './aliases.js';
 import { loadManifestFile, type ConnectorConfig } from './connector.js';
 import { locateIssues } from './locate.js';
 import { TasksFile, type TaskConfig, type TasksFileConfig } from './schema.js';
@@ -27,6 +28,8 @@ export type LoadResult =
       config: TasksFileConfig;
       /** Adds `task` and `line` to issues found later in this file (`locateIssues`). */
       locate: (issues: readonly ConfigIssue[]) => ConfigIssue[];
+      /** One warning per older field name the file uses (`config/aliases.ts`), located. */
+      aliases: ConfigIssue[];
     }
   | { ok: false; file: string; issues: ConfigIssue[] };
 
@@ -56,10 +59,35 @@ export function parseTasks(text: string, file: string): LoadResult {
     return { ok: false, file, issues: [{ path: '', message: errorMessage(err) }] };
   }
   const result = TasksFile.safeParse(doc);
+  const uses = tasksFileAliases(doc);
   if (!result.success) {
-    return { ok: false, file, issues: locateIssues(text, issuesFromZod(result.error)) };
+    const issues = issuesFromZod(result.error).map((i) => ({
+      ...i,
+      path: asWritten(i.path, uses),
+    }));
+    return { ok: false, file, issues: locateIssues(text, issues) };
   }
-  return { ok: true, file, config: result.data, locate: (issues) => locateIssues(text, issues) };
+  const locate = (issues: readonly ConfigIssue[]): ConfigIssue[] => locateIssues(text, issues);
+  const aliases = uses.map((use) => ({
+    path: formatPath(use.path),
+    message: aliasWarning(use),
+  }));
+  return { ok: true, file, config: result.data, locate, aliases: locate(aliases) };
+}
+
+/**
+ * An issue path in the file as written: an issue inside a value given under an older name
+ * (`tasks[0].trigger.type[1]`, found after normalising) is reported at that name
+ * (`tasks[0].trigger.type_any[1]`), so its line is found and the path matches the text.
+ */
+function asWritten(path: string, uses: readonly AliasUse[]): string {
+  for (const use of uses) {
+    const now = formatPath(use.newPath);
+    if (path === now || path.startsWith(`${now}.`) || path.startsWith(`${now}[`)) {
+      return formatPath(use.path) + path.slice(now.length);
+    }
+  }
+  return path;
 }
 
 /** Reads and validates a tasks file. Never throws; a missing file is an issue. */

@@ -48,13 +48,18 @@ trigger: { kind: cron, schedule: "0 3 * * *", missed: run_once }
 
 The task then gets one `cron.tick` for the last missed tick, with `catch_up: true` in
 the payload, however many ticks it missed. `overlap` applies to this tick as to any
-other. The default, `missed: skip`, runs nothing. To be told about a skipped tick, give
-another task an event trigger on `cron.missed`. You can also run the task by hand with
-`oa run <task>`.
+other. The default, `missed: skip`, runs nothing. To be told about ticks missed while
+the daemon was stopped, give another task an event trigger on `cron.missed`. You can
+also run the task by hand with `oa run <task>`.
 
 The daemon counts missed ticks from the last tick it published, or from when it last
 loaded the task. On the first start after an upgrade, and for a task that is new to
 the daemon, nothing is reported.
+
+A daemon that keeps running but stalls, for example on an overloaded machine, does not
+miss ticks in this sense. The tick that was due runs late and keeps its own
+`scheduled_at`; the ticks whose times passed while it waited are skipped. They publish
+no `cron.tick` and no `cron.missed`, and `missed:` does not apply to them.
 
 ## `event`: when something happens
 
@@ -65,12 +70,13 @@ trigger:
   filter: "payload.from == 'editor@example.com'"
 ```
 
-One run starts per matching event. Give exactly one of `type` or `type_any`:
+One run starts per matching event. `type` takes one type or a list of them; any one
+matches:
 
 ```yaml
 trigger:
   kind: event
-  type_any: [task.publish_site.succeeded, "task.*.failed", budget.exceeded]
+  type: [task.publish_site.succeeded, "task.*.failed", budget.exceeded]
 ```
 
 An event type is dot-separated lowercase segments (`email.received`,
@@ -197,8 +203,7 @@ Each param:
 
 | Field | Required | Default | Meaning |
 |---|---|---|---|
-| `type` | one of the two | | an event type, with `*` for exactly one segment |
-| `type_any` | one of the two | | a list of such types; any match starts a run |
+| `type` | yes | | an event type, with `*` for exactly one segment, or a list of such types; any match starts a run |
 | `filter` | no | | JMESPath over the whole event; a truthy result starts the run |
 
 ### `manual`

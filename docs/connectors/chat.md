@@ -459,7 +459,7 @@ comes before its `chat.reply`.
 > A `chat.sent` event has no parent, so the daemon's limits on event chains do not see a
 > loop through it. A task triggered by `chat.*` that posts to the chat would start
 > itself again with every message it sends. Name the types a task needs, as in
-> `type_any: [chat.message, chat.reply]`. `oa validate agent.yaml` warns about a trigger
+> `type: [chat.message, chat.reply]`. `oa validate agent.yaml` warns about a trigger
 > whose wildcard matches `chat.sent` while a connector has `emit_sent: true`, whatever
 > its filter.
 
@@ -512,7 +512,7 @@ tasks:
           cmd: ["git", "push", "origin", "HEAD:main"]
 
   - name: notify
-    trigger: { kind: event, type_any: ["task.*.failed", budget.exceeded] }
+    trigger: { kind: event, type: ["task.*.failed", budget.exceeded] }
     action:
       kind: connector
       connector: chat

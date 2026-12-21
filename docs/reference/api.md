@@ -387,7 +387,7 @@ null`, also after a failed attempt.
 `description` is the task's [`description`](task.md#the-envelope), or `null`. `trigger`
 is `cron`, `event` or `manual`. `paused_at` is when the task was paused, or
 `null` when it runs normally. A cron task has `schedule` and `next_fire`. An event task
-has `types` (the types or patterns of `type` or `type_any`) and `filter`. The other
+has `types` (the types or patterns of its `type`) and `filter`. The other
 fields are `null`. `last_run` is the newest run, whatever its status, or `null`. `runs`
 counts the runs of the task that the database still holds, per status; retention
 deletes old ones.
