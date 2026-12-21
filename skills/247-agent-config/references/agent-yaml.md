@@ -41,7 +41,7 @@ log: { level: debug }
 ```
 
 Start with `node packages/core/dist/main.js --config ./agent.yaml`; on macOS keep the
-directory path short (socket paths are capped at 104 bytes).
+directory path short (a socket path may be at most 103 bytes on macOS, 107 on Linux).
 
 ## Providers for `llm` and `decide` actions
 

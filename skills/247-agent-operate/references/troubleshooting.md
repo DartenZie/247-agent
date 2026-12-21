@@ -5,7 +5,7 @@
 | `oa` cannot connect | Daemon not running, or a different socket path | `--socket`, or `OA_CORE_SOCKET` = `socket:` from `agent.yaml` resolved against its directory |
 | `oa` says `(EACCES): permission denied` | Your user may not open the socket (mode `0660`) | Add your user to the `247-agent` group and log in again, or run `oa` with `sudo` |
 | daemon refuses to start, socket in use | A live daemon owns the socket | Stop it first; a stale file from a dead one is replaced automatically |
-| socket path error on macOS | Path longer than 104 bytes | Use a short dir like `/tmp/247-agent` |
+| socket path error on macOS | Path longer than 103 bytes (107 on Linux) | Use a short dir like `/tmp/247-agent` |
 | cron task never runs | A run is still queued/running/waiting and `overlap: skip` | `GET /v1/runs?task=<name>`; wait, `oa runs cancel <id>` the stuck run, or `overlap: allow` |
 | a task starts no runs at all | It is paused (`task.skipped_paused` in the log) | `oa tasks ls`; `oa tasks resume <name>` |
 | cron task ran nothing while the daemon was down | Missed ticks are not replayed; each outage publishes `cron.missed` | `oa run <task>` once, or `missed: run_once` on the trigger |

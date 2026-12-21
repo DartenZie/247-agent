@@ -113,8 +113,8 @@ that module; the other modules and the scan still run. The last line is
 One run at a time per host: the container names and ports are global, so a run takes a
 lock (`$TMPDIR/oa-smoke-connectors.lock`) and a second one, from any checkout, exits 2
 naming the holder. If a run is killed outright (SIGKILL, a tool timeout), its daemon and
-servers keep running; the next run stops the daemon (`.state/daemon.pid`) and recreates
-the servers. The rig warns when the Node running it is not the major in `.node-version`.
+servers keep running; the next run stops the daemon (`.state/daemon.pid`), removes its
+socket directory and recreates the servers. The rig warns when the Node running it is not the major in `.node-version`.
 Don't run it next to `test:linux` on a small podman machine: together they can exhaust its
 memory.
 
@@ -134,11 +134,17 @@ calls `run`, which drives the tasks with `rig.call(task, payload)` (`oa run --ev
 --wait`), reads events with `rig.events(type)` and runs with `rig.runs(task)`, restarts a
 connector with `rig.restart(name)`, and records `rig.check`, `rig.succeeded` and
 `rig.failed`. A payload must carry exactly the declared fields: a missing one would render
-as null, which the op's schema rejects.
+as null, which the op's schema rejects. A module that listens on a Unix socket puts it in
+`rig.sockets`, not `rig.dir`.
 
 Everything the daemon writes stays in `.state/` (gitignored, recreated per run):
 `agent.yaml`, `tasks.yaml`, the database, `daemon.log`, and each connector's scratch
-directory (the ftp `sync` trees). With `--keep` the containers stay up for poking at by
+directory (the ftp `sync` trees). The Unix sockets are the exception: a socket path must
+fit in 103 bytes on macOS (107 on Linux), which `.state/` in a checkout deep in
+`.claude/worktrees/` overruns. The daemon's socket, the proxy directory beside it and the
+modules' sockets (`rig.sockets`) go to a fresh directory of the run's own,
+`$TMPDIR/oa-con-XXXXXX` (mode 0700), removed when the rig exits. If even `$TMPDIR` is too
+long, the rig exits 2 saying so: set `TMPDIR` to a shorter directory. With `--keep` the containers stay up for poking at by
 hand, and the run prints the `podman compose … down -v` that removes them.
 
 Adding a connector: a `test/smoke/smoke.mjs` in its directory, plus a

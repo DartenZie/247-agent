@@ -20,14 +20,28 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { stringify } from 'yaml';
 
-import { finish, hostLock, nodeWarning, reclaimDaemon, scanFiles } from '../lib.mjs';
+import {
+  CORE_SOCKET,
+  finish,
+  hostLock,
+  nodeWarning,
+  reclaimDaemon,
+  scanFiles,
+  socketDir,
+} from '../lib.mjs';
 
 const RIG = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(RIG, '../../..');
 const STATE = join(RIG, '.state');
-const SOCKET = join(STATE, 'core.sock');
 const LOG = join(STATE, 'daemon.log');
 const CONFIG = join(STATE, 'agent.yaml');
+/**
+ * The run's short directory for Unix sockets (`socketDir`): the daemon's, the proxies'
+ * beside it and a module's own (`rig.sockets`). Not under .state/, whose path in a deep
+ * checkout overruns the 103-byte limit on macOS.
+ */
+let SOCKETS;
+let SOCKET;
 const CORE = join(ROOT, 'packages/core/dist/main.js');
 const OA = join(ROOT, 'packages/cli/dist/main.js');
 /** Image pulls on the first run count against this, so it is generous. */
@@ -179,7 +193,10 @@ if (NODE_WARNING !== '') {
 }
 try {
   hostLock('oa-smoke-connectors', ROOT);
-  await reclaimDaemon(STATE, CONFIG, SOCKET, (l) => say(`smoke:connectors: ${l}`));
+  await reclaimDaemon(STATE, CONFIG, (l) => say(`smoke:connectors: ${l}`));
+  rmSync(STATE, { recursive: true, force: true });
+  SOCKETS = socketDir(STATE, 'oa-con-');
+  SOCKET = join(SOCKETS, CORE_SOCKET);
 } catch (err) {
   die(err.message);
 }
@@ -196,6 +213,13 @@ const secrets = {};
 const rig = {
   /** This connector's scratch directory under .state/ (fresh per run). */
   dir: undefined,
+  /**
+   * A short private directory for a Unix socket a module listens on (fresh per run, shared
+   * by every module, removed at exit): a path under `dir` can overrun the platform's limit.
+   */
+  get sockets() {
+    return SOCKETS;
+  },
   /** Adds a connector manifest to the daemon config. */
   connector(manifest) {
     manifests.push({ transport: 'stdio', restart: { base: '1s', max: '30s' }, ...manifest });
@@ -294,7 +318,6 @@ const rig = {
 
 // --- modules, servers, config ----------------------------------------------------------
 
-rmSync(STATE, { recursive: true, force: true });
 mkdirSync(STATE, { recursive: true });
 
 const modules = [];
