@@ -101,6 +101,42 @@ describe('CronScheduler', () => {
     );
   });
 
+  // A tick is never labelled with the time it was processed, and the boundary the process
+  // slept through is skipped whatever `missed` says: that setting acts only at startup.
+  it.each(['skip', 'run_once'])(
+    'labels a tick processed past the next boundary with its scheduled time, missed: %s (#105)',
+    (missed) => {
+      vi.setSystemTime(new Date('2026-09-19T11:59:30.000Z'));
+      const tasks = config([every('poll', '* * * * *', { tz: 'UTC', missed })]);
+      scheduler = new CronScheduler({ bus, log: env.log, cursors: env.store.cursors });
+      scheduler.start(tasks);
+      // The event loop is blocked: the timer due at 12:00:00 runs at 12:01:03.
+      vi.setSystemTime(new Date('2026-09-19T12:00:33.000Z'));
+      vi.advanceTimersByTime(30_000);
+      expect(Date.now()).toBe(Date.parse('2026-09-19T12:01:03.000Z'));
+      const ticks = () =>
+        env.store.events
+          .listAfter(0, 10)
+          .map((e) => ({ type: e.type, dedup_key: e.dedup_key, payload: e.payload }));
+      const tick = (iso: string) => ({
+        type: 'cron.tick',
+        dedup_key: `cron:poll:${iso}`,
+        payload: { task: 'poll', scheduled_at: iso },
+      });
+      expect(ticks()).toEqual([tick('2026-09-19T12:00:00.000Z')]);
+      expect(env.store.cursors.get('cron:poll')).toBe(Date.parse('2026-09-19T12:00:00.000Z'));
+
+      // No tick for 12:01, late or catch-up, and no cron.missed: the next is 12:02.
+      expect(scheduler.nextRun('poll')).toEqual(new Date('2026-09-19T12:02:00.000Z'));
+      vi.advanceTimersByTime(2 * 60_000);
+      expect(ticks()).toEqual([
+        tick('2026-09-19T12:00:00.000Z'),
+        tick('2026-09-19T12:02:00.000Z'),
+        tick('2026-09-19T12:03:00.000Z'),
+      ]);
+    },
+  );
+
   it('reload replaces changed schedules and stop leaves no timers', () => {
     scheduler.start(config([every('a', '* * * * *'), every('b', '0 * * * *')]));
     expect(scheduler.list().map((j) => j.task)).toEqual(['a', 'b']);
