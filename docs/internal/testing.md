@@ -17,6 +17,11 @@ diff needs from this ladder.
 | acp | `npm run smoke:acp -- <agent>` | the `agent` action on a real agent program |
 | ci | push the branch | the workflow itself, or Linux when no container engine works |
 
+The smoke rigs run from a checkout at any path, a worktree under `.claude/worktrees/`
+included: the daemon's socket and every other socket a run makes go to a short directory
+of the run's own under `$TMPDIR` (`socketDir` in `test/smoke/lib.mjs`), never under the
+checkout, whose path can overrun the 103-byte limit for a Unix socket path on macOS.
+
 Every rig ends with one line, `RESULT: PASS|FAIL|ERROR …`, and shares the exit codes
 in `test/smoke/lib.mjs`: 0 passed, 1 a check failed, 2 the rig could not start, 3 the
 environment (no engine, or every failure was a provider outage), 130 interrupted. A

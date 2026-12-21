@@ -31,7 +31,7 @@ export const ports = [];
 let socketPath;
 
 export function setup(rig) {
-  socketPath = join(rig.dir, 'http.sock');
+  socketPath = join(rig.sockets, 'webhook.sock');
   rig.secret('smoke_github_secret', GITHUB_SECRET);
   rig.secret('smoke_deploy_token', DEPLOY_TOKEN);
   rig.secret('smoke_gitlab_token', GITLAB_TOKEN);

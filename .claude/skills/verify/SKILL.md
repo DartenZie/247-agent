@@ -92,6 +92,7 @@ Where to look on failure:
 | a step killed (exit 137, OOM) | run the rungs one at a time; if it persists, tell the user that the podman machine needs more memory |
 | compose provider missing | `podman compose version`; installing `podman-compose` needs the user's go-ahead, otherwise use the ci rung |
 | `dist/` missing or stale (exit 2) | `npm run build` |
+| smoke rig exit 2 "the socket path … over the 103-byte limit" | the rigs run from any checkout, a worktree included, and put their sockets under `$TMPDIR`; this says `$TMPDIR` itself is too long. Rerun with a shorter one (`TMPDIR=/tmp npm run smoke:…`); never copy the checkout elsewhere |
 | claude-acp exit 2 "no working login" | the user has to run `claude /login`, the one step here that needs them. Run `opencode-acp` meanwhile |
 | "another … run holds the lock" | another checkout is running the rig. Wait for it, or stop the holder if its pid is one of your own stuck runs |
 | a warning that Node is not the `.node-version` major | the result still counts; say in the report which Node ran it |

@@ -1,10 +1,10 @@
 # The settings every smoke run shares (README.md). Not a complete agent.yaml: run.mjs adds
 # the tasks, the probe connector, the agent under test (agents/<name>.yaml) and its
 # pricing, and writes the result to .state/<name>/agent.yaml. Everything the daemon writes
-# stays under .state/ (gitignored); the database is shared by every agent and kept between
-# runs, so the daily cap below counts every smoke run of the day.
+# stays under .state/ (gitignored) except its socket, which run.mjs puts in a short temp
+# directory of the run's own; the database is shared by every agent and kept between runs,
+# so the daily cap below counts every smoke run of the day.
 db: .state/state.db
-socket: .state/core.sock
 workers: 2
 log: { level: debug }
 defaults:

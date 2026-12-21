@@ -27,13 +27,12 @@ import { fileURLToPath } from 'node:url';
 
 import { parse, stringify } from 'yaml';
 
-import { finish, nodeWarning, reclaimDaemon, scanFiles } from '../lib.mjs';
+import { CORE_SOCKET, finish, nodeWarning, reclaimDaemon, scanFiles, socketDir } from '../lib.mjs';
 
 const RIG = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(RIG, '../../..');
 const STATE = join(RIG, '.state');
 const REPO = join(STATE, 'repo');
-const SOCKET = join(STATE, 'core.sock');
 const LOG = join(STATE, 'daemon.log');
 const CORE = join(ROOT, 'packages/core/dist/main.js');
 const OA = join(ROOT, 'packages/cli/dist/main.js');
@@ -56,6 +55,9 @@ const die = (msg) => {
 };
 const readYaml = (file) => parse(readFileSync(file, 'utf8'));
 const expandHome = (p) => (p.startsWith('~/') ? join(homedir(), p.slice(2)) : p);
+
+/** The daemon's socket, in a short directory of this run's own (`socketDir`, below). */
+let SOCKET;
 
 /**
  * `oa <args>` against the rig's socket; returns stdout. Throws on a non-zero exit, except
@@ -184,24 +186,25 @@ if (NODE_WARNING !== '') {
 }
 try {
   // The config path is the one buildConfig writes for this agent.
-  await reclaimDaemon(STATE, join(STATE, AGENT, 'agent.yaml'), SOCKET, (l) =>
-    say(`smoke:acp: ${l}`),
-  );
+  await reclaimDaemon(STATE, join(STATE, AGENT, 'agent.yaml'), (l) => say(`smoke:acp: ${l}`));
+  // The daemon's socket and the proxy sockets beside it go to a short directory, not under
+  // .state/: a Unix socket path must fit in 103 bytes on macOS, which a checkout deep in
+  // .claude/worktrees/ overruns. Removed when the rig exits.
+  SOCKET = join(socketDir(STATE, 'oa-acp-'), CORE_SOCKET);
 } catch (err) {
   die(err.message);
 }
 
-// Workspaces live in a short temp directory, not under .state/: the tool bridge's socket
-// (<work_dir>/.mcp/<id>.sock) must fit in 103 bytes on macOS, which a checkout deep in
-// .claude/worktrees/ overruns. Its real path, since agents report resolved paths.
+// Workspaces live in a short temp directory too, for the same reason: the tool bridge's
+// socket is <work_dir>/.mcp/<id>.sock. Its real path, since agents report resolved paths.
 const WORK = realpathSync(mkdtempSync(join(tmpdir(), 'oa-acp-')));
 
 // --- the daemon config for this agent --------------------------------------------------
 
 /**
- * .state/<agent>/agent.yaml and tasks.yaml: agent.base.yaml with absolute paths, the probe
- * and the agent as connectors (the agent named after its profile, so `oa cost --by
- * provider` tells agents apart), tasks.yaml with the profile's `tasks:` fields and
+ * .state/<agent>/agent.yaml and tasks.yaml: agent.base.yaml with absolute paths and this
+ * run's socket, the probe and the agent as connectors (the agent named after its profile,
+ * so `oa cost --by provider` tells agents apart), tasks.yaml with the profile's `tasks:` fields and
  * smoke_override's model and effort filled in, and copies of prompts/ and schemas/ (a
  * task's files must sit under the config's directory). A connector inherits only a
  * minimal environment (`PATH`, `HOME`, …), so what it needs from this run goes into its
@@ -228,7 +231,7 @@ function buildConfig(stamp) {
   const config = {
     ...base,
     db: resolve(RIG, base.db),
-    socket: resolve(RIG, base.socket),
+    socket: SOCKET,
     tasks: 'tasks.yaml',
     connectors: [
       { ...probe, cwd: RIG, env: { SMOKE_PROBE_STAMP: stamp } },

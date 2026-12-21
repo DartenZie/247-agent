@@ -29,9 +29,14 @@ fields set on every task (`model`, `unasked_execute`), the model and effort of
 daemon config from `agent.base.yaml`, `tasks.yaml`, `probe.yaml` and the profile into
 `.state/<name>/`, validates it, recreates `.state/repo` from `repo/` (a sorted word list
 and its `npm run check`), starts the daemon, waits for the agent and `probe` connectors,
-then runs the tasks. Workspaces go to a fresh temp directory (its real path), not
-under `.state/`: the tool bridge's socket, `<work_dir>/.mcp/<id>.sock`, must fit in 103
-bytes on macOS, which a checkout deep in `.claude/worktrees/` would overrun.
+then runs the tasks. The rig runs from a checkout at any path, a worktree deep in
+`.claude/worktrees/` included: a Unix socket path must fit in 103 bytes on macOS (107 on
+Linux), so nothing with a socket in it lives under `.state/`. The daemon's socket, and the
+`<socket>.net/` directory of proxy sockets beside it, go to a fresh directory of the run's
+own, `$TMPDIR/oa-acp-XXXXXX` (mode 0700), removed when the rig exits; workspaces go to
+another fresh temp directory (its real path), since the tool bridge's socket is
+`<work_dir>/.mcp/<id>.sock`. If even `$TMPDIR` is too long for the longest of those paths,
+the rig exits 2 saying so: set `TMPDIR` to a shorter directory.
 
 Before the daemon starts, a profile with `login.status` asks the agent's CLI whether the
 login works (`claude auth status --json` for claude-acp; skipped when `claude` is not
@@ -69,7 +74,8 @@ The last line is `RESULT: PASS|FAIL|ERROR smoke:acp: …`. Exit codes:
 | 130  | interrupted; the daemon was stopped |
 
 If a run is killed outright (SIGKILL, a tool timeout), its daemon keeps running; the next
-run finds it by `.state/daemon.pid` and stops it. The rig warns when the Node running it is
+run finds it by `.state/daemon.pid`, stops it and removes the socket directory that run
+recorded in `.state/socket-dir`. The rig warns when the Node running it is
 not the major in `.node-version`.
 
 Caps: $0.50 per run (`defaults.agent.budget`) and $3 per day (`budgets.daily_usd`), for
