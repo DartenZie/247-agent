@@ -411,6 +411,29 @@ describe('sandbox in a manifest', () => {
     ]);
   });
 
+  it('takes allow_private beside allow and refuses an address there', () => {
+    const ok = parseManifest(
+      {
+        ...ACP,
+        sandbox: { backend: 'bwrap', network: { allow_private: ['gitea.internal:*'] } },
+      },
+      '/x/c.yaml',
+    );
+    expect(ok.ok && ok.config.sandbox).toMatchObject({
+      network: { allow: [], allow_private: ['gitea.internal:*'] },
+    });
+    expect(
+      issues({
+        ...ACP,
+        sandbox: { backend: 'bwrap', network: { allow_private: ['10.0.0.5:8080'] } },
+      }),
+    ).toEqual([
+      expect.stringMatching(
+        /^sandbox\.network\.allow_private\[0\]: "10\.0\.0\.5:8080" is an address.*put it in network\.allow$/,
+      ),
+    ]);
+  });
+
   it('is refused on connectors that need the core socket, unless it is none', () => {
     for (const transport of ['stdio', 'none']) {
       expect(issues({ name: 'c', exec: ['x'], transport, sandbox: 'bwrap' })).toEqual([

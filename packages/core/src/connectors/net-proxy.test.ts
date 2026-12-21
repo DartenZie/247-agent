@@ -20,30 +20,51 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { buildSandboxArgv, Sandbox, sandboxHost } from '../actions/sandbox.js';
 import { createLogger } from '../log.js';
 import {
+  addressClass,
+  guardLookup,
   isNonPublicAddress,
   openNetProxy,
-  publicOnly,
   type NetProxy,
   type NetProxyOptions,
   type NetProxyResult,
 } from './net-proxy.js';
 
-/** Test names, all on this machine: nothing here touches the network. */
-const HOSTS: Record<string, string> = {
-  'api.test': '127.0.0.1',
-  'www.wild.test': '127.0.0.1',
+/**
+ * Test names and their records. Nothing here touches the network: a name the proxy may
+ * connect to resolves to this machine's loopback, and the others are refused before any
+ * connection is made.
+ */
+const HOSTS: Record<string, string[]> = {
+  'api.test': ['127.0.0.1'],
+  'www.wild.test': ['127.0.0.1'],
+  'loop.test': ['127.0.0.1'],
+  'ten.test': ['10.1.2.3'],
+  'meta.test': ['169.254.169.254'],
+  'six.test': ['::1'],
+  'mapped.test': ['::ffff:10.0.0.1'],
+  'mixed.test': ['169.254.169.254', '127.0.0.1'],
+  'private-pair.test': ['10.0.0.1', '127.0.0.1'],
 };
 
+let lookups: string[];
+
+const family = (address: string): number => (address.includes(':') ? 6 : 4);
+
 const lookup: LookupFunction = (hostname, options, callback) => {
-  const address = HOSTS[hostname];
-  if (address === undefined) {
+  lookups.push(hostname);
+  const addresses = HOSTS[hostname];
+  if (addresses === undefined) {
     const err: NodeJS.ErrnoException = new Error(`getaddrinfo ENOTFOUND ${hostname}`);
     err.code = 'ENOTFOUND';
     callback(err, '');
   } else if (options.all === true) {
-    callback(null, [{ address, family: 4 }]);
+    callback(
+      null,
+      addresses.map((address) => ({ address, family: family(address) })),
+    );
   } else {
-    callback(null, address, 4);
+    const first = addresses[0] ?? '';
+    callback(null, first, family(first));
   }
 };
 
@@ -66,6 +87,7 @@ beforeEach(async () => {
   socket = join(dir, 'proxy.sock');
   lines = [];
   results = [];
+  lookups = [];
   // The origin echoes what reached it, so a test sees what the proxy forwarded.
   origin = createHttpServer((req, res) => {
     let body = '';
@@ -186,7 +208,8 @@ describe('openNetProxy', () => {
   });
 
   it('tunnels CONNECT to an allowed host and port, bytes untouched both ways', async () => {
-    await open([`api.test:${String(port)}`]);
+    // The test origin is on loopback, so its name is listed under allow_private.
+    await open([], { allowPrivate: [`api.test:${String(port)}`] });
     const t = await tunnel(`api.test:${String(port)}`);
     expect(t.status).toBe(200);
     const text = await over(t.sock, '/v1/messages?x=1');
@@ -230,18 +253,105 @@ describe('openNetProxy', () => {
     expect(logged('sandbox.net_denied')[0]).toMatchObject({
       level: 'warn',
       host: 'www.wild.test',
-      reason: expect.stringContaining('which a wildcard entry does not reach') as string,
+      reason: expect.stringContaining('network.allow_private') as string,
     });
   });
 
-  it('lets an entry that names the host or the address reach this machine', async () => {
-    await open([`127.0.0.1:${String(port)}`, `www.wild.test:${String(port)}`, '*.wild.test:*']);
+  it('keeps an exact name under allow away from loopback, private and link-local addresses', async () => {
+    const p = String(port);
+    await open(['loop.test:*', 'ten.test:*', 'meta.test:*', 'six.test:*', 'mapped.test:*']);
+    const refused: [string, string, boolean][] = [
+      ['loop.test', '127.0.0.1', true],
+      ['ten.test', '10.1.2.3', true],
+      ['six.test', '::1', true],
+      // No list reaches these through a name, so the answer does not point at one.
+      ['meta.test', '169.254.169.254', false],
+      ['mapped.test', '::ffff:10.0.0.1', false],
+    ];
+    for (const [host, address, hint] of refused) {
+      const t = await tunnel(`${host}:${p}`);
+      expect(t.status, host).toBe(403);
+      expect(t.body, host).toContain(`${host} resolves to ${address}`);
+      expect(t.body.includes('network.allow_private'), host).toBe(hint);
+    }
+    const plain = await send('GET', `http://ten.test:${p}/x`);
+    expect(plain.status).toBe(403);
+    expect(plain.body).toBe(
+      '247-agent: ten.test resolves to 10.1.2.3, a loopback or private address, which a name under network.allow does not reach: list the name under network.allow_private\n',
+    );
+    expect(results).toEqual(['denied', 'denied', 'denied', 'denied', 'denied', 'denied']);
+    expect(logged('sandbox.net_denied')[0]).toMatchObject({
+      level: 'warn',
+      host: 'loop.test',
+      port,
+      reason:
+        'loop.test resolves to 127.0.0.1, a loopback or private address, which a name under network.allow does not reach: list the name under network.allow_private',
+    });
+    expect(logged('sandbox.net_denied')[3]).toMatchObject({
+      reason:
+        'meta.test resolves to 169.254.169.254, a link-local address, which no name in the allowlist reaches',
+    });
+  });
+
+  it('lets a name under allow_private reach loopback and private addresses, never link-local', async () => {
+    const p = String(port);
+    await open([], {
+      allowPrivate: ['loop.test:*', 'six.test:*', 'meta.test:*', 'mapped.test:*', 'mixed.test:*'],
+    });
+    expect((await tunnel(`loop.test:${p}`)).status).toBe(200);
+    expect((await send('GET', `http://loop.test:${p}/x`)).status).toBe(200);
+    // Admitted: nothing listens on ::1 at that port, so it fails, but it is not refused.
+    expect((await tunnel(`six.test:${p}`)).status).toBe(502);
+    const meta = await tunnel(`meta.test:${p}`);
+    expect(meta.status).toBe(403);
+    expect(meta.body).toContain('meta.test resolves to 169.254.169.254, a link-local address');
+    const mapped = await tunnel(`mapped.test:${p}`);
+    expect(mapped.status).toBe(403);
+    expect(mapped.body).toContain('mapped.test resolves to ::ffff:10.0.0.1, a non-public address');
+    // Of a mixed record set, only the addresses the entry may reach are connected to.
+    expect((await tunnel(`mixed.test:${p}`)).status).toBe(200);
+    expect(results).toEqual(['allowed', 'allowed', 'failed', 'denied', 'denied', 'allowed']);
+  });
+
+  it('lets a wildcard under allow_private reach private addresses, and admits the name by itself', async () => {
+    const p = String(port);
+    await open([`www.wild.test:${p}`], { allowPrivate: ['*.wild.test:*'] });
+    // The exact entry under allow lets the name through; the wildcard under allow_private
+    // covers it too, and that is what lets it resolve to loopback.
+    expect((await tunnel(`www.wild.test:${p}`)).status).toBe(200);
+    expect((await tunnel(`other.wild.test:${p}`)).status).toBe(502);
+    expect((await tunnel(`127.0.0.1:${p}`)).status).toBe(403);
+    expect(logged('sandbox.net_proxy')).toEqual([
+      expect.objectContaining({ allow: `www.wild.test:${p}`, allow_private: '*.wild.test:*' }),
+    ]);
+  });
+
+  it('refuses a name whose records are all out of reach, naming the private one first', async () => {
+    await open([`private-pair.test:${String(port)}`, `mixed.test:${String(port)}`]);
+    const pair = await tunnel(`private-pair.test:${String(port)}`);
+    expect(pair.status).toBe(403);
+    expect(pair.body).toContain('private-pair.test resolves to 10.0.0.1');
+    const mixed = await tunnel(`mixed.test:${String(port)}`);
+    expect(mixed.status).toBe(403);
+    // The link-local record comes first, but the fix is for the loopback one.
+    expect(mixed.body).toContain('mixed.test resolves to 127.0.0.1');
+    expect(mixed.body).toContain('network.allow_private');
+  });
+
+  it('resolves a name once and connects to the address it checked', async () => {
+    await open([], { allowPrivate: [`loop.test:${String(port)}`] });
+    expect((await tunnel(`loop.test:${String(port)}`)).status).toBe(200);
+    expect(lookups).toEqual(['loop.test']);
+  });
+
+  it('lets an address entry under allow reach this machine, as it always has', async () => {
+    await open([`127.0.0.1:${String(port)}`], { allowPrivate: ['*.wild.test:*'] });
     expect((await tunnel(`127.0.0.1:${String(port)}`)).status).toBe(200);
-    expect((await tunnel(`www.wild.test:${String(port)}`)).status).toBe(200);
+    expect(lookups).toEqual([]);
   });
 
   it('answers 502 when an allowed host cannot be reached or resolved', async () => {
-    await open(['api.test:1', 'gone.test']);
+    await open(['gone.test'], { allowPrivate: ['api.test:1'] });
     const refused = await tunnel('api.test:1');
     expect(refused.status).toBe(502);
     expect(refused.body).toContain('cannot reach api.test:1');
@@ -253,7 +363,7 @@ describe('openNetProxy', () => {
   });
 
   it('forwards a plain http request in origin form, without the hop-by-hop headers', async () => {
-    await open([`api.test:${String(port)}`]);
+    await open([], { allowPrivate: [`api.test:${String(port)}`] });
     const res = await send(
       'POST',
       `http://api.test:${String(port)}/submit?a=1`,
@@ -371,7 +481,7 @@ describe('openNetProxy', () => {
 
   it('closes a connection past its limit unanswered, and takes one again when there is room', async () => {
     const target = `api.test:${String(port)}`;
-    await open([target], { maxConnections: 2 });
+    await open([], { allowPrivate: [target], maxConnections: 2 });
     const held = [await tunnel(target), await tunnel(target)];
     await expect(tunnel(target)).rejects.toThrow();
     await expect(send('GET', `http://${target}/x`)).rejects.toThrow();
@@ -394,7 +504,7 @@ describe('openNetProxy', () => {
   });
 
   it('drops open tunnels when it closes', async () => {
-    const p = await open([`api.test:${String(port)}`]);
+    const p = await open([], { allowPrivate: [`api.test:${String(port)}`] });
     const t = await tunnel(`api.test:${String(port)}`);
     const gone = new Promise((r) => t.sock.on('close', r));
     await p.close();
@@ -416,7 +526,7 @@ describe('behind real bubblewrap', () => {
   it.skipIf(!hasBwrap)(
     'a sandbox with no network of its own reaches an allowed host through the proxy, nothing else',
     async () => {
-      await open([`api.test:${String(port)}`]);
+      await open([], { allowPrivate: [`api.test:${String(port)}`] });
       const work = join(dir, 'work');
       mkdirSync(work);
       const script = `
@@ -506,11 +616,65 @@ describe('isNonPublicAddress', () => {
   });
 });
 
-describe('publicOnly', () => {
+describe('addressClass', () => {
+  it('admits exactly loopback, RFC 1918, CGNAT and unique-local addresses as private', () => {
+    for (const a of [
+      '127.0.0.1',
+      '127.255.0.9',
+      '10.1.2.3',
+      '172.16.0.1',
+      '172.31.255.255',
+      '192.168.1.1',
+      '100.64.0.1',
+      '100.127.255.255',
+      '::1',
+      'fc00::1',
+      'fd12:3456::1',
+    ]) {
+      expect(addressClass(a), a).toBe('private');
+    }
+  });
+
+  it('keeps link-local apart, and refuses every other non-public class', () => {
+    for (const a of [
+      '169.254.169.254',
+      '169.254.0.1',
+      'fe80::1',
+      'fe80::a9fe:a9fe',
+      '::ffff:169.254.169.254',
+    ]) {
+      expect(addressClass(a), a).toBe('link-local');
+    }
+    for (const a of [
+      '0.0.0.0',
+      '224.0.0.1',
+      '255.255.255.255',
+      '192.0.0.8',
+      '198.18.0.1',
+      '::',
+      'ff02::1',
+      'fec0::1',
+      // IPv4-mapped and NAT64 forms of a private address are not the address itself.
+      '::ffff:127.0.0.1',
+      '::ffff:10.0.0.1',
+      '64:ff9b::10.0.0.5',
+      '64:ff9b::7f00:1',
+      '2002:a00:5::1',
+      '2001:0:4136:e378:8000:63bf:3fff:fdd2',
+    ]) {
+      expect(addressClass(a), a).toBe('refused');
+    }
+    for (const a of ['8.8.8.8', '172.32.0.1', '2606:4700:4700::1111', '::ffff:8.8.8.8']) {
+      expect(addressClass(a), a).toBe('public');
+    }
+  });
+});
+
+describe('guardLookup', () => {
   const resolve =
     (addresses: string[]): LookupFunction =>
     (_host, options, callback) => {
-      const all = addresses.map((address) => ({ address, family: address.includes(':') ? 6 : 4 }));
+      const all = addresses.map((address) => ({ address, family: family(address) }));
       if (options.all === true) {
         callback(null, all);
       } else {
@@ -520,9 +684,10 @@ describe('publicOnly', () => {
   const run = (
     addresses: string[],
     all: boolean,
+    admitPrivate = false,
   ): Promise<{ err: Error | null; address: unknown }> =>
     new Promise((done) => {
-      publicOnly(resolve(addresses))('x.test', { all }, (err, address) => {
+      guardLookup(resolve(addresses), admitPrivate)('x.test', { all }, (err, address) => {
         done({ err, address });
       });
     });
@@ -535,12 +700,41 @@ describe('publicOnly', () => {
     });
   });
 
-  it('fails the lookup when nothing public is left', async () => {
-    expect((await run(['127.0.0.1'], false)).err?.message).toContain(
-      'x.test resolves to 127.0.0.1',
+  it('fails the lookup when nothing public is left, and says where a private name goes', async () => {
+    const one = (await run(['127.0.0.1'], false)).err?.message;
+    expect(one).toBe(
+      'x.test resolves to 127.0.0.1, a loopback or private address, which a name under network.allow does not reach: list the name under network.allow_private',
     );
-    expect((await run(['10.0.0.1', '::1'], true)).err?.message).toContain(
-      'x.test resolves to 10.0.0.1',
+    expect((await run(['169.254.169.254', '10.0.0.1', '::1'], true)).err?.message).toContain(
+      'x.test resolves to 10.0.0.1, a loopback or private address',
+    );
+    expect((await run(['169.254.169.254'], true)).err?.message).toBe(
+      'x.test resolves to 169.254.169.254, a link-local address, which no name in the allowlist reaches',
+    );
+  });
+
+  it('with private admitted, keeps loopback and private addresses and still drops link-local', async () => {
+    expect(
+      await run(
+        ['169.254.169.254', '10.0.0.1', '8.8.8.8', '::ffff:10.0.0.1', 'fd00::1', '::1', 'fe80::1'],
+        true,
+        true,
+      ),
+    ).toEqual({
+      err: null,
+      address: [
+        { address: '10.0.0.1', family: 4 },
+        { address: '8.8.8.8', family: 4 },
+        { address: 'fd00::1', family: 6 },
+        { address: '::1', family: 6 },
+      ],
+    });
+    expect(await run(['10.0.0.1'], false, true)).toEqual({ err: null, address: '10.0.0.1' });
+    expect((await run(['169.254.169.254', 'fe80::1'], true, true)).err?.message).toBe(
+      'x.test resolves to 169.254.169.254, a link-local address, which no name in the allowlist reaches',
+    );
+    expect((await run(['::ffff:127.0.0.1'], false, true)).err?.message).toBe(
+      'x.test resolves to ::ffff:127.0.0.1, a non-public address, which no name in the allowlist reaches',
     );
   });
 });

@@ -99,8 +99,9 @@ not on a built-in or an `acp`; `socket` only with `managed_by: systemd` and `std
 `api_key` exactly one secret reference, `headers` and manifest `config`/`env` using
 only `${secrets.<name>}` and `${env.<VAR>}`, `batches.poll` within 1s..1h, `retention`
 durations with `runs` and `ledger` at least 1d and `ledger` not outliving `runs`,
-`pricing` entries for unknown models carrying `input` and `output`, `network.allow`
-entries as `host[:port]`, `network` needing `backend: bwrap` and no `--share-net`.
+`pricing` entries for unknown models carrying `input` and `output`, `network.allow` and
+`network.allow_private` entries as `host[:port]` (no IP address under `allow_private`),
+`network` needing `backend: bwrap` and no `--share-net`.
 
 **Load** (`config/load.ts`): unreadable file or directory, YAML syntax, no tasks file, duplicate
 task or connector names across files, a poller's target connector and op.
@@ -150,9 +151,10 @@ task or connector names across files, a poller's target connector and op.
   `<socket>.net` proxy directory, `agent.yaml`, a `file` backend's secrets file); a
   sandboxed acp manifest's `cwd` is visible inside the sandbox; every `git-worktree`
   `repo` of an `agent` task on a sandboxed connector is inside that sandbox's binds.
-  Paths are compared with symlinks resolved on both sides. A non-empty
-  `sandbox.network.allow` also needs the longest proxy socket (`netProxySocket` in
-  `<socket>.net`) to fit `MAX_SOCKET_PATH`, or the issue asks for a shorter `socket`.
+  Paths are compared with symlinks resolved on both sides. A network allowlist with an
+  entry in `allow` or `allow_private` also needs the longest proxy socket
+  (`netProxySocket` in `<socket>.net`) to fit `MAX_SOCKET_PATH`, or the issue asks for a
+  shorter `socket`.
 
 **`check.ts`**: `pricing` is resolved and reported at `pricing.<model>`; the summary
 lines name the tasks files and manifests an `agent.yaml` pulls in.
@@ -291,7 +293,10 @@ or makes look harmless; every rule below serves that.
   through the daemon's pattern matching, a sandbox fact by `sandbox: none`. A `post` gate
   added, changed or removed is widened: it runs unsandboxed over what the agent wrote,
   and a removed one is a lost check. An agent step moved to another connector is one
-  line, widened when `compareSandbox` of the two manifests widens. New or looser
+  line, widened when `compareSandbox` of the two manifests widens. In `compareSandbox` an
+  entry added to `network.allow` or `network.allow_private` widens and a removed one
+  narrows; an entry moved from `allow` to `allow_private` widens (its name now reaches
+  private addresses) and one moved back only narrows. New or looser
   `trigger.params` of a task chat can start are widened. Limits and the task's budget,
   timeout and retries are caps. A new task or step is shown in full.
 - **The floor** (`diffLeaves`, `floorLines`). After the lines above, every changed leaf of

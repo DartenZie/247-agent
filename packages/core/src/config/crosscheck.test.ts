@@ -546,6 +546,15 @@ describe('checkSandboxes', () => {
       checkSandboxes([], sctx({ manifests: [manifest({ sandbox: 'bwrap' })], netProxyDir: deep }))
         .manifests,
     ).toEqual([]);
+    // allow_private alone opens a proxy too.
+    const privateOnly = manifest({
+      sandbox: { backend: 'bwrap', network: { allow_private: ['gitea.internal:*'] } },
+    });
+    expect(
+      checkSandboxes([], sctx({ manifests: [privateOnly], netProxyDir: deep })).manifests,
+    ).toEqual([
+      expect.objectContaining({ issues: [expect.objectContaining({ path: 'sandbox.network' })] }),
+    ]);
   });
 
   it('reports a repo outside every bind, on the action or the default connector', () => {

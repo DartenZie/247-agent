@@ -78,7 +78,9 @@ const ManifestFields = z.strictObject({
    * and socket out of reach, other processes invisible. Repositories that `git-worktree`
    * workspaces come from go in `ro_binds`. `network: { allow: [host[:port], …] }` takes the
    * host's network away and lets the program reach only those hosts, through the core's
-   * filtering proxy (`[]`: none at all). Default `none`: the program runs as the daemon.
+   * filtering proxy; `allow_private` lists names that may also resolve to a loopback or
+   * private address (both empty: none at all). Default `none`: the program runs as the
+   * daemon.
    */
   sandbox: AgentSandbox.optional(),
   /**
