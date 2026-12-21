@@ -30,7 +30,10 @@ These hold in every language, and the daemon relies on them:
   `GET` and `PUT /v1/state/<your name>/<key>` on the daemon's socket. Expect to be
   restarted at any time.
 - **Log to standard error.** The daemon records it as `connector.output`: up to 2000
-  characters of a line and 100 lines in 10 seconds; it drops the rest. With
+  characters of a line and 100 lines in 10 seconds; it drops the rest. It replaces the
+  values of your secrets and environment variables in each line
+  ([lifecycle](index.md#lifecycle)), but not a value you encode or split across lines:
+  never print a credential. With
   `transport: stdio`, standard output is the protocol channel and a stray print breaks it.
 - **Return JSON-serialisable results** from ops. Throw, or return an MCP error, to signal
   an op failure; the calling run fails without retry, on purpose. Mark the failure

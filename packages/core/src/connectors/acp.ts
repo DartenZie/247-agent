@@ -30,7 +30,8 @@ import { execa } from 'execa';
 import type { ProcessLost } from '../actions/types.js';
 import { errorMessage } from '../errors.js';
 import type { Logger } from '../log.js';
-import { type OutputLimiter, pipeLines } from './output.js';
+import { redactError } from '../secrets/redact.js';
+import { type LastLines, type OutputLimiter, pipeLines, type Redactions } from './output.js';
 import { exitOf, killGroup, releasePipes, sweepGroupAfter } from '../process-group.js';
 import {
   PERMISSION_CANCELLED,
@@ -57,6 +58,13 @@ export interface AcpSpawnOptions {
   log: Logger;
   /** Bounds the stderr lines logged (a fresh one per spawn when absent). */
   outputLimiter?: OutputLimiter | undefined;
+  /** Gets each stderr line logged, for the error of a start that fails (#358). */
+  stderrTail?: LastLines | undefined;
+  /**
+   * What no logged stderr line (#372) and no error that quotes the agent (#375) may show
+   * (`connectorRedactions`).
+   */
+  redactions?: Redactions | undefined;
   /** Reported to the agent as `clientInfo.version`. */
   version?: string | undefined;
   /** How long `initialize` may take before the spawn counts as failed. */
@@ -220,11 +228,21 @@ export class AgentGoneError extends Error implements ProcessLost {
   }
 }
 
-/** `err` as an `AgentGoneError` when the connection has closed, else as it is. */
-function goneOr(conn: ClientConnection, connector: string, err: unknown): unknown {
-  return conn.signal.aborted && !(err instanceof AgentGoneError)
-    ? new AgentGoneError(connector, err)
-    : err;
+/**
+ * `err`, which may quote the agent (a JSON-RPC error it answered with), with the values of
+ * `redactions` replaced (#375), as an `AgentGoneError` when the connection has closed, else
+ * as it is.
+ */
+function goneOr(
+  conn: ClientConnection,
+  connector: string,
+  err: unknown,
+  redactions: Redactions,
+): unknown {
+  const said = redactError(err, redactions);
+  return conn.signal.aborted && !(said instanceof AgentGoneError)
+    ? new AgentGoneError(connector, said)
+    : said;
 }
 
 class AcpSession implements AgentSession {
@@ -237,6 +255,7 @@ class AcpSession implements AgentSession {
     private readonly active: ActiveSession,
     private readonly unregister: () => void,
     private readonly connector: string,
+    private readonly redactions: Redactions,
   ) {
     this.sessionId = active.sessionId;
     this.configOptions = normaliseConfigOptions(active.newSessionResponse.configOptions);
@@ -253,7 +272,7 @@ class AcpSession implements AgentSession {
         value,
       })
       .catch((err: unknown) => {
-        throw goneOr(this.conn, this.connector, err);
+        throw goneOr(this.conn, this.connector, err, this.redactions);
       });
     this.configOptions = normaliseConfigOptions(res.configOptions);
     return this.configOptions;
@@ -262,7 +281,7 @@ class AcpSession implements AgentSession {
   /** Why the update queue failed: as it is for a session we closed, else `goneOr`. */
   private failure(err: unknown): unknown {
     // Not a session we closed: that disposes the queue, which ends the generator.
-    return this.closed ? err : goneOr(this.conn, this.connector, err);
+    return this.closed ? err : goneOr(this.conn, this.connector, err, this.redactions);
   }
 
   async *prompt(text: string): AsyncGenerator<AgentUpdate, AgentStop, undefined> {
@@ -323,6 +342,8 @@ export class AcpAgent {
     private readonly sessions: Map<string, Registered>,
     private readonly terminate: (signal: NodeJS.Signals) => void,
     private readonly name: string,
+    /** What an error that quotes the agent must not show (`AcpSpawnOptions.redactions`). */
+    private readonly redactions: Redactions,
   ) {}
 
   static async spawn(opts: AcpSpawnOptions): Promise<AcpAgent> {
@@ -362,7 +383,11 @@ export class AcpAgent {
       Readable.toWeb(child.stdout) as ReadableStream<Uint8Array>,
     );
     const conn = app.connect(stream);
-    void pipeLines(child.stderr, 'stderr', opts.log, opts.outputLimiter);
+    void pipeLines(child.stderr, 'stderr', opts.log, {
+      limiter: opts.outputLimiter,
+      tail: opts.stderrTail,
+      redactions: opts.redactions,
+    });
     // On the exit, not execa's result, which waits for pipes a helper can hold (#198).
     const exited = sweepGroupAfter(child.pid, exitOf(child)).then(async () => {
       await releasePipes(child); // even from a helper outside the group (#200)
@@ -418,7 +443,16 @@ export class AcpAgent {
         agent_version: info.version ?? null,
         auth_methods: (init.authMethods ?? []).map((m) => m.id).join(','),
       });
-      return new AcpAgent(child.pid, exited, info, conn, sessions, kill, opts.name ?? command);
+      return new AcpAgent(
+        child.pid,
+        exited,
+        info,
+        conn,
+        sessions,
+        kill,
+        opts.name ?? command,
+        opts.redactions ?? [],
+      );
     } catch (err) {
       conn.close(err);
       kill('SIGKILL');
@@ -473,7 +507,7 @@ export class AcpAgent {
       })
       .start()
       .catch((err: unknown) => {
-        throw goneOr(this.conn, this.name, err);
+        throw goneOr(this.conn, this.name, err, this.redactions);
       });
     const id = active.sessionId;
     this.sessions.set(id, { onPermission: opts.onPermission, signal: opts.signal });
@@ -490,6 +524,7 @@ export class AcpAgent {
         this.sessions.delete(id);
       },
       this.name,
+      this.redactions,
     );
   }
 }

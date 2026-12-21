@@ -27,8 +27,8 @@ import { errorMessage } from '../errors.js';
 import type { Logger } from '../log.js';
 import { releasePipes } from '../process-group.js';
 import { createSecretsBackend } from '../secrets/secrets.js';
-import { connectorBaseEnv, connectorChildEnv } from './child-env.js';
-import { OutputLimiter, pipeLines } from './output.js';
+import { connectorBaseEnv, connectorChild, type ConnectorChild } from './child-env.js';
+import { OutputLimiter, pipeLines, type Redactions } from './output.js';
 
 export interface ConnectorHostOptions {
   /** agent.yaml, as the daemon reads it. */
@@ -60,6 +60,8 @@ interface Launch {
   args: string[];
   cwd: string | undefined;
   env: Record<string, string>;
+  /** What the process's logged output must not show, from the same secrets as `env`. */
+  redactions: Redactions;
 }
 
 function formatIssues(issues: readonly ConfigIssue[]): string {
@@ -107,9 +109,9 @@ export function prepareLaunch(
   }
   const secrets = createSecretsBackend(config.secrets, dirname(config.file), opts.env);
   const templateEnv = secrets.scrub(opts.env);
-  let env: Record<string, string>;
+  let child: ConnectorChild;
   try {
-    env = connectorChildEnv({
+    child = connectorChild({
       manifest,
       secrets,
       baseEnv: connectorBaseEnv(templateEnv),
@@ -121,7 +123,14 @@ export function prepareLaunch(
       `cannot prepare the environment of "${opts.name}": ${errorMessage(err)}`,
     );
   }
-  return { manifest, command, args, cwd: manifest.cwd, env };
+  return {
+    manifest,
+    command,
+    args,
+    cwd: manifest.cwd,
+    env: child.env,
+    redactions: child.redactions(),
+  };
 }
 
 /** Starts hosting; throws `ConnectorHostError` when the connector cannot be run at all. */
@@ -135,8 +144,8 @@ export async function startConnectorHost(opts: ConnectorHostOptions): Promise<Co
 
 /**
  * Spawns the connector. Its stderr (and the stdout of a `none` process, which has no
- * channel there) is logged through `log` as JSON `connector.output` lines, bounded like
- * the supervisor's, instead of mixing raw text into the journal (#91).
+ * channel there) is logged through `log` as JSON `connector.output` lines, bounded and
+ * redacted like the supervisor's, instead of mixing raw text into the journal (#91, #372).
  */
 function start(launch: Launch, mcp: boolean, log: Logger): ChildProcess {
   const child = spawn(launch.command, launch.args, {
@@ -144,11 +153,11 @@ function start(launch: Launch, mcp: boolean, log: Logger): ChildProcess {
     env: launch.env,
     stdio: [mcp ? 'pipe' : 'ignore', 'pipe', 'pipe'],
   });
-  const limiter = new OutputLimiter();
+  const opts = { limiter: new OutputLimiter(), redactions: launch.redactions };
   if (!mcp) {
-    void pipeLines(child.stdout, 'stdout', log, limiter);
+    void pipeLines(child.stdout, 'stdout', log, opts);
   }
-  void pipeLines(child.stderr, 'stderr', log, limiter);
+  void pipeLines(child.stderr, 'stderr', log, opts);
   return child;
 }
 

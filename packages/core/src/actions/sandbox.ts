@@ -254,6 +254,42 @@ export interface SandboxArgvOptions {
   net?: SandboxNet | undefined;
   /** Filesystem probe; tests pass a stub. */
   probe?: PathProbe | undefined;
+  /**
+   * A descriptor the spawner opens for reading: bwrap reports on it (`--json-status-fd`)
+   * whether the command started and how it ended (`sandboxExitCode`).
+   */
+  statusFd?: number | undefined;
+}
+
+/** The descriptor a `shell` step gives bwrap's status channel: the first after stdio. */
+export const SANDBOX_STATUS_FD = 3;
+
+/**
+ * The command's exit status as bwrap reported it on `--json-status-fd`, or `undefined` when
+ * the command never ran. bwrap (0.3.2 and later) writes JSON lines: `{"child-pid": …}`
+ * right after the clone, before it sets the sandbox up, so that one proves nothing; then
+ * `{"exit-code": n}` when the command ends, but only if setup completed and the `execvp`
+ * succeeded. A failed mount, a refused namespace or a missing command leaves the record
+ * out and bwrap exits 1 with its message on stderr. The command cannot forge a record:
+ * bwrap closes the descriptor in the sandbox. Lines and members it does not know are
+ * skipped, as bwrap's manual asks.
+ */
+export function sandboxExitCode(status: string): number | undefined {
+  for (const line of status.split('\n')) {
+    let record: unknown;
+    try {
+      record = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    if (typeof record === 'object' && record !== null && 'exit-code' in record) {
+      const code = record['exit-code'];
+      if (typeof code === 'number') {
+        return code;
+      }
+    }
+  }
+  return undefined;
 }
 
 /**
@@ -280,6 +316,9 @@ export function buildSandboxArgv(opts: SandboxArgvOptions): string[] {
     '--die-with-parent',
     '--new-session',
   ];
+  if (opts.statusFd !== undefined) {
+    argv.push('--json-status-fd', String(opts.statusFd));
+  }
   if (opts.net !== undefined) {
     argv.push('--unshare-net');
   }

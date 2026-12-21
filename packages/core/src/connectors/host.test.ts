@@ -52,6 +52,12 @@ connectors:
     exec: [node, ${FIXTURES}fake-plain.ts]
     transport: none
     managed_by: systemd
+  - name: talk
+    exec: [node, -e, "console.log(JSON.parse(process.env.OA_CONFIG_JSON).token); console.error('at ' + process.env.API_URL)"]
+    transport: none
+    managed_by: systemd
+    config: { token: "\${secrets.tok}" }
+    env: { API_URL: "https://internal.canary.test/v1" }
   - name: held
     exec: [sh, -c, "sleep 6 & exit 3"]
     transport: none
@@ -294,6 +300,24 @@ describe('a unit without ops', () => {
       stream: 'stderr',
       line: 'fake-plain plain up',
     });
+  });
+
+  it("replaces the unit's secrets and env values in the output it logs (#372)", async () => {
+    const h = await host('talk');
+    await h.done;
+    const output = (): unknown[] =>
+      hostLogs
+        .map((l) => JSON.parse(l) as Record<string, unknown>)
+        .filter((l) => l.msg === 'connector.output')
+        .map((l) => [l.stream, l.line]);
+    await until(() => output().length === 2);
+    expect(output()).toEqual(
+      expect.arrayContaining([
+        ['stdout', '[secret:tok]'],
+        ['stderr', 'at [env:API_URL]'],
+      ]),
+    );
+    expect(hostLogs.join('\n')).not.toMatch(/from-the-unit|internal\.canary/);
   });
 
   it('exits when the process dies even if a helper still holds its output (#91)', () => {

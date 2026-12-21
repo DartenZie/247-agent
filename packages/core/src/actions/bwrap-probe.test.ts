@@ -1,11 +1,16 @@
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
 import { execaSync } from 'execa';
-import { describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import type { ConnectorConfig } from '../config/connector.js';
 import type { TaskConfig } from '../config/schema.js';
 import {
   buildSandboxArgv,
   type PathProbe,
+  SANDBOX_STATUS_FD,
   type SandboxArgvOptions,
   type SandboxConfig,
   type SandboxHost,
@@ -59,9 +64,9 @@ describe('probeBwrap', () => {
       host,
       hostEnv,
       paths,
-      run: (argv) => {
+      run: (argv, env) => {
         seen.push([...argv]);
-        return ok(argv);
+        return ok(argv, env);
       },
       readSysctl: noSysctl,
     });
@@ -75,6 +80,7 @@ describe('probeBwrap', () => {
         host,
         hostEnv,
         probe: paths,
+        statusFd: SANDBOX_STATUS_FD,
       }),
     ]);
     const argv = seen[0] ?? [];
@@ -112,6 +118,7 @@ describe('probeBwrap', () => {
       hostEnv,
       net: { proxySocket: '/run/247-agent/core.sock.net/1.sock', execPath: '/usr/bin/node' },
       probe: paths,
+      statusFd: 3,
     };
     const built = flags(buildSandboxArgv(everything));
     const probed = new Set([
@@ -303,5 +310,80 @@ describe('probeBwrap on a real bwrap', () => {
   it.skipIf(!hasBwrap)('starts the sandbox, with and without its own network', async () => {
     await expect(probeBwrap()).resolves.toEqual({ ok: true });
     await expect(probeBwrap({ net: true })).resolves.toEqual({ ok: true });
+  });
+});
+
+describe('probeBwrap spawning bwrap itself', () => {
+  const BIN = new URL('../../test/fixtures/bin', import.meta.url).pathname;
+  const saved = { PATH: process.env.PATH, FAKE_BWRAP_FAIL: process.env.FAKE_BWRAP_FAIL };
+  afterEach(() => {
+    process.env.PATH = saved.PATH;
+    if (saved.FAKE_BWRAP_FAIL === undefined) {
+      delete process.env.FAKE_BWRAP_FAIL;
+    } else {
+      process.env.FAKE_BWRAP_FAIL = saved.FAKE_BWRAP_FAIL;
+    }
+  });
+
+  it('opens the status channel the argv names and passes on a sandbox that starts', async () => {
+    process.env.PATH = `${BIN}:${saved.PATH ?? ''}`;
+    await expect(probeBwrap({ readSysctl: noSysctl })).resolves.toEqual({ ok: true });
+  });
+
+  it("reports bwrap's message when the sandbox does not start", async () => {
+    process.env.PATH = `${BIN}:${saved.PATH ?? ''}`;
+    process.env.FAKE_BWRAP_FAIL = "Can't mount proc on /proc: Operation not permitted";
+    const result = await probeBwrap({ readSysctl: noSysctl });
+    expect(!result.ok && result.cause).toMatch(
+      /bwrap: Can't mount proc on \/proc: Operation not permitted.*ProtectKernelTunables/,
+    );
+  });
+
+  it('names a missing bwrap', async () => {
+    process.env.PATH = '/nonexistent';
+    const result = await probeBwrap({ readSysctl: noSysctl });
+    expect(!result.ok && result.cause).toMatch(/bwrap is not installed/);
+  });
+
+  it('finds bwrap through the PATH of the environment it is given', async () => {
+    process.env.PATH = `${BIN}:${saved.PATH ?? ''}`;
+    const result = await probeBwrap({ readSysctl: noSysctl, env: { PATH: '/nonexistent' } });
+    expect(!result.ok && result.cause).toMatch(/bwrap is not installed/);
+  });
+});
+
+describe("the probe's environment (#374)", () => {
+  const savedPath = process.env.PATH;
+  let dir: string;
+  beforeEach(() => {
+    // A bwrap that writes the environment it was started with and passes.
+    dir = mkdtempSync(join(tmpdir(), 'oa-probe-env-'));
+    writeFileSync(join(dir, 'bwrap'), '#!/bin/sh\nenv > "$PROBE_ENV_OUT"\n', { mode: 0o755 });
+    process.env.PATH = `${dir}:${savedPath ?? ''}`;
+    process.env.PROBE_ENV_OUT = join(dir, 'env.txt');
+    process.env.OA_SECRET_PROBE_CANARY = 'probe-canary-374-value';
+    process.env.DAEMON_ONLY_374 = 'daemon-only-374-value';
+  });
+  afterEach(() => {
+    process.env.PATH = savedPath;
+    delete process.env.PROBE_ENV_OUT;
+    delete process.env.OA_SECRET_PROBE_CANARY;
+    delete process.env.DAEMON_ONLY_374;
+    rmSync(dir, { recursive: true, force: true });
+  });
+  /** Whether bwrap ran with `text` in its environment; a boolean, so a failure prints none of it. */
+  const saw = (text: string): boolean => readFileSync(join(dir, 'env.txt'), 'utf8').includes(text);
+
+  it("spawns bwrap with the environment it is given, none of the daemon's", async () => {
+    const env = { PATH: process.env.PATH ?? '', PROBE_ENV_OUT: join(dir, 'env.txt') };
+    await expect(probeBwrap({ readSysctl: noSysctl, env })).resolves.toEqual({ ok: true });
+    expect(saw('probe-canary-374')).toBe(false);
+    expect(saw('daemon-only-374')).toBe(false);
+  });
+
+  it("scrubs the daemon's environment when given none, as a step's child gets it", async () => {
+    await expect(probeBwrap({ readSysctl: noSysctl })).resolves.toEqual({ ok: true });
+    expect(saw('probe-canary-374')).toBe(false);
+    expect(saw('DAEMON_ONLY_374=daemon-only-374-value')).toBe(true);
   });
 });

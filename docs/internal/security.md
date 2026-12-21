@@ -43,14 +43,19 @@ reload (`actions/bwrap-probe.ts`) and logs `core.sandbox_unavailable` with bwrap
 message and the likely cause; it warns rather than fails, since the rest of the config
 still works. The probe's argv is `buildSandboxArgv` itself for a step without `cwd` on
 this host (`bwrapProbeArgv`: the host's binds and masks, `--proc`, `--dev`, `--tmpfs`,
-plus `--unshare-net` when an agent sandbox has `network`), because a hand-written argv
+the status channel `--json-status-fd` on a pipe it opens, plus `--unshare-net` when an
+agent sandbox has `network`), because a hand-written argv
 drifts from the real one, and a probe without `--proc` passes under
 `ProtectKernelTunables=yes` where every sandbox fails. A test in
 `bwrap-probe.test.ts` builds an argv with every builder option set and fails on a flag
 the probe does not exercise; `--bind` is exempt, being `--ro-bind` without the read-only
-remount. The systemd rig (`scripts/linux-test.sh --systemd=always`) starts the daemon
+remount. bwrap itself runs with what a sandboxed step's bwrap runs with, the daemon's
+scrubbed environment (`ctx.childEnv`), and is found through its `PATH` (#374). The systemd rig (`scripts/linux-test.sh --systemd=always`) starts the daemon
 under `ProtectKernelTunables=yes` and `RestrictSUIDSGID=yes` and requires the warning and
-the run's error to carry bwrap's message. Paths a sandboxed step writes to still need
+the run's error to carry bwrap's message, for a step with `result: exit_code` too. A
+step whose sandbox does not start fails in every `result` mode and is not retried; bwrap's
+status channel, not its stderr, tells that from the command's own exit
+([`actions.md`](actions.md#a-sandbox-that-does-not-start)). Paths a sandboxed step writes to still need
 `ReadWritePaths=`, because the sandbox lives inside the unit's mount namespace.
 
 ## Secrets
@@ -92,11 +97,23 @@ Where a value goes, and nowhere else:
 - A provider's `api_key` and `headers` are resolved per model call inside the
   `ctx.llm` service and handed to the adapter; never to a runner.
 - A connector's `config` and `env` are rendered at spawn (`connectors/child-env.ts`,
-  `connectorChildEnv()`) and again on `oa connector restart` (a new value only with the
+  `connectorChild()`) and again on `oa connector restart` (a new value only with the
   `file` backend; see the table above); `OA_CONFIG_JSON` carries
   them into that one process, and the SDK's `connectorEnv()` deletes the variable after
   reading it so children do not inherit it. The built-in poller renders `${secrets.*}`
   in `args` fresh on every poll.
+- A connector's output in the log (`connector.output`, `connector.transport_error`) and
+  its start error replace every secret its manifest names with `[secret:<name>]` and
+  every value of its environment and of bwrap's, but paths and names, with
+  `[env:<NAME>]`, from a list built at each spawn (`connectorChild`,
+  [`connectors.md`](connectors.md)). The same list masks the error the supervisor makes
+  of a connector's answer (an op, a tool list, a health ping) and of an agent's (a
+  session, a prompt), before it reaches `run.error`, the log or a tool result; a
+  `managed_by: systemd` connector has no list in the daemon, so only the run's own
+  secrets are masked in its op errors. This is best effort: a value the program splits
+  across two lines, or transforms (base64, URL-encoding), is not recognised. The ACP SDK
+  prints some malformed messages from an agent's stdout to the daemon's stderr with
+  nothing replaced ([`connectors.md`](connectors.md)).
 - The agent transcript replaces resolved values of 4 characters or more with
   `[secret:<name>]` before a row is written ([`agent-action.md`](agent-action.md)).
 - A `chat` run's model inputs (`model_inputs`, [`store.md`](store.md#model-inputs)) and
@@ -157,7 +174,7 @@ repositories worktrees come from, read-only unless the agent itself commits), th
 protected set masked, and after `--clearenv` an environment of exactly `PATH` (with
 `<OA_HOME>/bin` and the daemon's Node first), `HOME` (that home), the manifest's `env`
 and `OA_CONNECTOR_NAME`, nothing of the daemon's (`connectors/child-env.ts`,
-`connectorChildEnv()`; `actions/sandbox.ts`, `buildSandboxArgv()`). `LANG` and
+`connectorChild()`; `actions/sandbox.ts`, `buildSandboxArgv()`). `LANG` and
 `OA_HOME` are passed only when the supervisor's base environment has them. That base
 (`connectorBaseEnv()`) is the MCP SDK's default set, `HOME`, `LOGNAME`, `PATH`, `SHELL`,
 `TERM`, `USER`, plus the proxy, CA, locale and zone variables (docs/internal/connectors.md),
@@ -172,7 +189,9 @@ process. `oa validate` refuses a bind or `work_dir` covering a protected file or
 proxy sockets, a `cwd` outside every bind, and an `agent` task whose `workspace.repo`
 the sandboxed connector cannot see; a changed `work_dir` on reload respawns sandboxed
 agents. Without the `bubblewrap` package the spawn fails and the connector stays down
-with the error in `oa connector list`.
+with the error in `oa connector list`; when bwrap itself cannot set the sandbox up, that
+error ends with bwrap's message, the program's last stderr lines
+([`connectors.md`](connectors.md)).
 
 ## The network allowlist
 

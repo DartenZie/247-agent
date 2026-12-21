@@ -211,7 +211,13 @@ export {
   type ToolCallStatus,
   type ToolKind,
 } from './connectors/acp-types.js';
-export { runShell, ShellAction, ShellError, type ShellActionConfig } from './actions/shell.js';
+export {
+  runShell,
+  SandboxStartError,
+  ShellAction,
+  ShellError,
+  type ShellActionConfig,
+} from './actions/shell.js';
 export {
   AgentSandbox,
   buildSandboxArgv,
@@ -219,6 +225,8 @@ export {
   isInsidePath,
   NO_HOST,
   Sandbox,
+  SANDBOX_STATUS_FD,
+  sandboxExitCode,
   sandboxHost,
   type AgentSandboxConfig,
   type ProtectedPath,

@@ -45,7 +45,9 @@ cmd: ["bash", "-c", "git pull --ff-only && npm run build"]
 | `json_stdout` | standard output parsed as JSON | fails the run; the error carries the last 1024 characters of stderr. Output that is not JSON also fails the run |
 | `exit_code` | the exit code as a number | is a result, not a failure |
 
-Use `exit_code` for checks whose answer is the status (`curl --fail`, `test -f`). With
+Use `exit_code` for checks whose answer is the status (`curl --fail`, `test -f`). In
+every mode, a [sandbox](#the-sandbox) that bubblewrap cannot start fails the run: the
+command never ran, so there is no exit code to return. With
 `json_stdout`, print only JSON on stdout and send diagnostics to stderr. The daemon
 keeps up to 8 MiB of each stream.
 
@@ -138,7 +140,10 @@ expose the daemon's database, socket, configuration or secrets file to the comma
 
 A non-zero exit (except with `result: exit_code`), a command that could not be started,
 or a command killed by a signal fails the attempt. These failures are retried under the
-task's `retry` policy. When the attempt times out, or a stop's `shutdown.grace` ends
+task's `retry` policy. A sandbox that bubblewrap cannot set up, or a command that
+bubblewrap cannot find inside it, fails the attempt in every `result` mode with
+bubblewrap's message, such as `bwrap: Can't mount proc on /proc: Operation not
+permitted`, and is not retried. So does a missing `bwrap`. When the attempt times out, or a stop's `shutdown.grace` ends
 before the command does, the command and every process it started get `SIGTERM`, then
 `SIGKILL` five seconds later. A process that starts its own session (`setsid`) is not
 reached.

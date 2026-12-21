@@ -1,13 +1,15 @@
-import { execFile } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 
 import type { ConnectorConfig } from '../config/connector.js';
 import type { TaskConfig } from '../config/schema.js';
 import { taskActions } from '../config/walk.js';
 import { sandboxOf } from '../connectors/child-env.js';
+import { scrubEnv } from '../secrets/secrets.js';
 import {
   buildSandboxArgv,
   type PathProbe,
+  SANDBOX_STATUS_FD,
   type SandboxConfig,
   type SandboxHost,
 } from './sandbox.js';
@@ -18,10 +20,19 @@ export interface BwrapProbeTarget {
   host?: SandboxHost | undefined;
   /** Adds `--unshare-net`, as an agent program with `sandbox.network` gets (`bwrapNeedsNet`). */
   net?: boolean | undefined;
+  /**
+   * What bwrap itself runs with, as a sandboxed `shell` step's bwrap does: the daemon's
+   * scrubbed environment (`ctx.childEnv`), never its own (#374). bwrap is found through
+   * its `PATH`. Defaults to `scrubEnv(process.env)`, the scrub of the default backend.
+   */
+  env?: Readonly<Record<string, string>> | undefined;
 }
 
-/** Runs the probe; tests pass a stub. */
-export type ProbeRun = (argv: readonly string[]) => Promise<{
+/** Runs the probe with `env` as bwrap's environment; tests pass a stub. */
+export type ProbeRun = (
+  argv: readonly string[],
+  env: Readonly<Record<string, string>>,
+) => Promise<{
   status?: number | null;
   /** The signal that ended bwrap, such as `SIGSYS` from a seccomp filter. */
   signal?: string | null;
@@ -44,9 +55,9 @@ export interface BwrapProbeOptions extends BwrapProbeTarget {
 /**
  * The probe's argv: `true` in the sandbox `buildSandboxArgv` builds for a `shell` step
  * without `cwd` on this host, so it has the namespaces and mounts every real one has
- * (`--proc`, `--dev`, `--tmpfs`, the OS and install binds, the host's masks) and fails
- * where they fail. A test in `bwrap-probe.test.ts` fails when the builder gains an option
- * this argv does not exercise.
+ * (`--proc`, `--dev`, `--tmpfs`, the OS and install binds, the host's masks, the status
+ * channel) and fails where they fail. A test in `bwrap-probe.test.ts` fails when the
+ * builder gains an option this argv does not exercise.
  */
 export function bwrapProbeArgv(
   opts: BwrapProbeTarget & Pick<BwrapProbeOptions, 'hostEnv' | 'paths'> = {},
@@ -60,36 +71,49 @@ export function bwrapProbeArgv(
     hostEnv: opts.hostEnv,
     net: opts.net === true ? {} : undefined,
     probe: opts.paths,
+    statusFd: SANDBOX_STATUS_FD,
   });
 }
 
 const PROBE_TIMEOUT_MS = 10_000;
 
-const defaultRun: ProbeRun = (argv) =>
+/**
+ * Spawns the probe with the status channel open and only `env`, as a `shell` step does
+ * (`shell.ts`).
+ */
+const defaultRun: ProbeRun = (argv, env) =>
   new Promise((resolve) => {
-    execFile(
-      argv[0] ?? 'bwrap',
-      argv.slice(1),
-      { timeout: PROBE_TIMEOUT_MS, encoding: 'utf8' },
-      (err, _stdout, stderr) => {
-        if (err === null) {
-          resolve({ status: 0, stderr });
-          return;
-        }
-        const e = err as NodeJS.ErrnoException & { code?: unknown; signal?: unknown };
-        // A spawn failure has a string code (ENOENT, EACCES); an exit has a numeric one.
-        if (typeof e.code === 'string') {
-          resolve({ error: e });
-          return;
-        }
-        const killed = (e as { killed?: boolean }).killed === true;
+    const child = spawn(argv[0] ?? 'bwrap', argv.slice(1), {
+      env,
+      stdio: ['ignore', 'ignore', 'pipe', 'pipe'],
+    });
+    let stderr = '';
+    child.stderr?.setEncoding('utf8').on('data', (chunk: string) => {
+      stderr += chunk;
+    });
+    // Read and dropped: the probe's verdict is bwrap's exit status (`true` exits 0).
+    child.stdio[SANDBOX_STATUS_FD]?.on('data', () => undefined);
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      child.kill('SIGTERM');
+    }, PROBE_TIMEOUT_MS);
+    child.once('error', (error: NodeJS.ErrnoException) => {
+      clearTimeout(timer);
+      resolve({ error });
+    });
+    child.once('close', (status, signal) => {
+      clearTimeout(timer);
+      if (timedOut) {
         resolve({
-          status: typeof e.code === 'number' ? e.code : null,
-          signal: killed || typeof e.signal !== 'string' ? null : e.signal,
-          stderr: killed ? `timed out after ${String(PROBE_TIMEOUT_MS / 1000)} s` : stderr,
+          status: null,
+          signal: null,
+          stderr: `timed out after ${String(PROBE_TIMEOUT_MS / 1000)} s`,
         });
-      },
-    );
+        return;
+      }
+      resolve({ status, signal, stderr });
+    });
   });
 
 const defaultReadSysctl = (name: string): string | undefined => {
@@ -141,7 +165,7 @@ export async function probeBwrap(opts: BwrapProbeOptions = {}): Promise<BwrapPro
   const sysctl = opts.readSysctl ?? defaultReadSysctl;
   const argv = bwrapProbeArgv(opts);
   const manual = `check by hand as the service user, under the same unit options: ${argv.map(shellQuote).join(' ')}`;
-  const r = await run(argv);
+  const r = await run(argv, opts.env ?? scrubEnv(process.env));
   if (r.error !== undefined) {
     if (r.error.code === 'ENOENT') {
       return {

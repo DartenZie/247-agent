@@ -1118,6 +1118,30 @@ describe('runAgent', () => {
     expect(existsSync(join(workDir, 'run_test'))).toBe(false);
   });
 
+  it('fails without a retry on a post gate whose sandbox does not start (#359)', async () => {
+    const agents = fakeAgents(async function* (env) {
+      writeResult(env.cwd, { status: 'done', summary: 'x' });
+      return stop();
+    }, workDir);
+    const bin = new URL('../../test/fixtures/bin', import.meta.url).pathname;
+    const err = await runAgent(
+      { ...action, post: [{ cmd: ['true'] }] },
+      ctx(agents, {
+        sandbox: { backend: 'bwrap', extra_args: [], ro_binds: [], rw_binds: [] },
+        childEnv: {
+          PATH: `${bin}:${process.env.PATH ?? ''}`,
+          FAKE_BWRAP_FAIL: "Can't mount proc on /proc: Operation not permitted",
+        },
+      }),
+    ).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(Error);
+    expect(isRetryable(err)).toBe(false);
+    expect(String(err)).toMatch(
+      /post\[0\] \(true\) failed: the sandbox did not start the command \(bwrap exited with code 1\): bwrap: Can't mount proc/,
+    );
+    expect(existsSync(join(workDir, 'run_test'))).toBe(false);
+  });
+
   it('reports configuration problems before touching anything', async () => {
     const agents = fakeAgents(async function* () {
       return stop();
