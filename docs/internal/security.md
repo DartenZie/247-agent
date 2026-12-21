@@ -106,9 +106,11 @@ Where a value goes, and nowhere else:
   would hand every local process every secret.
 - A path can name the secrets file by mistake (`tasks: keys.yaml`), so a file a person
   names is parsed through `parse-text.ts`: `agent.yaml`, tasks files, manifests, the
-  `file` backend, skill front matter, a `result.schema`, `RESULT.json`, and the event,
+  `file` backend, skill front matter, an `output_schema` file, `RESULT.json`, and the event,
   payload and stub files of `oa`. A syntax error there is a `TextSyntaxError` that says
-  the line, the column and the kind of error in fixed words, with no `cause` (#341). The
+  the line, the column and the kind of error in fixed words, with no `cause` (#341). An
+  API request body and the stdout of a `json_stdout` shell step are parsed the same way:
+  either can hold a secret, and the error reaches the API answer or the stored run. The
   `yaml` library's message quotes the lines around the error and some name a token, a
   tag or an alias; its warnings go to `process.emitWarning` with the same quote; V8's
   JSON message quotes the start of the text. Lint refuses `yaml`'s `parse`,
@@ -437,7 +439,7 @@ such as an environment file beside a unit, is protected only by not being listed
 checks and the race they close are in [`chat-action.md`](chat-action.md#skills).
 
 A prompt file is read the same way and goes to a model provider: the `system_file` of an
-`llm`, `agent` or `chat` action and an agent's `result.schema` may not be one of the same
+`llm`, `agent` or `chat` action and an `output_schema` file may not be one of the same
 paths, by path, link or identity, nor lie in a protected directory or a kernel file
 system (`protectedFileProblemSync`, `skills/read.ts`). `oa validate`, a start and a
 reload refuse such a file.

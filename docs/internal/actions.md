@@ -87,7 +87,8 @@ fails the attempt.
 `actions/shell.ts`. `cmd` is argv, run with `execa` and no shell; `cwd`, `env` values
 and `cmd` render to strings; `stdin` is sent verbatim when a string, else as JSON.
 `result` selects the outcome: `text_stdout` (default; one trailing newline stripped),
-`json_stdout` (parse failure fails the attempt), `exit_code` (the number, never a
+`json_stdout` (parsed with `parseJsonText`: a parse failure fails the attempt with the
+line, column and kind, never a quote of stdout), `exit_code` (the number, never a
 failure for a non-zero exit). In the first two modes a non-zero exit is `ShellError`
 with the last 1024 characters of stderr; the executor replaces the run's secret values
 in every failure message before it stores one. A spawn failure or a signal fails in every
@@ -222,7 +223,9 @@ resume runs under the steps the run started with (`runs.config`, see
 Model steps run through the same runners as the actions on their own, so each call goes
 through `ctx.llm` and is ledgered under the run id. Budgets are per run: a step's
 `budget.max_usd` (for an `agent` step without one, `defaults.agent.budget.max_usd`) and
-the task's both cap `ledger.sumForRun`, which includes earlier steps. An agent step's
+the task's both cap `ledger.sumForRun`, which includes earlier steps. A step's cap binds
+only its own calls, since each runner reads its own `budget`; the task's binds every
+step ([`model-actions.md`](model-actions.md#run-budgets)). An agent step's
 post gates see the step's scope, `steps` included, plus `result`. On a retry, an agent
 step's prompt quotes `run.error` even when an earlier step caused it. A step that suspends itself (a batched `llm`) stores its own resume data; the
 sequence keeps it as `data` in the checkpoint (`{step, steps, data}`) and hands the step

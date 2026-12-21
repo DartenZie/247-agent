@@ -51,7 +51,7 @@ tasks:
       kind: sequence
       steps:
         - kind: llm
-          input: "Title: ${event.payload.title}\n\n${event.payload.body}"
+          prompt: "Title: ${event.payload.title}\n\n${event.payload.body}"
           output_schema:
             type: object
             properties: { kind: { type: string, enum: [bug, feature, question] } }
@@ -63,10 +63,12 @@ tasks:
           args: { text: "New bug: ${event.payload.title}" }
 ```
 
-The budget is the run's. The task's `budget.max_usd` and a step's own `budget.max_usd`
-both cap what the whole run spent, earlier model steps included, and `budgets.daily_usd`
-applies on top. An `agent` step without a budget of its own uses
-`defaults.agent.budget.max_usd`, so that cap also counts what earlier steps spent. Every model call is in the ledger under the run's id. `oa validate`
+Set the task's `budget.max_usd` to cap the sequence as a whole: it binds every model
+call of every step. A step's own `budget.max_usd` binds only that step's calls, but it is
+checked against what the whole run spent, earlier steps included; later steps are not
+bound by it. An `agent` step without a budget of its own uses
+`defaults.agent.budget.max_usd` the same way. `budgets.daily_usd` applies on top. See
+[How budgets combine](../reference/task.md#how-budgets-combine). Every model call is in the ledger under the run's id. `oa validate`
 checks a model step as it checks the action on its own, for example that its model has
 a price.
 

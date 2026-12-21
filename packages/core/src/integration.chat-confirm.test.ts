@@ -74,7 +74,7 @@ connectors:
 const tasksYaml = (o: RigOptions, extra = o.extra ?? ''): string => `
 tasks:
   - name: assistant
-    trigger: { kind: event, type_any: [chat.message] }
+    trigger: { kind: event, type: [chat.message] }
     retry: { attempts: 2, base: 0s }
     action: { kind: chat, connector: chat, system: "You are the test assistant.", tasks: [backup, quick, plain], confirm: ${o.confirm ?? '[backup, quick]'}${o.action === undefined ? '' : `, ${o.action}`} }
   - name: backup
@@ -1040,7 +1040,7 @@ describe('confirm: review fixes', () => {
     trigger: { kind: event, type: wipe.requested }
     action: { kind: shell, cmd: [echo, wiped] }
   - name: dry
-    trigger: { kind: event, type_any: [wipe.dry_run] }
+    trigger: { kind: event, type: [wipe.dry_run] }
     action: { kind: shell, cmd: [echo, dry] }
 `,
       script: script(

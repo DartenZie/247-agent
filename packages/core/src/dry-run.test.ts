@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { parseTasks } from './config/load.js';
 import type { TaskConfig } from './config/schema.js';
@@ -230,6 +230,32 @@ tasks:
     expect(report.ok).toBe(true);
     const update = report.ok ? report.state_updates[0] : undefined;
     expect(update?.value).toMatch(/^\d{4}-\d\d-\d\dT/);
+  });
+
+  it("stamps a cron task's tick with the schedule's latest boundary in its zone", async () => {
+    const t = task(`
+tasks:
+  - name: nightly
+    trigger: { kind: cron, schedule: "0 3 * * *", tz: Europe/Prague }
+    action: { kind: shell, cmd: ["true"] }
+    state_updates:
+      nightly.last: \${event.payload.scheduled_at}
+`);
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      // 03:00 in Prague is 01:00Z in summer time.
+      for (const [now, boundary] of [
+        ['2026-09-19T10:00:00.000Z', '2026-09-19T01:00:00.000Z'],
+        ['2026-09-19T00:59:59.000Z', '2026-09-18T01:00:00.000Z'],
+        ['2026-09-19T01:00:00.000Z', '2026-09-19T01:00:00.000Z'],
+      ] as const) {
+        vi.setSystemTime(new Date(now));
+        const report = await dryRun({ task: t, stubs: parseStubs({}) });
+        expect(report.ok && report.state_updates.map((u) => u.value)).toEqual([boundary]);
+      }
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("applies a manual task's params and refuses input that does not fit them", async () => {

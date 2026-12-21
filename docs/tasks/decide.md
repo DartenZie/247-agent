@@ -120,4 +120,4 @@ call.
 | `questions.<id>.type` | yes | | `noul`, `choice` or `score` |
 | `questions.<id>.instructions` | yes | | the question, in English |
 | `questions.<id>.criteria` | `choice` and `score`: yes; `noul`: no | | labels with descriptions, ordered levels, or the two sides of a yes/no |
-| `budget.max_usd` | no | | the cap for one run; the smaller of this and the task's applies |
+| `budget.max_usd` | no | | the cap for one run; the smaller of this and the task's applies ([How budgets combine](../reference/task.md#how-budgets-combine)) |

@@ -271,7 +271,7 @@ tasks:
   - name: assistant
     trigger:
       kind: event
-      type_any: [chat.message, task.backup.succeeded, task.backup.failed, task.backup.cancelled, chat.refused]
+      type: [chat.message, task.backup.succeeded, task.backup.failed, task.backup.cancelled, chat.refused]
     concurrency: 1
     retry: { attempts: 3, base: 5s }
     action:
@@ -734,7 +734,9 @@ Every model call goes through the daemon's budget checks and is recorded in the 
 the summary calls of [compaction](#long-conversations) included.
 A turn is limited by `budget.max_usd` (`$1` by default) and the task by
 `budget.daily_usd` per UTC day; the global `budgets.daily_usd` applies on top. The
-task's own `budget.max_usd`, when smaller, applies to each turn as well.
+action's `budget.max_usd` replaces `defaults.chat.budget.max_usd`; the task's own
+`budget.max_usd`, when smaller, applies to each turn as well. See
+[How budgets combine](../reference/task.md#how-budgets-combine).
 
 Three situations post a fixed message instead of a model's answer, with no model call:
 

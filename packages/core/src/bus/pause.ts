@@ -57,12 +57,7 @@ function entry(
     paused_at: info.store.pauses.pausedAt(task.name) ?? null,
     schedule: trigger.kind === 'cron' ? trigger.schedule : null,
     next_fire: trigger.kind === 'cron' ? (info.nextFire(task.name)?.toISOString() ?? null) : null,
-    types:
-      trigger.kind === 'event'
-        ? trigger.type !== undefined
-          ? [trigger.type]
-          : [...(trigger.type_any ?? [])]
-        : null,
+    types: trigger.kind === 'event' ? [...trigger.type] : null,
     filter: trigger.kind === 'event' ? (trigger.filter ?? null) : null,
     last_run:
       last === undefined

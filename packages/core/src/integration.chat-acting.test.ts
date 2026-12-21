@@ -84,7 +84,7 @@ ${o.connectors ?? ''}`;
 const tasksYaml = (o: RigOptions): string => `
 tasks:
   - name: assistant
-    trigger: { kind: event, type_any: [${['chat.message', ...(o.types ?? [])].join(', ')}] }
+    trigger: { kind: event, type: [${['chat.message', ...(o.types ?? [])].join(', ')}] }
     retry: { attempts: 2, base: 0s }
     action: { kind: chat, connector: chat, system: "You are the test assistant."${o.action === undefined ? '' : `, ${o.action}`} }
 ${o.emit === undefined ? '' : `    emit: ${o.emit}\n`}  - name: quick
@@ -327,7 +327,7 @@ const userCalls =
 
 /** Another chat task on the same chat, triggered by `types` only. */
 const SECOND_CHAT_TASK = (types: string, emit?: string): string => `  - name: second
-    trigger: { kind: event, type_any: ${types} }
+    trigger: { kind: event, type: ${types} }
     retry: { attempts: 2, base: 0s }
     action: { kind: chat, connector: chat }
 ${emit === undefined ? '' : `    emit: ${emit}\n`}`;

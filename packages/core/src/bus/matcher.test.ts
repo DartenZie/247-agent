@@ -29,7 +29,7 @@ const manualTask = config([{ name: 'm', trigger: { kind: 'manual' }, action: she
 const notify = config([
   {
     name: 'notify',
-    trigger: { kind: 'event', type_any: ['task.*.failed', 'budget.exceeded'] },
+    trigger: { kind: 'event', type: ['task.*.failed', 'budget.exceeded'] },
     action: shell,
   },
 ]).tasks[0];
@@ -154,7 +154,7 @@ describe('labelledEventTypes', () => {
       config([
         {
           name: 'triage',
-          trigger: { kind: 'event', type_any: ['email.received', 'chat.*'] },
+          trigger: { kind: 'event', type: ['email.received', 'chat.*'] },
           action: {
             kind: 'sequence',
             steps: [shell, { kind: 'wait', for: { type: 'approval.given' }, timeout: '1h' }],

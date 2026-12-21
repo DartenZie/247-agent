@@ -51,10 +51,26 @@ default in the table above, not the value in `agent.yaml`. For example,
 
 ### How budgets combine
 
-An `llm` or `decide` action with its own `budget.max_usd` is capped at the smaller of
-its value and the task's. An `agent` action takes its own value, else
-`defaults.agent.budget.max_usd`, and then the smaller of that and the task's. The
-daily cap `budgets.daily_usd` applies on top of every per-run budget.
+Every per-run cap is checked against the run's total spend so far, all attempts and all
+earlier steps included. The caps differ in which calls they bind:
+
+| Cap | Binds | Use it for |
+|---|---|---|
+| the task's `budget.max_usd` | every model call of the run, in every step | a `sequence` as a whole |
+| the action's `budget.max_usd` (`llm`, `decide`, `agent`, `chat`) | the calls of that action only; on `agent` and `chat` it replaces `defaults.agent.budget.max_usd` or `defaults.chat.budget.max_usd` | a single action, or one step of a `sequence` |
+| `budgets.daily_usd` in `agent.yaml` | every model call of the day, across tasks | the daemon as a whole |
+
+When a call is bound by the task's cap and the action's, the smaller applies. An `agent`
+or `chat` action without a `budget.max_usd` of its own takes the default from
+`agent.yaml` as its cap, and the smaller of that and the task's applies. On a task whose
+action is not a `sequence` both caps bind every call, so set one: `oa validate` warns
+when a task sets both, and the action's is the one to keep.
+
+In a `sequence`, a step's `budget.max_usd` binds only that step's calls. What earlier
+steps spent counts toward it, and later steps are not bound by it. With a task budget of
+`$1.00` and an `llm` step capped at `$0.10`, that step is refused once the run has spent
+`$0.10`, and the steps after it may spend up to `$1.00` in total. A `chat` action's
+`budget.daily_usd` is a cap per UTC day of the task, not per run.
 
 ## Grammars
 
@@ -83,8 +99,7 @@ wildcard. Templates are `${ <JMESPath> }`; see [Templates](../tasks/templates.md
   `agent.yaml`, names are also unique across all tasks files.
 - Every duration, number and enumerated value is in range.
 - A cron schedule parses, its time zone is known, and it fires at least once.
-- An event trigger has exactly one of `type` or `type_any`, every pattern is
-  well-formed, and `filter` is valid JMESPath.
+- An event trigger has `type`, every pattern is well-formed, and `filter` is valid JMESPath.
 - A task does not trigger on its own `task.<name>.succeeded`, `task.<name>.failed` or
   `task.<name>.cancelled`.
 - Every `${…}` template compiles. `secrets` appears only inside `action`, never in a
@@ -121,7 +136,9 @@ these checks are added:
   `retry` needs `defaults.retry.attempts` of at least 2.
 - Every model has a price: in the built-in table, in `pricing`, or by being on an
   `openrouter` provider. An `agent` action's `model`, when set, has a price.
-- `system_file` and `result.schema` exist under the directory of `agent.yaml` and are
+- `system_file` and an `output_schema` given as a path exist under the directory of
+  `agent.yaml`, an `output_schema` file holds a JSON Schema object (with
+  `type: object` on an `llm` action), and these files are
   not one of the daemon's own files: the database, the socket, `agent.yaml`, the
   secrets file, a tasks file or manifest, or a file in `work_dir` or the credentials
   directory.
@@ -159,9 +176,11 @@ A name that does not exist where it stands gets a warning too, because it reads 
 null and the task misbehaves silently. Examples are a typo such as `${evnt.payload.x}`
 or `${reslt.kind}`, `steps[0]` in `emit` or `state_updates` (write `result.steps[0]`),
 `result` in an action other than an `agent`'s `post` gates, `item` outside an `emit` rule with `each`, and
-`event.payload` in a trigger `filter`, which sees the event itself (write `payload`).
+`event.payload` in a trigger `filter`, which sees the event itself (write `payload`),
+and `payload` in `emit` `when`, which sees the run (write `event.payload` or `result`).
 The warning names the root and suggests the name you probably meant.
-[Templates and expressions](../tasks/templates.md) lists what each position can read.
+[What each field reads](../tasks/templates.md#what-each-field-reads) lists what each field's
+expression is evaluated over.
 
 A `wait`'s `for.filter` gets one more warning. `oa validate` parses the filter with
 each template replaced by a value. If the filter is not valid JMESPath even then, the
@@ -185,7 +204,26 @@ chat, every message it sends starts it again, and no chain limit stops that. Nam
 types the task needs instead of the wildcard; a trigger `filter` does not clear the
 warning. See [the chat connector](../connectors/chat.md#chatsent).
 
+Each use of an [older field name](#older-field-names) gets a warning that names the
+field to write instead.
+
 A `chat` task gets a warning when its connector's manifest lists `ops` without `typing`
 (the chat shows no typing indicator during a turn), or its config lacks
 `emit_sent: true` (what other tasks post is not part of the conversation). See
 [`chat`](../tasks/chat.md).
+
+## Older field names
+
+Some fields had another name. The daemon still reads each older name as the field in the
+**Name** column, with the same behaviour. `oa validate` prints a warning for each use,
+with the file, the path and the name to write, and the daemon logs the same warning as
+`core.config_warning` when it starts and on every reload. Both names in the same place,
+such as `type` and `type_any` in one trigger, is an error. `oa diff` shows no change
+when only the name changed.
+
+| Older name | Name | Where |
+|---|---|---|
+| `type_any` | `type`, which takes a list | an event [trigger](../tasks/triggers.md) |
+| `shell` | `cmd` | a [`post` gate](../tasks/agent.md) of an `agent` action |
+| `input` | `prompt` | an [`llm`](../tasks/llm.md) action |
+| `result.schema` | `output_schema` | an [`agent`](../tasks/agent.md) action |

@@ -94,12 +94,7 @@ export function bindInspect(
           chat: isChatTask(t.config),
           schedule: trigger.kind === 'cron' ? trigger.schedule : null,
           next_fire: trigger.kind === 'cron' ? (nextFire(t.name)?.toISOString() ?? null) : null,
-          types:
-            trigger.kind === 'event'
-              ? trigger.type !== undefined
-                ? [trigger.type]
-                : [...(trigger.type_any ?? [])]
-              : null,
+          types: trigger.kind === 'event' ? [...trigger.type] : null,
         };
       }),
     runs: (filter) => store.runs.recent(filter),

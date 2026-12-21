@@ -172,7 +172,7 @@ export function triggerTypes(task: Pick<TaskConfig, 'trigger'>): readonly string
   if (t.kind !== 'event') {
     return [];
   }
-  return t.type_any ?? (t.type === undefined ? [] : [t.type]);
+  return t.type;
 }
 
 /**
