@@ -98,7 +98,8 @@ with `OA_REQUIRE_BWRAP=1` and validate. `--systemd=always` boots systemd in the
 container and repeats CI's last steps: the release tree, the `.deb`, install, unit
 active, `oa run hello --wait`, a restart that drains a run in flight, a restart under
 `KillMode=control-group` that gives a `shell` run and a `connector` op back for the next
-start to finish, purge. Downloads
+start to finish, purge, then the tarball through `install.sh`, signed with a throwaway key
+and installed with `--pubkey` after the installer refused it against the release key. Downloads
 are cached in a volume; `--keep` leaves the container to look inside. On Apple Silicon it tests linux-arm64. Exit 3 is the
 environment (no engine, image or container could not be set up); the usual suspects are
 `podman machine start` and disk space.

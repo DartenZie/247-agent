@@ -180,3 +180,28 @@ The daemon finds its install root (`OA_HOME`, else the nearest ancestor of its s
 with `bin/247-agent-core`) and puts `<root>/bin` and its own Node first on `PATH` for
 every child. That is why manifests name bundled connectors by launcher and work
 unchanged in development, in `/opt/247-agent` and in a package install.
+
+## Releases signed with a project key, checked with `openssl`
+
+Whoever can replace release assets can replace a tarball and its `.sha256` together, so
+a checksum from the same place proves nothing. Every tarball, `.deb` and `.rpm` is
+therefore signed in the release workflow with an ECDSA P-256 key held as the repository
+secret `RELEASE_SIGNING_KEY`. The public key is in the repository and embedded in
+`install.sh`, which comes from the repository and not from the release assets
+(`packaging.md`, "Signed releases").
+
+| Candidate | Verdict |
+|---|---|
+| GitHub artifact attestations alone (`actions/attest-build-provenance`, keyless Sigstore) | No key to manage, but verifying needs `gh attestation verify` with a GitHub login, or `cosign`. A plain `curl \| sh` host has neither. Kept as a second, manual check. |
+| `cosign sign-blob`, keyless | The installer would need `cosign` and a check of the workflow identity. Same problem: a tool the server does not have. |
+| minisign or signify with a project key | The right shape, but `minisign` is not on a stock server, so the installer would have to install a tool or ship a verifier. |
+| A project key checked with `openssl` | Chosen. `openssl` is on every host that has `curl` with CA certificates, so the default install keeps working with no login and no extra tool. |
+
+A default install that fails on a stock host would teach everyone `--insecure`, which is
+why the verifier had to be a tool the host already has.
+
+Commitment: no unsigned releases (the workflow fails without the secret); the installer
+never installs a tool, stops when it cannot verify, and takes another key only from a
+local file (`--pubkey`); the key is rotated in one commit on `main` before a tag
+(`howto/release.md`). The scheme covers replaced release assets. It does not cover a
+compromised `main`: the installer and the key come from there.

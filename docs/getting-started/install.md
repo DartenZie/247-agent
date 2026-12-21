@@ -31,6 +31,9 @@ curl -fsSLO https://github.com/DartenZie/247-agent/releases/download/v0.1.0/247-
 sudo apt install ./247-agent_0.1.0-1_amd64.deb
 ```
 
+To check the file before you install it, follow
+[verify a release by hand](../operations/production.md#verify-a-release-by-hand).
+
 The package:
 
 - puts the release tree under `/opt/247-agent` and links `/usr/bin/oa`;
@@ -68,7 +71,10 @@ curl -fsSL https://raw.githubusercontent.com/DartenZie/247-agent/main/scripts/in
 
 Run it as root or with `sudo` rights. It:
 
-- picks the latest release for the machine's architecture and verifies the checksum;
+- picks the latest release for the machine's architecture and, before it unpacks
+  anything, checks its checksum and its signature by the 247-agent release key with
+  `openssl` ([verifying a release](../operations/production.md#verifying-a-release));
+  a missing or wrong checksum or signature, or a host without `openssl`, stops it;
 - unpacks it to `/opt/247-agent-<version>` and points the symlink `/opt/247-agent` at
   it;
 - links `oa` into `/usr/local/bin`;
@@ -111,7 +117,9 @@ Options, passed after `sh -s --` (`sh -s -- --help` prints them):
 | Option | Effect |
 |---|---|
 | `--version <v>` | install that release instead of the latest |
-| `--from <tarball>` | install a local tarball, such as one you built with `npm run release` |
+| `--from <tarball>` | install a local tarball, such as one you built with `npm run release`. Its `.sha256` and `.sig` must be next to it, as for a release; sign a build of your own as [what the installer checks](../operations/production.md#what-the-installer-checks) shows |
+| `--pubkey <file>` | check the signature against the public key in this file instead of the release key, for a build you signed yourself |
+| `--insecure` | install even when the `.sha256` or `.sig` is missing or `openssl` is not installed, with a warning that names what was not checked. A file that does not match still stops the install |
 | `--repo <owner/name>` | download releases from another GitHub repository, such as a fork (default `DartenZie/247-agent`) |
 | `--prefix <dir>` | somewhere other than `/opt` |
 | `--bin-dir <dir>` | where to link `oa` |
@@ -127,7 +135,9 @@ the configuration, state, drop-ins and user; add `--purge` to remove those too.
 > manager instead.
 
 If you prefer to do it by hand, the tarball unpacks to one directory and `bin/` is the
-whole interface:
+whole interface. Check the tarball first, as
+[verifying a release by hand](../operations/production.md#verify-a-release-by-hand)
+shows:
 
 ```sh
 curl -fsSLO https://github.com/DartenZie/247-agent/releases/download/v<version>/247-agent-<version>-linux-x64.tar.gz
