@@ -10,7 +10,7 @@ import {
 } from '@modelcontextprotocol/sdk/types.js';
 
 import { AgentDefaults, type AgentDefaultsConfig } from '../actions/agent-config.js';
-import { netProxyDir } from '../actions/sandbox-net.js';
+import { netProxyDir, netReachesAny } from '../actions/sandbox-net.js';
 import type { SandboxBackend, SandboxHost } from '../actions/sandbox.js';
 import {
   NonRetryableError,
@@ -193,7 +193,7 @@ const STABLE_MS = 30_000;
 
 function networkOf(m: ConnectorConfig): ConnectorNetwork {
   const network = sandboxOf(m)?.network;
-  return network === undefined ? 'host' : network.allow.length === 0 ? 'none' : 'allowlist';
+  return network === undefined ? 'host' : netReachesAny(network) ? 'allowlist' : 'none';
 }
 
 interface Managed {

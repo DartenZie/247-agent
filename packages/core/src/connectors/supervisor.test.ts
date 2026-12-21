@@ -1687,6 +1687,54 @@ describe('ConnectorSupervisor with a sandboxed acp connector', () => {
     expect(existsSync(dirname(socket))).toBe(false);
   });
 
+  /** An origin on this machine's loopback, and what the fake agent's last fetch got. */
+  const loopbackOrigin = async (): Promise<string> => {
+    origin = createHttpServer((req, res) => res.end(`origin saw ${req.url ?? ''}`));
+    await new Promise<void>((r) => origin?.listen(0, '127.0.0.1', r));
+    return String((origin.address() as AddressInfo).port);
+  };
+  const fetched = (): Record<string, unknown> =>
+    JSON.parse(readFileSync(join(dir, 'FETCH_RESULT.json'), 'utf8')) as Record<string, unknown>;
+
+  it('refuses a name under allow that resolves to loopback, and says where it goes', async () => {
+    const port = await loopbackOrigin();
+    const s = makeSandboxed({ backend: 'bwrap', network: { allow: [`localhost:${port}`] } });
+    await s.start();
+    await turn(s, `[[fetch: http://localhost:${port}/hello]]`);
+    expect(fetched()).toMatchObject({
+      status: 403,
+      body: expect.stringMatching(
+        /^247-agent: localhost resolves to (127\.0\.0\.1|::1), a loopback or private address, .*list the name under network\.allow_private\n$/,
+      ) as string,
+    });
+    expect(
+      metrics.registry.value('oa_sandbox_net_requests_total', {
+        connector: 'claude',
+        result: 'denied',
+      }),
+    ).toBe(1);
+  });
+
+  it('reaches a name on this machine through allow_private, which opens the proxy by itself', async () => {
+    const port = await loopbackOrigin();
+    const s = makeSandboxed({
+      backend: 'bwrap',
+      network: { allow_private: [`localhost:${port}`] },
+    });
+    await s.start();
+    expect(s.status()[0]).toMatchObject({ state: 'up', sandbox: 'bwrap', network: 'allowlist' });
+    expect(lines).toContainEqual(
+      expect.objectContaining({
+        msg: 'sandbox.net_proxy',
+        connector: 'claude',
+        allow: '',
+        allow_private: `localhost:${port}`,
+      }),
+    );
+    await turn(s, `[[fetch: http://localhost:${port}/hello]]`);
+    expect(fetched()).toMatchObject({ status: 200, body: 'origin saw /hello' });
+  });
+
   it('cuts the network off entirely for an empty allowlist: no proxy, no bridge', async () => {
     const s = makeSandboxed({ backend: 'bwrap', network: { allow: [] } });
     await s.start();

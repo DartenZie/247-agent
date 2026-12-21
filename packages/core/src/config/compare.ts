@@ -221,7 +221,7 @@ interface SandboxLike {
   extra_args: string[];
   ro_binds: string[];
   rw_binds: string[];
-  network?: { allow: string[] } | undefined;
+  network?: { allow: string[]; allow_private?: string[] | undefined } | undefined;
 }
 
 /** What a sandbox change opens or closes; `at` prefixes each message. */
@@ -278,15 +278,38 @@ function compareSandbox(at: string, o: SandboxLike, n: SandboxLike, kind: string
   if (o.network !== undefined && n.network === undefined) {
     add('widened', 'network allowlist removed: the program has the host network');
   } else if (o.network === undefined && n.network !== undefined) {
-    add('narrowed', `network limited to ${show(n.network.allow)}`);
+    const priv = n.network.allow_private ?? [];
+    add(
+      'narrowed',
+      `network limited to ${show(n.network.allow)}${priv.length === 0 ? '' : ` and private addresses through ${show(priv)}`}`,
+    );
   } else if (o.network !== undefined && n.network !== undefined) {
-    const added = n.network.allow.filter((h) => !o.network?.allow.includes(h));
-    const removed = o.network.allow.filter((h) => !n.network?.allow.includes(h));
-    if (added.length > 0) {
-      add('widened', `network allows ${quoteList(added)} now`, added);
-    }
-    if (removed.length > 0) {
-      add('narrowed', `network no longer allows ${quoteList(removed)}`, removed);
+    // An entry under allow_private admits its host and also lets it reach loopback and
+    // private addresses: adding one there widens even when allow had it, and an entry
+    // that moves from allow_private to allow only loses the private addresses.
+    const oPriv = o.network.allow_private ?? [];
+    const nPriv = n.network.allow_private ?? [];
+    const lists = [
+      [
+        n.network.allow.filter((h) => !o.network?.allow.includes(h) && !oPriv.includes(h)),
+        o.network.allow.filter((h) => !n.network?.allow.includes(h) && !nPriv.includes(h)),
+        (h: string) => `network allows ${h} now`,
+        (h: string) => `network no longer allows ${h}`,
+      ],
+      [
+        nPriv.filter((h) => !oPriv.includes(h)),
+        oPriv.filter((h) => !nPriv.includes(h)),
+        (h: string) => `network reaches private addresses through ${h} now`,
+        (h: string) => `network no longer reaches private addresses through ${h}`,
+      ],
+    ] as const;
+    for (const [added, removed, wider, narrower] of lists) {
+      if (added.length > 0) {
+        add('widened', wider(quoteList(added)), added);
+      }
+      if (removed.length > 0) {
+        add('narrowed', narrower(quoteList(removed)), removed);
+      }
     }
   }
   return out;

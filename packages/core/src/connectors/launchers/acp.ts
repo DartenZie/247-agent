@@ -1,5 +1,6 @@
 import { join } from 'node:path';
 
+import { netReachesAny } from '../../actions/sandbox-net.js';
 import { buildSandboxArgv, type SandboxHost } from '../../actions/sandbox.js';
 import { errorMessage } from '../../errors.js';
 import { mkdirPrivate } from '../../private-fs.js';
@@ -79,7 +80,7 @@ export class AcpLauncher implements Launcher {
    * writable, its home under it, the manifest's `cwd` (else that home) as cwd and the
    * agent's environment set inside; bwrap itself runs with the host environment. With
    * `sandbox.network` the sandbox gets no network but the proxy opened here for its
-   * `allow` list (none at all for an empty one).
+   * `allow` and `allow_private` lists (none at all when both are empty).
    */
   private async spawnArgs(
     req: LaunchRequest,
@@ -100,9 +101,11 @@ export class AcpLauncher implements Launcher {
     const home = agentHome(workDir, m.name);
     // The agent's login and config live here: closed to other users like its workspaces.
     mkdirPrivate(home);
-    const allow = sandbox.network?.allow ?? [];
+    const network = sandbox.network;
     const proxy =
-      allow.length === 0 ? undefined : await this.opts.proxies.openFor(m.name, allow, req.log);
+      network === undefined || !netReachesAny(network)
+        ? undefined
+        : await this.opts.proxies.openFor(m.name, network, req.log);
     return {
       exec: buildSandboxArgv({
         sandbox,

@@ -1,19 +1,25 @@
 /**
  * The filtering proxy behind a sandboxed agent program's network allowlist
- * (`sandbox.network.allow` on an `acp` manifest; docs/internal/connectors.md, docs/internal/security.md). The sandbox has no
- * network of its own (`--unshare-net`): the one way out is this HTTP proxy, which the
- * daemon serves on a Unix socket bound into that sandbox alone and the bridge inside
- * (`actions/sandbox-net.ts`) offers the agent as `HTTP(S)_PROXY`. It serves `CONNECT
- * host:port` (HTTPS and anything else that tunnels) and absolute-form `http://` requests,
- * and lets through only what an `allow` entry names; the rest gets a 403 and a
- * `sandbox.net_denied` line. It never reads a tunnel: TLS stays end to end, so the
- * allowlist judges the host a client asks for, not what it sends there.
+ * (`sandbox.network` on an `acp` manifest; docs/internal/connectors.md,
+ * docs/internal/security.md). The sandbox has no network of its own (`--unshare-net`):
+ * the one way out is this HTTP proxy, which the daemon serves on a Unix socket bound into
+ * that sandbox alone and the bridge inside (`actions/sandbox-net.ts`) offers the agent as
+ * `HTTP(S)_PROXY`. It serves `CONNECT host:port` (HTTPS and anything else that tunnels)
+ * and absolute-form `http://` requests, and lets through only what an `allow` or
+ * `allow_private` entry names; the rest gets a 403 and a `sandbox.net_denied` line. It
+ * never reads a tunnel: TLS stays end to end, so the allowlist judges the host a client
+ * asks for, not what it sends there.
  *
- * Names are resolved here, on the host, and the connection goes to the address that was
- * checked. A wildcard entry (`*.example.com`) never reaches a loopback, private or
- * link-local address: a name anyone can register under an allowed suffix must not point
- * the agent at the host's own services or a cloud metadata endpoint. An entry that names
- * the host exactly (or an IP address) is the operator's word and resolves anywhere.
+ * Names are resolved here, on the host, once per connection, and the socket connects to
+ * the addresses that passed the check, never to a second answer (DNS rebinding). A name
+ * matched by an `allow` entry, exact or wildcard, reaches public addresses only: neither
+ * a name anyone can register under an allowed suffix nor a record someone else changes
+ * may point the agent at the host's own services, the internal network or a cloud
+ * metadata endpoint. A name matched by an `allow_private` entry may also reach loopback
+ * and private addresses (`addressClass`), never link-local ones nor any other non-public
+ * class. Of a name's records, those out of reach are dropped and the rest are tried; with
+ * none left the request is refused. An IP-address entry names the address and is
+ * connected to without a lookup, whatever its range.
  */
 import { lookup as dnsLookup } from 'node:dns';
 import { chmodSync, rmSync } from 'node:fs';
@@ -41,6 +47,8 @@ export type NetProxyResult = 'allowed' | 'denied' | 'failed' | 'dropped';
 export interface NetProxyOptions {
   /** `sandbox.network.allow`, as validated by the manifest schema. */
   allow: readonly string[];
+  /** `sandbox.network.allow_private`: names that may also resolve to loopback or private addresses. */
+  allowPrivate?: readonly string[] | undefined;
   /** Where to listen: a path in a directory only the daemon can enter. */
   socket: string;
   log: Logger;
@@ -128,9 +136,33 @@ function embeddedV4(address: string): string | undefined {
 }
 
 /**
- * True for an address a wildcard entry must not reach. IPv4-mapped IPv6 is judged as IPv4,
- * and so is an address behind NAT64 (`64:ff9b::/96`), which on an IPv6-only network is how
- * every IPv4 host is reached, the private ones included.
+ * What a name under `allow_private` may also reach: loopback, RFC 1918, CGNAT
+ * (100.64.0.0/10) and unique-local IPv6. Judged on the address as written, so an
+ * IPv4-mapped or NAT64 form of one of these is not one of them.
+ */
+const PRIVATE_V4 = new BlockList();
+for (const [address, prefix] of [
+  ['127.0.0.0', 8],
+  ['10.0.0.0', 8],
+  ['172.16.0.0', 12],
+  ['192.168.0.0', 16],
+  ['100.64.0.0', 10],
+] as const) {
+  PRIVATE_V4.addSubnet(address, prefix, 'ipv4');
+}
+const PRIVATE_V6 = new BlockList();
+PRIVATE_V6.addAddress('::1', 'ipv6');
+PRIVATE_V6.addSubnet('fc00::', 7, 'ipv6');
+
+/** Link-local: never reached through a name. Only for the message; `NON_PUBLIC` covers it. */
+const LINK_LOCAL = new BlockList();
+LINK_LOCAL.addSubnet('169.254.0.0', 16, 'ipv4');
+LINK_LOCAL.addSubnet('fe80::', 10, 'ipv6');
+
+/**
+ * True for an address a name under `allow` must not reach. IPv4-mapped IPv6 is judged
+ * as IPv4, and so is an address behind NAT64 (`64:ff9b::/96`), which on an IPv6-only
+ * network is how every IPv4 host is reached, the private ones included.
  */
 export function isNonPublicAddress(address: string): boolean {
   if (!isIPv6(address)) {
@@ -146,16 +178,55 @@ export function isNonPublicAddress(address: string): boolean {
   return v4 === undefined || NON_PUBLIC.check(v4, 'ipv4');
 }
 
-/** A name allowed by a wildcard resolved to nothing but non-public addresses. */
-class NonPublicAddressError extends Error {
-  constructor(host: string, address: string) {
-    super(`${host} resolves to ${address}, which a wildcard entry does not reach`);
-    this.name = 'NonPublicAddressError';
+/**
+ * How a name's address is judged: `public` is reached through any entry, `private`
+ * (loopback, RFC 1918, CGNAT, unique-local) only through `allow_private`, `link-local`
+ * and `refused` (every other non-public class, IPv4-mapped and NAT64 forms included)
+ * never through a name.
+ */
+export type AddressClass = 'public' | 'private' | 'link-local' | 'refused';
+
+export function addressClass(address: string): AddressClass {
+  if (!isNonPublicAddress(address)) {
+    return 'public';
+  }
+  const v6 = isIPv6(address);
+  if (v6 ? PRIVATE_V6.check(address, 'ipv6') : PRIVATE_V4.check(address, 'ipv4')) {
+    return 'private';
+  }
+  return LINK_LOCAL.check(address, v6 ? 'ipv6' : 'ipv4') ? 'link-local' : 'refused';
+}
+
+/**
+ * A name resolved to nothing its entry may reach. The message says why and, for a
+ * loopback or private address under `allow`, where the name goes instead: it is the
+ * reason in the `sandbox.net_denied` line and the body of the 403.
+ */
+class OutOfReachError extends Error {
+  constructor(host: string, address: string, cls: AddressClass) {
+    super(
+      cls === 'private'
+        ? `${host} resolves to ${address}, a loopback or private address, which a name under network.allow does not reach: list the name under network.allow_private`
+        : `${host} resolves to ${address}, ${cls === 'link-local' ? 'a link-local' : 'a non-public'} address, which no name in the allowlist reaches`,
+    );
+    this.name = 'OutOfReachError';
   }
 }
 
-/** `lookup` that keeps only public addresses, so the socket connects to what was checked. */
-export function publicOnly(lookup: LookupFunction): LookupFunction {
+/**
+ * `lookup` that keeps only the addresses a name may reach: public ones, and loopback and
+ * private ones too when `admitPrivate`. The socket connects to what it hands back, so
+ * what was checked is what is reached. When nothing is left the lookup fails, naming a
+ * private address first under `allow`, since moving the name is the fix.
+ */
+export function guardLookup(lookup: LookupFunction, admitPrivate: boolean): LookupFunction {
+  const reachable = (cls: AddressClass): boolean =>
+    cls === 'public' || (admitPrivate && cls === 'private');
+  const refusal = (hostname: string, addresses: readonly string[]): OutOfReachError => {
+    const judged = addresses.map((a) => ({ a, cls: addressClass(a) }));
+    const shown = judged.find((j) => j.cls === 'private' && !admitPrivate) ?? judged[0];
+    return new OutOfReachError(hostname, shown?.a ?? '?', shown?.cls ?? 'refused');
+  };
   return (hostname, options, callback) => {
     lookup(hostname, options, (err, address, family) => {
       if (err !== null) {
@@ -163,16 +234,22 @@ export function publicOnly(lookup: LookupFunction): LookupFunction {
         return;
       }
       if (typeof address === 'string') {
-        if (isNonPublicAddress(address)) {
-          callback(new NonPublicAddressError(hostname, address), address, family);
-        } else {
+        if (reachable(addressClass(address))) {
           callback(null, address, family);
+        } else {
+          callback(refusal(hostname, [address]), address, family);
         }
         return;
       }
-      const ok = address.filter((a) => !isNonPublicAddress(a.address));
+      const ok = address.filter((a) => reachable(addressClass(a.address)));
       if (ok.length === 0) {
-        callback(new NonPublicAddressError(hostname, address[0]?.address ?? '?'), address);
+        callback(
+          refusal(
+            hostname,
+            address.map((a) => a.address),
+          ),
+          address,
+        );
       } else {
         callback(null, ok);
       }
@@ -246,7 +323,8 @@ function reply(sock: Duplex, status: number, reason: string, body: string): void
 
 /**
  * Opens the proxy for one sandboxed program: an HTTP server on `socket` (0600) that
- * applies `allow` to every request. The caller closes it when the program is gone.
+ * applies `allow` and `allowPrivate` to every request. The caller closes it when the
+ * program is gone.
  */
 export async function openNetProxy(opts: NetProxyOptions): Promise<NetProxy> {
   if (Buffer.byteLength(opts.socket) > MAX_SOCKET_PATH) {
@@ -254,9 +332,19 @@ export async function openNetProxy(opts: NetProxyOptions): Promise<NetProxy> {
       `the proxy socket path ${opts.socket} is longer than ${String(MAX_SOCKET_PATH)} bytes`,
     );
   }
-  const rules = opts.allow.map(parseNetRule);
+  const allowPrivate = opts.allowPrivate ?? [];
+  const rules = [...opts.allow, ...allowPrivate].map(parseNetRule);
+  const privateRules = allowPrivate.map(parseNetRule);
   const lookup = opts.lookup ?? dnsLookup;
-  const guarded = publicOnly(lookup);
+  const publicOnly = guardLookup(lookup, false);
+  const privateToo = guardLookup(lookup, true);
+  /**
+   * Every name is resolved through a guard; which one depends on whether an
+   * `allow_private` entry covers the target, whatever else matched it. An address target
+   * is connected to without a lookup: only an `allow` entry naming it lets it through.
+   */
+  const lookupFor = (target: Target): LookupFunction =>
+    matchNetRule(privateRules, target.host, target.port) === undefined ? publicOnly : privateToo;
   const connectTimeoutMs = opts.connectTimeoutMs ?? CONNECT_TIMEOUT_MS;
   const log = opts.log;
   const count = (result: NetProxyResult): void => opts.onRequest?.(result);
@@ -288,7 +376,7 @@ export async function openNetProxy(opts: NetProxyOptions): Promise<NetProxy> {
     `247-agent: ${target.host}:${String(target.port)} is not in this sandbox's network allowlist\n`;
   /** An upstream that could not be reached: refused by the address check, or just down. */
   const unreachable = (target: Target, err: unknown): { status: number; body: string } => {
-    if (err instanceof NonPublicAddressError) {
+    if (err instanceof OutOfReachError) {
       count('denied');
       note('sandbox.net_denied', target, err.message);
       return { status: 403, body: `247-agent: ${err.message}\n` };
@@ -319,8 +407,7 @@ export async function openNetProxy(opts: NetProxyOptions): Promise<NetProxy> {
       reply(client, 400, 'Bad Request', '247-agent: CONNECT takes host:port\n');
       return;
     }
-    const rule = matchNetRule(rules, target.host, target.port);
-    if (rule === undefined) {
+    if (matchNetRule(rules, target.host, target.port) === undefined) {
       count('denied');
       note('sandbox.net_denied', target, 'not in the allowlist');
       client.on('error', () => undefined);
@@ -331,7 +418,7 @@ export async function openNetProxy(opts: NetProxyOptions): Promise<NetProxy> {
       host: target.host,
       port: target.port,
       allowHalfOpen: true,
-      lookup: rule.wildcard ? guarded : lookup,
+      lookup: lookupFor(target),
     });
     track(upstream);
     let connected = false;
@@ -378,8 +465,7 @@ export async function openNetProxy(opts: NetProxyOptions): Promise<NetProxy> {
       text(400, '247-agent: this is a proxy; it serves CONNECT and absolute http:// requests\n');
       return;
     }
-    const rule = matchNetRule(rules, target.host, target.port);
-    if (rule === undefined) {
+    if (matchNetRule(rules, target.host, target.port) === undefined) {
       count('denied');
       note('sandbox.net_denied', target, 'not in the allowlist');
       text(403, denied(target));
@@ -394,7 +480,7 @@ export async function openNetProxy(opts: NetProxyOptions): Promise<NetProxy> {
       // must not be asked for another site it happens to serve.
       headers: { ...endToEnd(req.headers), host: target.authority },
       agent: false,
-      lookup: rule.wildcard ? guarded : lookup,
+      lookup: lookupFor(target),
       timeout: connectTimeoutMs,
     });
     upstream.on('socket', (sock) => {
@@ -480,7 +566,11 @@ export async function openNetProxy(opts: NetProxyOptions): Promise<NetProxy> {
   server.on('error', (err) => {
     log.warn('sandbox.net_proxy_error', { error: err.message });
   });
-  log.info('sandbox.net_proxy', { socket: opts.socket, allow: opts.allow.join(',') });
+  log.info('sandbox.net_proxy', {
+    socket: opts.socket,
+    allow: opts.allow.join(','),
+    allow_private: allowPrivate.join(','),
+  });
 
   let closed: Promise<void> | undefined;
   return {

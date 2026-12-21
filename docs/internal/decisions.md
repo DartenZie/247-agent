@@ -120,9 +120,14 @@ bwrap can only share the host's network or cut it off. An allowlist is built fro
 empty network namespace, a proxy the core serves on a Unix socket beside the core
 socket, and a small bridge inside the sandbox that exposes the proxy on loopback and
 sets `HTTP_PROXY`/`HTTPS_PROXY`. The proxy judges host and port and never reads a
-tunnel: it limits where the agent talks, not what it says. Wildcards never resolve to
-loopback, private or link-local addresses, so a name under an allowed suffix cannot
-point the agent at the host's own services.
+tunnel: it limits where the agent talks, not what it says. No name, exact or wildcard,
+reaches a loopback or private address unless it is listed under `allow_private`, and no
+name reaches a link-local one: whoever controls a name's DNS (a registrant under an
+allowed suffix, or the operator of an exact name's zone) must not be able to point the
+agent at the host's own services, the internal network or a cloud metadata endpoint.
+Internal hosts stay reachable by name through the separate list, because the agent asks
+the proxy for the name and TLS checks the certificate against it, so listing the address
+instead does not help. An address entry needs no lookup and stays the operator's word.
 
 ## `decide` only through OpenRouter's Decisions API
 

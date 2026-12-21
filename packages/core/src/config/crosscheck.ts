@@ -8,7 +8,7 @@ import {
   type SandboxConfig,
 } from '../actions/sandbox.js';
 import { parseSchemaText } from '../actions/output-schema.js';
-import { netProxySocket } from '../actions/sandbox-net.js';
+import { netProxySocket, netReachesAny } from '../actions/sandbox-net.js';
 import type { AgentActionConfig } from '../actions/agent.js';
 import {
   listsTask,
@@ -664,10 +664,11 @@ export function checkSandboxes(
         );
       });
     }
-    // The supervisor opens a proxy only for a non-empty allowlist.
-    const allow = m.sandbox !== undefined && 'network' in m.sandbox ? m.sandbox.network?.allow : [];
+    // The supervisor opens a proxy only for an allowlist with an entry.
+    const network =
+      m.sandbox !== undefined && 'network' in m.sandbox ? m.sandbox.network : undefined;
     const proxyTooLong =
-      (allow ?? []).length === 0 || ctx.netProxyDir === undefined
+      network === undefined || !netReachesAny(network) || ctx.netProxyDir === undefined
         ? undefined
         : socketPathProblem(netProxySocket(ctx.netProxyDir));
     if (proxyTooLong !== undefined) {
