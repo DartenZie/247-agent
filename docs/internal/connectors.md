@@ -109,7 +109,24 @@ streams, that logs 100 lines per 10-second window and drops the rest. The droppe
 goes to `oa_connector_output_dropped_total` at once and to the log as one `warn`
 `connector.output_dropped` (`lines`, `limit`, `window_ms`) before the next line
 that fits, at the end of the window, or when the stream ends. The lines carry the
-connector's name and no run id: a connector process is not part of a run. Spawn happens at start, after a crash, on `oa connector restart`, and on a
+connector's name and no run id: a connector process is not part of a run.
+
+**A start that fails** (#358). A `stdio` or `acp` program that dies, or never answers,
+before it completes `initialize` leaves the connector `down` with `cannot start: <why>`
+as its `error` (`oa connector list`, `GET /v1/connectors`, the `connector.failed` log
+line). When the program wrote to stderr, `; stderr: <its last lines>` follows, so the
+cause shows where the operator looks first: bwrap's message for a sandbox that cannot
+start, a missing login, a bad config (`launchers/index.ts`, `startError`). The lines come
+from `pipeLines` through `LastLines` (`output.ts`), so they are only lines the log
+showed, each already cut at 2000 characters and past the rate limit; blank lines are
+skipped and the lines joined with ` | `. Before the tail is cut to its last 300
+characters (`START_ERROR_TAIL_CHARS`), `connectorRedactions` (`child-env.ts`) replaces
+every secret the manifest names as `[secret:<name>]`, each line of a multi-line one too,
+and every value of the program's environment and of bwrap's as `[env:<NAME>]`, except
+the names and paths that explain a failure (`PATH`, `HOME`, the locale, the user,
+`OA_HOME`, `OA_CONNECTOR_NAME`, `OA_CORE_SOCKET`, the CA paths), because the API shows
+the error to whoever holds the socket and the log line goes wherever the journal goes. A
+start the supervisor aborted carries no tail. Spawn happens at start, after a crash, on `oa connector restart`, and on a
 reload that changed the manifest. `core.start()` does not wait for the spawns: a
 connector that hangs in setup shows as `starting` while the API, pollers, retention and
 batch polling run (#195). It calls `supervisor.start()` before `executor.start()`, and

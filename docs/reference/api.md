@@ -506,8 +506,10 @@ A supervised process:
 
 `transport` is `stdio`, `none` or `acp`; `sandbox` is `none` or `bwrap`; `network` is
 `host`, `none` or `allowlist`; `state` is `starting`, `up`, `down`, `stopped` or
-`external`; `health` is `null` without `health:` in the manifest, and `ok` is `null`
-before the first check.
+`external`; `error` is why it is not up, or `null`, and for a program that exited before
+it was ready ends with what it last wrote to standard error
+([connectors](../connectors/index.md#lifecycle)); `health` is `null`
+without `health:` in the manifest, and `ok` is `null` before the first check.
 
 A built-in poller has no `health` key:
 

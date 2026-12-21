@@ -149,7 +149,8 @@ service unit without the options that stop bubblewrap (`RestrictNamespaces=`,
 more), which the [production](../operations/production.md#sandboxing-needs-bubblewrap)
 page lists with what bubblewrap prints for each. Where bubblewrap cannot start a
 sandbox, the daemon logs `core.sandbox_unavailable` with the cause, the spawn fails and
-the connector stays down with the error in `oa connector list`. Because the process is shared by concurrent runs,
+the connector stays down; `oa connector list` shows bubblewrap's message at the end of
+its error. Because the process is shared by concurrent runs,
 the sandbox is per program, not per run: an agent can see other runs' workspaces under
 `work_dir`.
 
