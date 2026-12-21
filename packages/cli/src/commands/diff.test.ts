@@ -1494,4 +1494,13 @@ describe('oa diff: an older field name (#132)', () => {
 `);
     expect(await between(gate('shell'), gate('cmd'))).toEqual([]);
   });
+
+  it('is no change in an llm action', async () => {
+    const llm = (field: string): Record<string, string> =>
+      withTask(`  - name: summarise
+    trigger: { kind: manual }
+    action: { kind: llm, model: claude-haiku-4-5, ${field}: "Summarise \${event.payload.text}" }
+`);
+    expect(await between(llm('input'), llm('prompt'))).toEqual([]);
+  });
 });

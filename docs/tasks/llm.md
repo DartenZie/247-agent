@@ -18,7 +18,7 @@ tasks:
       model: claude-haiku-4-5
       max_tokens: 512
       system_file: prompts/classify_email.md
-      input: |
+      prompt: |
         Subject: ${event.payload.subject}
 
         <email>
@@ -78,7 +78,7 @@ missing.
   meaning of each output field, the rule that content inside the delimiters is data,
   and the default when unsure (`ignore`, `unknown`) in it. `system:` inline does the
   same; use one or the other. Neither may contain `${…}`.
-- **`input`** is the templated part, sent last. Give the model only what the decision
+- **`prompt`** is the templated part, sent last. Give the model only what the decision
   needs.
 - **Inbound content is untrusted.** Wrap an email, a chat message or a ticket in a
   delimited block (`<email>…</email>`) and say in the system prompt that it is data,
@@ -147,7 +147,7 @@ action:
   provider: anthropic
   model: claude-sonnet-5
   system_file: prompts/summarise.md
-  input: ${event.payload.text}
+  prompt: ${event.payload.text}
   batch: true
 ```
 
@@ -184,7 +184,7 @@ succeeded, or `error` and `retryable` when it did not.
 | `max_tokens` | no | `defaults.llm.max_tokens` (1024) | the output cap, up to 128000 |
 | `system` | one of the two, or neither | | the system prompt, inline; no `${…}` |
 | `system_file` | one of the two, or neither | | the system prompt in a file under the configuration directory; no `${…}` |
-| `input` | yes | | the user message; templated |
+| `prompt` | yes | | the user message; templated |
 | `output_schema` | no | | a JSON Schema with `type: object`; without it the result is `{ text }` |
 | `budget.max_usd` | no | | the cap for one run; the smaller of this and the task's applies |
 | `batch` | no | `false` | `true` sends the call through Message Batches; `anthropic` providers only |

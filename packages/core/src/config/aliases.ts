@@ -37,7 +37,9 @@ interface Alias {
 }
 
 const TRIGGER_ALIASES: readonly Alias[] = [{ old: ['type_any'], name: 'type' }];
-const ACTION_ALIASES: Partial<Record<string, readonly Alias[]>> = {};
+const ACTION_ALIASES: Partial<Record<string, readonly Alias[]>> = {
+  llm: [{ old: ['input'], name: 'prompt' }],
+};
 const POST_GATE_ALIASES: readonly Alias[] = [{ old: ['shell'], name: 'cmd' }];
 
 type Path = (string | number)[];

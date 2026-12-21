@@ -50,7 +50,7 @@ reduced set.
 ### Writing a literal `${`
 
 Write `$${` where the text needs a literal `${`, such as a shell parameter expansion in
-an inline script or a code sample in an `input` or a `prompt`. `$${` renders to `${`.
+an inline script or a code sample in a `prompt`. `$${` renders to `${`.
 The text after it is not an expression, but a later `${…}` in the same string still
 renders: `$${name:-${run.id}}` gives `${name:-run_…}`.
 
@@ -79,8 +79,7 @@ The escape works only where templates render. A static field, such as `system` o
 
 - `system` and `system_file` of an `llm` action, `system_file` of an `agent` action,
   and the `questions` of a `decide` action are static, so they can be cached and so
-  inbound content cannot rewrite them. Put dynamic text in `input`, `prompt` or
-  `state`.
+  inbound content cannot rewrite them. Put dynamic text in `prompt` or `state`.
 - `secrets` may appear only inside `action`, only as `secrets.<name>`, never as a whole.
   `oa validate` refuses it anywhere else.
 

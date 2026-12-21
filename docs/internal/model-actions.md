@@ -52,7 +52,7 @@ cost per response, and an unpriced response at run time fails the run (below).
 
 `actions/llm.ts` fills defaults, reads `system_file` through the port (relative to the
 `agent.yaml` directory and kept under it; `system`/`system_file` are exclusive and may
-not contain `${`), renders `input`, takes the smaller of the action's and the task's
+not contain `${`), renders `prompt`, takes the smaller of the action's and the task's
 `budget.max_usd`, and calls `ctx.llm.call()`. `max_tokens` is at most 128 000;
 `effort` is `low | medium | high`. The service (`LlmService.call`):
 

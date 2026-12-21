@@ -45,7 +45,7 @@ const TASKS = `tasks:
     action: { kind: shell, cmd: ["true"] }
   - name: ask
     trigger: { kind: manual }
-    action: { kind: llm, input: hello, output_schema: { type: object } }
+    action: { kind: llm, prompt: hello, output_schema: { type: object } }
   - name: on_ping
     trigger: { kind: event, type: ping }
     action: { kind: shell, cmd: ["true"] }

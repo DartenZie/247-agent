@@ -98,7 +98,7 @@ tasks:
       kind: llm
       max_tokens: 512
       system_file: prompts/classify_email.md
-      input: |
+      prompt: |
         Subject: \${event.payload.subject}
 
         <email>

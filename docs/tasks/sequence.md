@@ -51,7 +51,7 @@ tasks:
       kind: sequence
       steps:
         - kind: llm
-          input: "Title: ${event.payload.title}\n\n${event.payload.body}"
+          prompt: "Title: ${event.payload.title}\n\n${event.payload.body}"
           output_schema:
             type: object
             properties: { kind: { type: string, enum: [bug, feature, question] } }

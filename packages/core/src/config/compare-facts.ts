@@ -492,7 +492,7 @@ function restText(a: TaskAction): string {
     case 'connector':
       return `calls ${quote(a.op)} of connector ${quote(a.connector)} with args ${quoteLong(canonical(maskDeep(a.args)))}`;
     case 'llm':
-      return `input ${quoteLong(maskText(typeof a.input === 'string' ? a.input : canonical(a.input)))}`;
+      return `prompt ${quoteLong(maskText(a.prompt))}`;
     case 'wait':
       return `waits for ${quote(a.for.type)}`;
     default:

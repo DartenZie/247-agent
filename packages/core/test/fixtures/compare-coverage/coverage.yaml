@@ -25,7 +25,7 @@ tasks:
     action:
       kind: llm
       system: Summarise the directory listing.
-      input: '${event.payload.dir}'
+      prompt: '${event.payload.dir}'
       batch: true
   - name: coverage_agent
     trigger: { kind: manual }

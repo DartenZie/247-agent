@@ -51,7 +51,7 @@ const task = (action: Record<string, unknown>) =>
   Task.parse({
     name: 'a',
     trigger: { kind: 'manual' },
-    action: { kind: 'llm', input: 'x', ...action },
+    action: { kind: 'llm', prompt: 'x', ...action },
   });
 
 const shell = Task.parse({
@@ -730,12 +730,12 @@ describe('model steps inside a sequence', () => {
     });
 
   it('checks llm and decide steps like top-level actions, at the step path', () => {
-    expect(checkLlmTasks([sequence({ kind: 'llm', input: 'x' })], ctx())).toEqual([]);
+    expect(checkLlmTasks([sequence({ kind: 'llm', prompt: 'x' })], ctx())).toEqual([]);
     expect(
       checkLlmTasks(
         [
           sequence(
-            { kind: 'llm', input: 'x', model: 'claude-9' },
+            { kind: 'llm', prompt: 'x', model: 'claude-9' },
             {
               kind: 'decide',
               provider: 'anthropic',

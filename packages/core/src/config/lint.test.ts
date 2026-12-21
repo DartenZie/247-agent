@@ -87,7 +87,7 @@ describe('lintTasks', () => {
       {
         name: 'prompt',
         trigger: { kind: 'manual' },
-        action: { kind: 'llm', input: 'Is it ${ event.payload.urgent == true }?' },
+        action: { kind: 'llm', prompt: 'Is it ${ event.payload.urgent == true }?' },
       },
     ]);
     expect(lintTasks(tasks).map((w) => w.path)).toEqual([
@@ -97,7 +97,7 @@ describe('lintTasks', () => {
       'tasks[0].emit[0].each',
       'tasks[0].emit[0].payload.flag',
       'tasks[0].state_updates.site.flag',
-      'tasks[1].action.input',
+      'tasks[1].action.prompt',
     ]);
     expect(lintTasks(tasks)[1]?.message).toBe(
       "steps[0] > '3': '3' is a string and JMESPath orders only numbers; write `3`",
@@ -149,7 +149,7 @@ describe('lintTasks', () => {
         trigger: { kind: 'manual' },
         action: {
           kind: 'llm',
-          input: 'draft it',
+          prompt: 'draft it',
           output_schema: {
             type: 'object',
             properties: { body: { type: 'string', description: 'keep ${name} as written' } },

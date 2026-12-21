@@ -80,6 +80,23 @@ describe('older field names', () => {
     ]);
   });
 
+  it('moves input to prompt on an llm action and step, never on another kind', () => {
+    const llm = { kind: 'llm', input: 'x' };
+    const r = normaliseAction({ kind: 'sequence', steps: [llm, { kind: 'decide', input: 'y' }] });
+    expect(r.value).toEqual({
+      kind: 'sequence',
+      steps: [
+        { kind: 'llm', prompt: 'x' },
+        { kind: 'decide', input: 'y' },
+      ],
+    });
+    expect(r.uses.map((u) => u.path.join('.'))).toEqual(['steps.0.input']);
+    expect(normaliseAction({ kind: 'llm', input: 'x', prompt: 'y' }).value).toEqual({
+      kind: 'llm',
+      prompt: 'y',
+    });
+  });
+
   it('lists the uses of a tasks file by task', () => {
     const doc = {
       tasks: [

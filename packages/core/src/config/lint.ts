@@ -247,7 +247,7 @@ const RENDERED: Record<TaskConfig['action']['kind'], readonly string[]> = {
   connector: ['args'],
   wait: ['for'],
   sequence: [],
-  llm: ['input'],
+  llm: ['prompt'],
   decide: ['state'],
   agent: ['prompt', 'post'],
   chat: [],

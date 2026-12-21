@@ -250,6 +250,7 @@ is read until 1.0 as exactly its new name; the user page mirrors this table in
 |---|---|---|
 | `type_any` | `type` (a string or a non-empty list) | an event trigger |
 | `shell` | `cmd` | an `agent` action's `post` gate |
+| `input` | `prompt` | an `llm` action |
 
 - **Parsing.** `Task` is a `z.preprocess` of `normaliseTask` over `TaskShape`: each older
   name is moved to its new name before the schema sees it, so the schema, the runners and

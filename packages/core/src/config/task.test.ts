@@ -21,7 +21,7 @@ describe('Task schema: budget and llm actions', () => {
         ...base,
         action: {
           kind: 'llm',
-          input: 'Classify: ${event.payload.body}',
+          prompt: 'Classify: ${event.payload.body}',
           output_schema: { type: 'object' },
         },
         budget: { max_usd: 0.5 },
@@ -30,11 +30,11 @@ describe('Task schema: budget and llm actions', () => {
     expect(issues({ ...base, budget: { max_usd: 0 } })).toEqual([
       'budget.max_usd: Too small: expected number to be >0',
     ]);
-    expect(issues({ ...base, action: { kind: 'llm', input: 'x', batch: true } })).toEqual([]);
-    expect(issues({ ...base, action: { kind: 'llm', input: 'x', batch: 'yes' } })).toEqual([
+    expect(issues({ ...base, action: { kind: 'llm', prompt: 'x', batch: true } })).toEqual([]);
+    expect(issues({ ...base, action: { kind: 'llm', prompt: 'x', batch: 'yes' } })).toEqual([
       'action.batch: Invalid input: expected boolean, received string',
     ]);
-    expect(issues({ ...base, action: { kind: 'llm', input: '${secrets.x}' } })).toEqual([]);
+    expect(issues({ ...base, action: { kind: 'llm', prompt: '${secrets.x}' } })).toEqual([]);
     const agent = {
       kind: 'agent',
       connector: 'claude',

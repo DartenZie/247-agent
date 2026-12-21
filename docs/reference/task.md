@@ -205,3 +205,4 @@ when only the name changed.
 |---|---|---|
 | `type_any` | `type`, which takes a list | an event [trigger](../tasks/triggers.md) |
 | `shell` | `cmd` | a [`post` gate](../tasks/agent.md) of an `agent` action |
+| `input` | `prompt` | an [`llm`](../tasks/llm.md) action |

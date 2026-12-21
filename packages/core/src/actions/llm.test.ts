@@ -21,7 +21,7 @@ const result = (over: Partial<LlmCallResult> = {}): LlmCallResult => ({
 const action = {
   kind: 'llm',
   system_file: 'prompts/classify.md',
-  input: 'Subject: ${event.payload.subject}',
+  prompt: 'Subject: ${event.payload.subject}',
   output_schema: { type: 'object', properties: { kind: { type: 'string' } } },
 };
 
@@ -32,11 +32,11 @@ describe('LlmAction schema', () => {
     );
     expect(LlmAction.safeParse({ ...action, batch: true }).success).toBe(true);
     expect(LlmAction.safeParse({ ...action, system: 'x' }).success).toBe(false);
-    expect(LlmAction.safeParse({ kind: 'llm', input: 'x', system: 'hi ${event.x}' }).success).toBe(
+    expect(LlmAction.safeParse({ kind: 'llm', prompt: 'x', system: 'hi ${event.x}' }).success).toBe(
       false,
     );
     expect(
-      LlmAction.safeParse({ kind: 'llm', input: 'x', output_schema: { type: 'array' } }).success,
+      LlmAction.safeParse({ kind: 'llm', prompt: 'x', output_schema: { type: 'array' } }).success,
     ).toBe(false);
   });
 });
@@ -81,7 +81,7 @@ describe('runLlm', () => {
     const ctx = testContext({ llm, scope: {} });
     await expect(
       runLlm(
-        { kind: 'llm', provider: 'b', model: 'n', input: 'hi', system: 'sys', max_tokens: 5 },
+        { kind: 'llm', provider: 'b', model: 'n', prompt: 'hi', system: 'sys', max_tokens: 5 },
         ctx,
       ),
     ).resolves.toEqual({ text: 'plain answer' });
@@ -94,30 +94,39 @@ describe('runLlm', () => {
     });
   });
 
+  it('runs an action an older build stored, with input as the older name of prompt', async () => {
+    const llm = fakeLlmPort({ defaults: { provider: 'a', model: 'm' }, respond: () => result() });
+    const ctx = testContext({ llm, scope: { event: { payload: { subject: 'Hi' } } } });
+    await expect(
+      runLlm({ kind: 'llm', input: 'Subject: ${event.payload.subject}' }, ctx),
+    ).resolves.toEqual({ text: 'plain answer' });
+    expect(llm.calls[0]?.req).toMatchObject({ input: 'Subject: Hi' });
+  });
+
   it('fails non-retryably without a port, provider or model, and on truncation or refusal', async () => {
-    await expect(runLlm({ kind: 'llm', input: 'x' }, testContext())).rejects.toThrow(
+    await expect(runLlm({ kind: 'llm', prompt: 'x' }, testContext())).rejects.toThrow(
       new NonRetryableError('no llm service is configured'),
     );
     const noProvider = fakeLlmPort({ defaults: { model: 'm' } });
     await expect(
-      runLlm({ kind: 'llm', input: 'x' }, testContext({ llm: noProvider })),
+      runLlm({ kind: 'llm', prompt: 'x' }, testContext({ llm: noProvider })),
     ).rejects.toThrow(/no provider/);
     const noModel = fakeLlmPort({ defaults: { provider: 'p' } });
     await expect(
-      runLlm({ kind: 'llm', input: 'x' }, testContext({ llm: noModel })),
+      runLlm({ kind: 'llm', prompt: 'x' }, testContext({ llm: noModel })),
     ).rejects.toThrow(/no model/);
     const truncated = fakeLlmPort({
       defaults: { provider: 'p', model: 'm' },
       respond: () => result({ stopReason: 'max_tokens' }),
     });
     await expect(
-      runLlm({ kind: 'llm', input: 'x' }, testContext({ llm: truncated })),
+      runLlm({ kind: 'llm', prompt: 'x' }, testContext({ llm: truncated })),
     ).rejects.toThrow(/truncated at max_tokens 1024/);
     const overflowed = fakeLlmPort({
       defaults: { provider: 'p', model: 'm' },
       respond: () => result({ stopReason: 'context_window', output: null, text: 'half an ans' }),
     });
-    const plain = runLlm({ kind: 'llm', input: 'x' }, testContext({ llm: overflowed }));
+    const plain = runLlm({ kind: 'llm', prompt: 'x' }, testContext({ llm: overflowed }));
     await expect(plain).rejects.toThrow(NonRetryableError);
     await expect(plain).rejects.toThrow(/context window/);
     const refused = fakeLlmPort({
@@ -125,7 +134,7 @@ describe('runLlm', () => {
       respond: () => result({ stopReason: 'refusal' }),
     });
     await expect(
-      runLlm({ kind: 'llm', input: 'x' }, testContext({ llm: refused })),
+      runLlm({ kind: 'llm', prompt: 'x' }, testContext({ llm: refused })),
     ).rejects.toThrow(NonRetryableError);
   });
   it('fails retryably on a billed response whose structured output is unusable', async () => {
@@ -134,7 +143,7 @@ describe('runLlm', () => {
       respond: () => result({ output: null, error: 'p: failed to parse the structured output' }),
     });
     const err = await runLlm(
-      { kind: 'llm', input: 'x', output_schema: action.output_schema },
+      { kind: 'llm', prompt: 'x', output_schema: action.output_schema },
       testContext({ llm }),
     ).catch((e: unknown) => e);
     expect((err as Error).message).toBe('p: failed to parse the structured output');
@@ -147,7 +156,7 @@ describe('runLlm', () => {
       respond: () => result({ output: null, stopReason: 'other' }),
     });
     const err = await runLlm(
-      { kind: 'llm', input: 'x', output_schema: action.output_schema },
+      { kind: 'llm', prompt: 'x', output_schema: action.output_schema },
       testContext({ llm }),
     ).catch((e: unknown) => e);
     expect((err as Error).message).toMatch(/stopped without a structured output/);
@@ -156,7 +165,7 @@ describe('runLlm', () => {
 });
 
 describe('runLlm with batch: true', () => {
-  const batched = { kind: 'llm', input: 'x', batch: true, output_schema: { type: 'object' } };
+  const batched = { kind: 'llm', prompt: 'x', batch: true, output_schema: { type: 'object' } };
   const SUSPENDED = new Error('suspended');
   const suspended: { spec: WaitSpec; resume: JsonValue }[] = [];
   const suspend = (spec: WaitSpec, resume: JsonValue): Promise<never> => {

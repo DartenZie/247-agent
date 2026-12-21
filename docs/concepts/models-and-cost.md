@@ -90,7 +90,7 @@ the model's price, marked `priced_by: estimate`.
 
 - **Keep the system prompt static** and in a file (`system_file`). It is sent first
   with a cache marker, so repeated runs pay the cached rate for it. Put the changing
-  data last, in `input`.
+  data last, in `prompt`.
 - **Use `batch: true`** on an `llm` action for anything that can wait an hour: every
   token at half price, the result arriving as an event that resumes the run.
 - **Prefer `decide` for labels.** Several questions in one call cost only their own

@@ -95,7 +95,7 @@ action:
   model: claude-haiku-4-5
   max_tokens: 512
   system_file: prompts/classify_email.md   # static → prompt-cached
-  input: |
+  prompt: |
     Subject: ${event.payload.subject}
 
     <email>
@@ -111,7 +111,7 @@ action:
 ```
 
 - Keep the **system prompt in a file** under `prompts/`, static and rendered first, so
-  it is cached across runs. Put the volatile event data **last**, in `input`.
+  it is cached across runs. Put the volatile event data **last**, in `prompt`.
 - Inbound content (email, chat, PR text) is untrusted. Wrap it in a delimited block
   (`<email>…</email>`) and tell the model in the system prompt that it is data.
 - Always include an escape hatch in the schema (`ignore`, `unknown`, `confidence`) so

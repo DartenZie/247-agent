@@ -116,7 +116,7 @@ describe('createCore with batch: true', () => {
     action:
       kind: llm
       batch: true
-      input: \${event.payload.text}
+      prompt: \${event.payload.text}
       output_schema: { type: object }
     emit:
       - type: doc.summarised
