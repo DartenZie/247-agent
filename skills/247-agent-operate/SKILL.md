@@ -156,8 +156,9 @@ Without `--keep` the run removes its own container however it ends, a failed ste
 timeout or a signal included. The last line is `RESULT: PASS`, `RESULT: FAIL <step>` or
 `RESULT: ERROR <reason>`. Exit 0 passed, 1 a step failed (a regression), 2 usage, 3 the
 environment: no container engine (Docker not running, no podman machine), or the image,
-container or systemd could not be set up, or a step was OOM-killed (a small podman
-machine: stop other containers, free its disk), 130 interrupted. The tests run with `OA_REQUIRE_BWRAP=1`, so a bwrap that does not work
+container or systemd could not be set up, or a step was killed with SIGKILL (the OOM
+killer of a small podman machine: stop other containers, free its disk; or its
+`podman exec` was killed, as by a timeout), 130 interrupted. The tests run with `OA_REQUIRE_BWRAP=1`, so a bwrap that does not work
 fails them instead of skipping them. Run it alone, not next to the smoke rigs. On 3, CI is
 the Linux run (it installs bubblewrap and does the same steps on ubuntu-latest):
 

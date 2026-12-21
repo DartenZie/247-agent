@@ -125,6 +125,9 @@ container by the name this run gave it (`247-agent-linux-test-<pid>-<random>`), 
 another, retries, and prints the `rm -f` to run when the engine does not answer. A run
 killed outright (`SIGKILL`) runs no trap, so the container is started with `--rm` and a
 main process that ends after 3 hours (`sleep`, or podman's `--timeout` under systemd).
+Without systemd, `--init` puts the engine's init in front of `sleep` as PID 1, so the
+processes a test orphans are reaped: a killed process left a zombie under `sleep`, and a
+test that waits for it to be gone (`kill -0`) timed out. Under systemd, systemd reaps them.
 On Apple Silicon it tests linux-arm64. Exit 3 is the
 environment (no engine, image or container could not be set up); the usual suspects are
 `podman machine start` and disk space.

@@ -64,7 +64,7 @@ cleanup() {
     echo "container $container kept: $engine exec -it -u ci -w /work $container bash; $engine rm -f $container"
     return 0
   fi
-  # podman waits 10 s for `sleep` (PID 1, which ignores SIGTERM) to stop unless -t 0.
+  # -t 0: kill at once, without podman's 10 s wait for a stop (systemd as PID 1 may take it).
   local rm_flags=(-f) left _
   [ "$engine" != podman ] || rm_flags+=(-t 0)
   for _ in 1 2 3; do
@@ -159,6 +159,9 @@ ctx=
 "$engine" image prune -f --filter label=org.247-agent.linux-test=1 > /dev/null 2>&1 || true
 
 run_flags=(-d --name "$name" --privileged -v "$cache:/cache")
+# Without systemd, PID 1 is the engine's init in front of `sleep`: it reaps the orphans a
+# step leaves (a killed process that nobody reaps stays a zombie, and `kill -0` still finds
+# it) and passes SIGTERM on. Under systemd, systemd is PID 1 and reaps them itself.
 main=(sleep infinity)
 if [ $keep = 0 ]; then
   run_flags+=(--rm)
@@ -186,7 +189,7 @@ if [ "$systemd" = always ]; then
     *) env_error "systemd did not come up in the container (state: ${state:-none})" ;;
   esac
 else
-  "$engine" run "${run_flags[@]}" "$image" "${main[@]}" > /dev/null || env_error "the container did not start"
+  "$engine" run "${run_flags[@]}" --init "$image" "${main[@]}" > /dev/null || env_error "the container did not start"
 fi
 
 echo "==> copying the working tree"
@@ -214,8 +217,9 @@ in_container() {
   exec_pid=
   [ $status = 0 ] && return
   step=$("$engine" exec "$name" cat "/tmp/step.$user" 2> /dev/null || echo unknown)
-  # 137: SIGKILL, in practice the OOM killer of a small podman machine, not the code.
-  [ $status = 137 ] && env_error "step \"$step\" was killed (out of memory? stop other containers or give the podman machine more memory)"
+  # 137: SIGKILL, not the code: in practice the OOM killer of a small podman machine, or the
+  # exec client itself killed, as by a timeout.
+  [ $status = 137 ] && env_error "step \"$step\" was killed with SIGKILL: the OOM killer (stop other containers or give the podman machine more memory), or its $engine exec was killed (a timeout?)"
   fail "$step"
 }
 
