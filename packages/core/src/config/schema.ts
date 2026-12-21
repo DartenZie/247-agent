@@ -14,6 +14,7 @@ import { compileTypePattern } from '../expr/glob.js';
 import { collectTemplateRefs } from '../expr/template.js';
 import { Budget } from '../llm/config.js';
 import { aliasConflict, normaliseTask, typePath } from './aliases.js';
+import { DisplayName, nameClashes } from './display-name.js';
 import { timerDuration } from './duration.js';
 import { ManualParams } from './params.js';
 import {
@@ -190,6 +191,8 @@ function checkTemplates(
 
 const TaskShape = z.strictObject({
   name: z.string().regex(NAME, 'task names are [a-z][a-z0-9_]*'),
+  /** What people call the task (`config/display-name.ts`); the `name` stays its id everywhere else. */
+  display_name: DisplayName.optional(),
   /** What the task does, in a sentence or two: shown by `oa tasks ls`, the API and `list_tasks`. */
   description: z.string().trim().min(1).max(DESCRIPTION_CHARS).optional(),
   trigger: Trigger,
@@ -363,8 +366,28 @@ function checkChatTask(task: z.infer<typeof TaskShape>, ctx: z.RefinementCtx): v
   }
 }
 
-export const TasksFile = z.strictObject({ tasks: z.array(Task).min(1) }).superRefine((f, ctx) => {
+/**
+ * What people call an event type. Kept beside the tasks, not on an `emit` rule: a connector,
+ * a chat or `oa emit` publishes types no rule names.
+ */
+export const EventName = z.strictObject({
+  type: z.string().superRefine((type, ctx) => {
+    const err = validateEventType(type);
+    if (err !== null) {
+      ctx.addIssue({ code: 'custom', message: err });
+    }
+  }),
+  display_name: DisplayName,
+});
+
+const TasksFileShape = z.strictObject({
+  tasks: z.array(Task).min(1),
+  events: z.array(EventName).optional(),
+});
+
+export const TasksFile = TasksFileShape.superRefine((f, ctx) => {
   const seen = new Map<string, number>();
+  const clashes = nameClashes();
   f.tasks.forEach((t, i) => {
     const first = seen.get(t.name);
     if (first !== undefined) {
@@ -375,7 +398,21 @@ export const TasksFile = z.strictObject({ tasks: z.array(Task).min(1) }).superRe
       });
     } else {
       seen.set(t.name, i);
+      for (const { field, message } of clashes(t)) {
+        ctx.addIssue({ code: 'custom', path: ['tasks', i, field], message });
+      }
     }
+  });
+  const types = new Set<string>();
+  f.events?.forEach(({ type }, i) => {
+    if (types.has(type)) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['events', i, 'type'],
+        message: `event type "${type}" is named twice`,
+      });
+    }
+    types.add(type);
   });
 });
 
@@ -384,5 +421,6 @@ export type EventTriggerConfig = z.infer<typeof EventTrigger>;
 export type ManualTriggerConfig = z.infer<typeof ManualTrigger>;
 export type TriggerConfig = z.infer<typeof Trigger>;
 export type EmitRuleConfig = z.infer<typeof EmitRule>;
+export type EventNameConfig = z.infer<typeof EventName>;
 export type TaskConfig = z.infer<typeof Task>;
 export type TasksFileConfig = z.infer<typeof TasksFile>;

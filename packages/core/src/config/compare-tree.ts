@@ -26,7 +26,7 @@ import { AgentFile, parseAgent, type AgentConfig, type AgentFileConfig } from '.
 import { checkConfigFile, formatCheck } from './check.js';
 import { looksLikeManifest, type ConnectorConfig } from './connector.js';
 import { expandConfigPaths, loadConnectors, loadTasks } from './load.js';
-import type { TaskConfig } from './schema.js';
+import type { EventNameConfig, TaskConfig } from './schema.js';
 import { taskActions, type TaskAction } from './walk.js';
 
 /** Entries the inventory lists at most per tree; past it the rest is reported as not compared. */
@@ -76,6 +76,8 @@ export interface ConfigTree {
   /** `agent.yaml` as the schema returns it, paths as written. */
   raw: AgentFileConfig;
   tasks: TaskConfig[];
+  /** What the tasks files call event types. */
+  events: EventNameConfig[];
   connectors: ConnectorConfig[];
   /** Real paths, relative to `realRoot`, of `agent.yaml`, the tasks files and the manifests. */
   configFiles: Set<string>;
@@ -442,6 +444,7 @@ export function loadConfigTree(arg: string): TreeLoad {
       agent,
       raw,
       tasks: loaded.config.tasks,
+      events: loaded.config.events ?? [],
       connectors: connectors.connectors,
       configFiles,
       references,

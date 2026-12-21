@@ -1,4 +1,4 @@
-import type { TaskConfig, TasksFileConfig } from '../config/schema.js';
+import type { EventNameConfig, TaskConfig, TasksFileConfig } from '../config/schema.js';
 import { errorMessage } from '../errors.js';
 import { compileTypePattern, isTypePattern, type TypeMatcher } from '../expr/glob.js';
 import { compileFilter, type Filter } from '../expr/jmespath.js';
@@ -65,6 +65,8 @@ const MATCHED: MatchVerdict = { matched: true };
 export interface CompiledConfig {
   readonly tasks: readonly CompiledTask[];
   readonly byName: ReadonlyMap<string, CompiledTask>;
+  /** What people call event types (`events:` of the tasks files), in config order. */
+  readonly eventNames?: readonly EventNameConfig[] | undefined;
 }
 
 function payloadTask(event: EventRecord): string | undefined {
@@ -165,7 +167,11 @@ export function compileTask(task: TaskConfig): CompiledTask {
 
 export function compileConfig(file: TasksFileConfig): CompiledConfig {
   const tasks = file.tasks.map(compileTask);
-  return { tasks, byName: new Map(tasks.map((t) => [t.name, t])) };
+  return {
+    tasks,
+    byName: new Map(tasks.map((t) => [t.name, t])),
+    eventNames: file.events ?? [],
+  };
 }
 
 /**

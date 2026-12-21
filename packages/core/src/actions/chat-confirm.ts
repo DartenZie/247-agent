@@ -94,6 +94,7 @@ export interface ConfirmAsker {
 }
 
 export interface ConfirmTextInput {
+  /** What people call the task: its `display_name`, else its name. Validation keeps it unique. */
   readonly task: string;
   /** What the task receives (params with their defaults); null for none. */
   readonly payload: JsonValue;

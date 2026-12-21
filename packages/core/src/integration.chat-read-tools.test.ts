@@ -55,12 +55,15 @@ tasks:
     retry: { attempts: 2, base: 0s }
     action: { kind: chat, connector: chat${action === '' ? '' : `, ${action}`} }
   - name: site_build
+    display_name: Website build
     description: Builds the web site and uploads it.
     trigger: { kind: manual }
     action: { kind: shell, cmd: [sh, -c, "echo built; echo 'no space left' >&2; exit 1"] }
   - name: secret_sync
     trigger: { kind: manual }
     action: { kind: shell, cmd: [echo, synced] }
+events:
+  - { type: site.changed, display_name: Website change }
 `;
 
 /** The model's script: the tool calls each person's message asks for, then the result echoed. */
@@ -335,6 +338,7 @@ describe('chat read tools', () => {
         { name: 'assistant', trigger: 'event', events: ['chat.message'], paused: false },
         {
           name: 'site_build',
+          display_name: 'Website build',
           description: 'Builds the web site and uploads it.',
           trigger: 'manual',
           paused: false,
@@ -527,5 +531,19 @@ describe('the tools list', () => {
     const report = await rig.api.reload();
     expect(report.ok).toBe(false);
     expect(JSON.stringify(report)).toContain('unknown tool \\"list_task\\"');
+  });
+});
+
+describe('display names', () => {
+  it('reach the model with the rule to write them, not the ids', async () => {
+    rig = new Rig({});
+    await rig.boot();
+    await rig.say('hello');
+    const system = (rig.model.converses[0]?.req.system ?? []).map((b) => b.text);
+    expect(system[0]).toMatch(/Write a task's or an event type's display name/);
+    const names = system.find((t) => t.startsWith('Display names')) ?? '';
+    expect(names).toContain('{"task":"site_build","display_name":"Website build"}');
+    expect(names).toContain('{"event":"site.changed","display_name":"Website change"}');
+    expect(names).not.toContain('secret_sync');
   });
 });

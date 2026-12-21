@@ -1747,6 +1747,21 @@ export function compareConfigTrees(o: ConfigTree, n: ConfigTree): ConfigComparis
       });
     }
   }
+  const eventsO = new Map(o.events.map((e) => [e.type, e.display_name]));
+  const eventsN = new Map(n.events.map((e) => [e.type, e.display_name]));
+  for (const type of [...new Set([...eventsO.keys(), ...eventsN.keys()])].sort()) {
+    const was = eventsO.get(type);
+    const now = eventsN.get(type);
+    if (was !== now) {
+      changes.push({
+        level: 'changed',
+        section: 'tasks',
+        kind: 'event.display_name',
+        subject: `event type ${quote(type)}`,
+        message: `display_name: ${arrow(...showPair(maskDeep(was), maskDeep(now)))}`,
+      });
+    }
+  }
   for (const d of compareAgentFile(o, n)) {
     changes.push({ ...d, section: 'agent', subject: 'agent.yaml' });
   }

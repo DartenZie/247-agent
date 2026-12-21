@@ -14,6 +14,8 @@ import type { WaitRecord } from '../store/waits.js';
 export interface InspectPort {
   /** The tasks of the active configuration, in config order. */
   tasks(): InspectTask[];
+  /** The event types the active configuration gives a display name, in config order. */
+  eventNames(): { type: string; display_name: string }[];
   /**
    * The newest runs, newest first: of every task (`tasks` undefined) or of those named, in
    * any status or in those named; `limit` is capped at 100. Bounded by the (task, status)
@@ -30,6 +32,8 @@ export interface InspectPort {
 
 export interface InspectTask {
   name: string;
+  /** What people call it; null when the configuration gives no `display_name`. */
+  display_name: string | null;
   description: string | null;
   trigger: 'cron' | 'event' | 'manual';
   paused: boolean;
@@ -88,6 +92,7 @@ export function bindInspect(
         const trigger = t.config.trigger;
         return {
           name: t.name,
+          display_name: t.config.display_name ?? null,
           description: t.config.description ?? null,
           trigger: t.kind,
           paused: store.pauses.pausedAt(t.name) !== undefined,
@@ -97,6 +102,7 @@ export function bindInspect(
           types: trigger.kind === 'event' ? [...trigger.type] : null,
         };
       }),
+    eventNames: () => (config().eventNames ?? []).map((e) => ({ ...e })),
     runs: (filter) => store.runs.recent(filter),
     run: (id) => {
       const run = store.runs.getById(id);

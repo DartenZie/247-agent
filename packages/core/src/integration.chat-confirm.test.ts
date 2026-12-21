@@ -38,6 +38,8 @@ vi.setConfig({ testTimeout: 120_000, hookTimeout: 60_000 });
 interface RigOptions {
   /** The assistant's action fields beyond kind, connector, system, tasks and confirm. */
   action?: string;
+  /** `tasks` as YAML flow. */
+  tasks?: string;
   /** `confirm` as YAML flow. */
   confirm?: string;
   script: (req: ConverseRequest) => ConverseResponse;
@@ -76,7 +78,7 @@ tasks:
   - name: assistant
     trigger: { kind: event, type: [chat.message] }
     retry: { attempts: 2, base: 0s }
-    action: { kind: chat, connector: chat, system: "You are the test assistant.", tasks: [backup, quick, plain], confirm: ${o.confirm ?? '[backup, quick]'}${o.action === undefined ? '' : `, ${o.action}`} }
+    action: { kind: chat, connector: chat, system: "You are the test assistant.", tasks: ${o.tasks ?? '[backup, quick, plain]'}, confirm: ${o.confirm ?? '[backup, quick]'}${o.action === undefined ? '' : `, ${o.action}`} }
   - name: backup
     trigger: { kind: manual, params: { who: { type: string, required: false } } }
     action: { kind: shell, cmd: [echo, "backup \${event.payload.who}"] }
@@ -532,6 +534,30 @@ describe('confirm: the tap', () => {
     expect(objects(last ?? ({ messages: [] } as unknown as ConverseRequest))).toContainEqual(
       expect.objectContaining({ from: 'person', choice: 'Start' }),
     );
+  });
+
+  it('calls the task by its display name, in the question and in the note that it expired', async () => {
+    rig = new Rig({
+      script: script(runTask('restore_db')),
+      action: 'confirm_timeout: 10s',
+      confirm: '[restore_db]',
+      tasks: '[restore_db]',
+      extra:
+        '  - name: restore_db\n    display_name: Database restore\n    trigger: { kind: manual }\n    action: { kind: shell, cmd: [echo, restored] }\n',
+    });
+    await rig.boot();
+    await rig.say('restore it');
+    const q = await rig.question();
+    expect(q.args.text).toContain('Start the task "Database restore"?');
+    expect(q.args.text).not.toContain('restore_db');
+    await rig.stop();
+    rig.expireWait();
+    await rig.boot();
+    await rig.finished(1);
+    expect(rig.result()).toMatchObject({ task: 'restore_db', confirmation: 'timed_out' });
+    const sent = ((await rig.api.getState('chat', 'sent'))?.value ?? []) as string[];
+    const note = sent.find((t) => t.includes('was not started')) ?? '';
+    expect(note).toContain('the task "Database restore" was not started');
   });
 
   it('starts nothing on Cancel and tells the model it was rejected', async () => {

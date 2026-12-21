@@ -7,8 +7,14 @@ import { errorMessage } from '../errors.js';
 import { parseYamlText } from '../parse-text.js';
 import { aliasWarning, tasksFileAliases, type AliasUse } from './aliases.js';
 import { loadManifestFile, type ConnectorConfig } from './connector.js';
+import { nameClashes } from './display-name.js';
 import { locateIssues } from './locate.js';
-import { TasksFile, type TaskConfig, type TasksFileConfig } from './schema.js';
+import {
+  TasksFile,
+  type EventNameConfig,
+  type TaskConfig,
+  type TasksFileConfig,
+} from './schema.js';
 import { readConfigText } from './read-file.js';
 
 export interface ConfigIssue {
@@ -165,13 +171,13 @@ function unreadableDir(file: string, reason: string): Extract<LoadResult, { ok: 
 export interface TasksLoadResult {
   ok: boolean;
   files: LoadResult[];
-  /** Merged tasks of every file, in file order; only when `ok`. */
+  /** Merged tasks and event names of every file, in file order; only when `ok`. */
   config?: TasksFileConfig;
 }
 
 /**
  * Loads and merges tasks files and `tasks.d` directories (docs/internal/architecture.md, docs/internal/config.md). A task
- * name defined in two files is an issue on the second file. At least one task is required.
+ * name or an event type's display name defined in two files is an issue on the second file. At least one task is required.
  */
 export function loadTasks(paths: readonly string[]): TasksLoadResult {
   const files = listConfigPaths(paths).map((p) =>
@@ -191,6 +197,9 @@ export function loadTasks(paths: readonly string[]): TasksLoadResult {
   }
   const seen = new Map<string, string>();
   const tasks: TaskConfig[] = [];
+  const clashes = nameClashes();
+  const events: EventNameConfig[] = [];
+  const named = new Map<string, string>();
   let ok = true;
   const results: LoadResult[] = [];
   for (const r of files) {
@@ -210,6 +219,21 @@ export function loadTasks(paths: readonly string[]): TasksLoadResult {
       } else {
         seen.set(t.name, r.file);
         tasks.push(t);
+        for (const { field, message } of clashes(t)) {
+          issues.push({ path: `tasks[${String(i)}].${field}`, message });
+        }
+      }
+    });
+    r.config.events?.forEach((e, i) => {
+      const first = named.get(e.type);
+      if (first !== undefined) {
+        issues.push({
+          path: `events[${String(i)}].type`,
+          message: `event type "${e.type}" is named twice (also in ${first})`,
+        });
+      } else {
+        named.set(e.type, r.file);
+        events.push(e);
       }
     });
     if (issues.length > 0) {
@@ -219,7 +243,14 @@ export function loadTasks(paths: readonly string[]): TasksLoadResult {
       results.push(r);
     }
   }
-  return ok ? { ok, files: results, config: { tasks } } : { ok, files: results };
+  if (!ok) {
+    return { ok, files: results };
+  }
+  return {
+    ok,
+    files: results,
+    config: { tasks, ...(events.length === 0 ? {} : { events }) },
+  };
 }
 
 export interface ConnectorsLoadResult {

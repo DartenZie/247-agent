@@ -20,6 +20,7 @@ in [`store.md`](store.md#conversations); `converse` and the Anthropic replay rul
 | `actions/chat-window.ts` | what the model reads: the preamble, entries as JSON objects with a daemon-set `from`, quotes, the window bound, the volatile tail, cache marks |
 | `actions/chat-tools.ts` | the tool types: `defineChatTool`, `ChatToolContext`, `runToolCall`, outcome kinds, result caps, `callConnector` |
 | `actions/chat-inspect.ts` | the read tools `list_tasks`, `list_runs`, `get_run`; `inspectable()`, `localIso()` |
+| `actions/chat-names.ts` | the `names` extension: the system block of [display names](#display-names) |
 | `executor/inspect-port.ts` | `ctx.inspect` (`InspectPort`): tasks with their schedule, next fire and event types; the newest runs (`RunStore.recent`); one run's attempts, wait, trigger and whether it is a chat task's |
 | `actions/chat-acting.ts` | the `acting` extension: `run_task`, `emit_event`, `cancel_run`, the system text of what chat may start, `runs_in_flight` in the tail, the end of an event turn already reported |
 | `actions/chat-allow.ts` | pure: `chatStartVerdict` (may chat start a task, and why not), `chatEmitVerdict`, the core namespaces, task patterns |
@@ -214,6 +215,21 @@ forgotten again with `discard()`; an overrun after the call (`sent: true`) keeps
 `runs.progress` loses the frame when the run ends; `model_inputs` keeps the input with the
 run, until the shorter of `retention.runs` and `retention.conversations`.
 
+## Display names
+
+People read display names ([`config.md`](config.md#display-names)), tools take ids. The
+preamble holds the rule, also for an id without a display name: say in plain words what it
+is; an id only on request or in a command to type. The `names` extension adds one system
+block with a `{"task"|"event", "display_name"}` line per named task and event type, so an id
+is covered wherever it turns up (a tool result, a notification's `task`, an old entry, the
+summary) without a field beside each. No block when nothing is named.
+
+The block names a task only when `inspect` shows it, `startable()` lists it, or the event
+turn reports its lifecycle event; an event type `task.<name>.…` follows its task. What the
+daemon writes itself (the confirmation question and its expiry notes) uses the display name
+in code: `ConfirmQuestion.label`, kept in the park's data so the notes match the question
+after a reload.
+
 ## Extensions
 
 A feature plugs into the turn as one `ChatExtension` module and one line in
@@ -271,7 +287,7 @@ A `ChatTurn` object lives for one attempt up to a park: the turn resumed after a
 and a retried attempt, get a new one. An extension that must do something at most once per
 turn keeps the flag in `turn.marks`, which the runner stores in `runs.progress`.
 
-`CHAT_EXTENSIONS` runs `inspect`, `acting`, `answering`, `skills`, `memory`, `compaction`:
+`CHAT_EXTENSIONS` runs `inspect`, `names`, `acting`, `answering`, `skills`, `memory`, `compaction`:
 system text that rarely changes first, what changes from turn to turn last. `compaction` is last so
 that a turn another `beforeTurn` ends (`acting`, on an event already reported) pays for no
 summary (`chat-registry.test.ts`).
@@ -370,7 +386,7 @@ Every effect throws `ChatActError(reason, message)`, which the tools turn into a
   `{run_id, task, status}` only, never the run's result or error, and
   `cancel_requested: true` for a run still stopping.
 - **System text.** One block, when either list is set: the rule, the startable tasks as
-  `{"name", "params", "reports_end"}` lines, sorted, and the `events` patterns sorted. Built from the
+  `{"name", "display_name", "params", "reports_end"}` lines, sorted, and the `events` patterns sorted. Built from the
   configuration only (no pause, no time), so it is stable between turns.
 - **Tail.** `runs_in_flight`: up to 20 active runs whose trigger carries the chat's
   origin (`runs.listActiveByOrigin`, which reads the active runs through

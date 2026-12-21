@@ -182,6 +182,8 @@ const TIMED_OUT_MARK = 'chat-confirm:timed_out';
 /** What `run_task` keeps while it waits for the tap: the question, never the answer. */
 interface ParkedQuestion {
   task: string;
+  /** What the question called the task. */
+  label: string;
   connector: string;
   chat_id: string;
   correlation_id: string;
@@ -218,6 +220,8 @@ function parkedQuestion(value: JsonValue | undefined): ParkedQuestion | undefine
   }
   return {
     task: q.task,
+    // A question parked before the label was kept showed the task's name.
+    label: typeof q.label === 'string' ? q.label : q.task,
     connector: q.connector,
     chat_id: q.chat_id,
     correlation_id: q.correlation_id,
@@ -288,7 +292,7 @@ async function askToStart(t: ChatToolContext, q: ConfirmQuestion, task: string):
     }
     // The last attempt, and the question may be in the chat: nothing waits for its answer.
     await notify(t, q.connector, {
-      text: `The question about starting the task ${JSON.stringify(task)} may have been posted, but the chat did not confirm it: a tap on it starts nothing. Ask the assistant again to start it.`,
+      text: `The question about starting the task ${JSON.stringify(q.label)} may have been posted, but the chat did not confirm it: a tap on it starts nothing. Ask the assistant again to start it.`,
       chat_id: q.chat_id,
       ref: `${t.dedupKey}:expired`,
       correlation_id: q.correlation_id,
@@ -304,6 +308,7 @@ async function askToStart(t: ChatToolContext, q: ConfirmQuestion, task: string):
   }
   const parked: ParkedQuestion = {
     task,
+    label: q.label,
     connector: q.connector,
     chat_id: q.chat_id,
     correlation_id: q.correlation_id,
@@ -324,7 +329,7 @@ async function askToStart(t: ChatToolContext, q: ConfirmQuestion, task: string):
  */
 async function expire(t: ChatToolContext, q: ParkedQuestion): Promise<void> {
   await notify(t, q.connector, {
-    text: `No one tapped ${CONFIRM_OPTIONS[0]} within ${q.timeout}: the task ${JSON.stringify(q.task)} was not started. A tap on the question now does nothing; ask the assistant again to start it.`,
+    text: `No one tapped ${CONFIRM_OPTIONS[0]} within ${q.timeout}: the task ${JSON.stringify(q.label)} was not started. A tap on the question now does nothing; ask the assistant again to start it.`,
     chat_id: q.chat_id,
     ref: `${t.dedupKey}:expired`,
     correlation_id: q.correlation_id,

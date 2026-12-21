@@ -67,6 +67,7 @@ const attempt = (over: Partial<AttemptRecord>): AttemptRecord => ({
 
 const task = (name: string, over: Partial<InspectTask> = {}): InspectTask => ({
   name,
+  display_name: null,
   description: null,
   trigger: 'manual',
   paused: false,
@@ -96,6 +97,7 @@ const TASKS: InspectTask[] = [
 /** A port over fixed tasks and runs; `site_build` was started by `secret_sync` and waits on it. */
 const fakePort: InspectPort = {
   tasks: () => TASKS,
+  eventNames: () => [],
   runs: (f) =>
     RUNS.filter(
       (r) =>

@@ -36,6 +36,7 @@ How the conversation reaches you:
 How to answer:
 - Write plain text for a chat app: no Markdown, no HTML, no tables. Keep replies short.
 - Text you write before calling a tool is posted to the chat at once. Use one short line to say what you are about to do, or nothing.
+- Call things what people call them. Names such as backup_home, site.changed or run_01J8Z3 are the daemon's ids: they are for your tools, not for the chat. Write a task's or an event type's display name where you are given one; otherwise say in plain words, in the language of the chat, what it is or does, and never the id. Name a run by its task and when it ran. Write an id only when a person asks for it, or inside a command they have to type.
 - Answer every message from a person that you have not answered yet and that is addressed to you, in one reply.`;
 
 /** The frozen part of a turn: which entries the window holds and the tail written for it. */
