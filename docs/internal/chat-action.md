@@ -222,7 +222,8 @@ preamble holds the rule, also for an id without a display name: say in plain wor
 is; an id only on request or in a command to type. The `names` extension adds one system
 block with a `{"task"|"event", "display_name"}` line per named task and event type, so an id
 is covered wherever it turns up (a tool result, a notification's `task`, an old entry, the
-summary) without a field beside each. No block when nothing is named.
+summary) without a field beside each; `list_tasks` leaves them out, since
+they would push tasks out of its cap. No block when nothing is named.
 
 The block names a task only when `inspect` shows it, `startable()` lists it, or the event
 turn reports its lifecycle event; an event type `task.<name>.…` follows its task. What the

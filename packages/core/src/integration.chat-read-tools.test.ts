@@ -338,7 +338,6 @@ describe('chat read tools', () => {
         { name: 'assistant', trigger: 'event', events: ['chat.message'], paused: false },
         {
           name: 'site_build',
-          display_name: 'Website build',
           description: 'Builds the web site and uploads it.',
           trigger: 'manual',
           paused: false,

@@ -247,7 +247,11 @@ function runView(
   };
 }
 
-/** A task as `list_tasks` shows it, its description cut to `descChars` (none at 0). */
+/**
+ * A task as `list_tasks` shows it, its description cut to `descChars` (none at 0). Its
+ * display name is in the turn's system text (`chat-names.ts`): repeated here it would push
+ * tasks out of the result's cap.
+ */
 function taskView(
   task: InspectTask,
   visible: (task: string) => boolean,
@@ -261,7 +265,6 @@ function taskView(
   });
   return {
     name: task.name,
-    ...(task.display_name === null ? {} : { display_name: task.display_name }),
     ...(task.description === null || descChars === 0
       ? {}
       : { description: capText(task.description, descChars) }),
@@ -292,7 +295,7 @@ function readTools(action: ChatActionConfig): ChatTool[] {
     defineChatTool({
       name: 'list_tasks',
       description:
-        "Lists the daemon's tasks (its automations): name (the id your tools take), display_name (what people call it), what it does, how it starts (trigger: cron with its schedule and next run, event with the event types it reacts to, or manual), whether it is paused, and, when you may start tasks, whether run_task may start it, why not, and whether a person must tap a question first (needs_confirmation). Use it when someone asks which tasks exist, what one does or when it runs, and to find a task's exact name. Times are local.",
+        "Lists the daemon's tasks (its automations): name (the id your tools take), what it does, how it starts (trigger: cron with its schedule and next run, event with the event types it reacts to, or manual), whether it is paused, and, when you may start tasks, whether run_task may start it, why not, and whether a person must tap a question first (needs_confirmation). Use it when someone asks which tasks exist, what one does or when it runs, and to find a task's exact name. Times are local.",
       input: z.strictObject({}),
       maxResultChars: LIST_TASKS_MAX,
       execute: (_input, t) => {

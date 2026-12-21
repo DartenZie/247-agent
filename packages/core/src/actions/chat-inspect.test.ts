@@ -446,6 +446,19 @@ describe('read tools within their caps', () => {
     expect(view.runs[19]?.error).toMatch(/^exit code 23/);
   });
 
+  it('list_tasks leaves display names to the system text, so they push no task out', async () => {
+    const tasks = Array.from({ length: 60 }, (_, i) =>
+      task(`task_${String(i)}`, {
+        display_name: 'n'.repeat(80),
+        types: ['x'.repeat(150)],
+        trigger: 'event',
+      }),
+    );
+    const out = await call('list_tasks', {}, ['*'], { ...fakePort, tasks: () => tasks });
+    expect(out.content).not.toContain('display_name');
+    expect(out.content).not.toContain('more_tasks');
+  });
+
   it('list_tasks with many tasks shortens descriptions first and never drops a task unsaid', async () => {
     const many = (n: number, chars: number): InspectPort => ({
       ...fakePort,

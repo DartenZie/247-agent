@@ -587,7 +587,7 @@ and `get_run` ([Tasks and runs](#tasks-and-runs)), `run_task`, `emit_event` and
 
 | Tool | What the assistant gets |
 |---|---|
-| `list_tasks` | each task's name, `display_name`, `description`, how it starts (a cron schedule and its next run, the event types, or by hand), whether it is paused, and, when the action lists `tasks`, whether `run_task` may start it and why not |
+| `list_tasks` | each task's name, `description`, how it starts (a cron schedule and its next run, the event types, or by hand), whether it is paused, and, when the action lists `tasks`, whether `run_task` may start it and why not |
 | `list_runs` | the newest runs, of one task or of all, in one status or all that are queued, running or waiting: status, attempt, times, the start of the error, and which run is answering now |
 | `get_run` | one run: status, error, the end of what it printed, what it waits for, what started it, its result and its last attempts |
 

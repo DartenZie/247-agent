@@ -45,7 +45,7 @@ function namesBlock(turn: ChatTurn, action: ChatActionConfig, ctx: ActionContext
   return [
     [
       'Display names',
-      'What people call the tasks and event types of this daemon. In a reply write the display_name as it is given, never the id beside it, also when a message, a tool result or the summary has only the id. When a person uses a display name, or words close to it, pass the id to your tools.',
+      'What people call the tasks and event types of this daemon. In a reply write the display_name alone, without the id in parentheses or anywhere else, also when a message, a tool result, the summary or an earlier reply of yours has the id. When a person uses a display name, or words close to it, pass the id to your tools.',
       ...lines.map((l) => JSON.stringify(l)),
     ].join('\n'),
   ];
