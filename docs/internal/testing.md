@@ -107,7 +107,14 @@ start to finish, the daemon under `ProtectKernelTunables=yes` and `RestrictSUIDS
 logging `core.sandbox_unavailable` with bubblewrap's message at start and on reload,
 purge, then the tarball through `install.sh`, signed with a throwaway key and installed
 with `--pubkey` after the installer refused it against the release key. Downloads
-are cached in a volume; `--keep` leaves the container to look inside. On Apple Silicon it tests linux-arm64. Exit 3 is the
+are cached in a volume; `--keep` leaves the container to look inside. Without `--keep`
+the run removes its container however it ends: passed, a failed step, a `podman exec`
+that timed out, or `SIGINT`, `SIGTERM` or `SIGHUP` (exit 130). An `EXIT` trap removes the
+container by the name this run gave it (`247-agent-linux-test-<pid>-<random>`), never
+another, retries, and prints the `rm -f` to run when the engine does not answer. A run
+killed outright (`SIGKILL`) runs no trap, so the container is started with `--rm` and a
+main process that ends after 3 hours (`sleep`, or podman's `--timeout` under systemd).
+On Apple Silicon it tests linux-arm64. Exit 3 is the
 environment (no engine, image or container could not be set up); the usual suspects are
 `podman machine start` and disk space.
 

@@ -48,7 +48,9 @@ Notes per rung:
   secrets live there). The hello-world example (`docs/examples/hello-world/`) needs no
   secrets. Show the run record, not just the exit code.
 - **linux** copies the working tree, so uncommitted changes are tested. On Apple Silicon
-  it tests linux-arm64; CI tests linux-x64.
+  it tests linux-arm64; CI tests linux-x64. Without `--keep` it removes its own container
+  however it ends (a failed step, a timeout, a signal); if it prints "could not remove the
+  container", remove that one container, by the name printed, and no other.
 - **acp**: run `opencode-acp` first; it uses free models and needs no login, but it is
   flaky (see the exit codes). `claude-acp` is the agent production uses. It runs on the
   user's Claude subscription, so it costs nothing extra; run it whenever the plan lists
