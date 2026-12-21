@@ -3,6 +3,7 @@
 # `curl ... | sh -s -- --help`) says what it does, its options and the layout it leaves.
 set -eu
 # In the script, not read from $0: a piped `sh -s -- --help` has no file to read.
+# shellcheck disable=SC2016 # the backquotes and the $ are literal text
 usage='247-agent installer and upgrader. Installs a release tarball as /opt/247-agent, links
 `oa` into /usr/local/bin and, on Linux, sets up the 247-agent user, /etc/247-agent
 and the systemd unit. Running it again upgrades in place (or re-installs the same

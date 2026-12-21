@@ -81,6 +81,7 @@ config=$out/nfpm-$target.yaml
 sed -e "s|\${VERSION}|$version|g" -e "s|\${ARCH}|$arch|g" -e "s|\${STAGE}|$stage|g" packaging/nfpm.yaml > "$config"
 for fmt in deb rpm; do
   file=$("$nfpm" package --config "$config" --packager $fmt --target "$out/" | sed -n 's/.*created package: *//p' | tail -n 1)
+  # shellcheck disable=SC2012 # newest by mtime, which find cannot sort; nfpm names the files
   [ -n "$file" ] || file=$(ls -t "$out"/*."$fmt" | head -n 1)
   name=$(basename "$file")
   (cd "$out" && hash=$(sha256 "$name") && printf '%s  %s\n' "$hash" "$name" > "$name.sha256")

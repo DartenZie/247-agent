@@ -258,7 +258,7 @@ the root `package.json`. Bump both together. `oa --version` and `247-agent-core
 ## CI
 
 `.github/workflows/ci.yml` on every push to `main` and every pull request: `npm ci`,
-build, lint, test, `oa validate` on the examples, the docs checker, a release tarball
+build, lint (with shellcheck and actionlint, below), test, `oa validate` on the examples, the docs checker, a release tarball
 (`--skip-build`), the packages, and an install of the `.deb` on the runner that checks
 the unit is active, `oa health` exits 0, a stopped daemon is restarted by the watchdog,
 `sudo oa run hello --wait` succeeds, a `shell` run in flight finishes while a restart
@@ -271,6 +271,42 @@ tag against `package.json`, builds, tests, builds the tarball and the packages f
 target, signs them and attests their provenance (signed releases, above), and attaches
 the tarballs, packages, their `.sha256` and `.sig` files and the installer scripts to the
 GitHub release with generated notes. `ci.yml` never signs and never reads the secret.
+In the release job, the secret reaches two steps only: the check that it is set, and the
+signing step, which writes the key file and runs `sign-release.sh`. The next step removes
+the file, so no action runs while it exists; the attestation and the upload come after.
+
+Every `uses:` in `.github/workflows/` names a full 40-character commit SHA, with the
+release tag it was resolved from in a trailing comment (`actions/checkout@<sha> # v4.4.0`). A tag can be
+moved to other code, and the release job runs these actions with `contents: write` and
+the signing key in the same job; a commit cannot be moved. To update a pin, resolve the
+new tag in the action's repository and change the SHA and the comment together:
+
+```sh
+gh api repos/actions/checkout/git/ref/tags/v4.4.0 --jq '.object.type + " " + .object.sha'
+```
+
+`commit` gives the SHA to pin. `tag` is an annotated tag: resolve it once more with
+`gh api repos/<owner>/<repo>/git/tags/<sha> --jq .object.sha`. Never take a SHA from a
+web page or from memory. `.github/dependabot.yml` opens these updates for the
+`github-actions` ecosystem: one grouped PR a week for minor and patch releases, and a PR
+of its own for a new major version.
+
+`npm run lint` ends with `scripts/lint-shell.sh` (also `npm run lint:shell`). It runs
+shellcheck on `scripts/*.sh`, `packaging/scripts/*.sh` and the launchers in `bin/`, each
+as the shell its first line names: `#!/bin/sh` as POSIX `sh` (`install.sh`,
+`sign-release.sh`, the maintainer scripts, the launchers), `#!/usr/bin/env bash` as
+bash. Any other first line fails. It then runs actionlint on the workflows, which passes
+each `run:` step to the same shellcheck. A tool that is not on `PATH` is skipped with a
+note, so `npm run lint` passes on a machine without them; CI sets
+`OA_REQUIRE_LINT_TOOLS=1`, which fails instead. A finding is fixed in the code, or, when
+the code is right, disabled for that one command with the reason on the directive:
+`# shellcheck disable=SC2016 # the backquotes are literal text`. Install the tools with
+`brew install shellcheck actionlint` or from their GitHub releases. CI downloads pinned
+releases in the step before the lint and checks each against a SHA-256 in `ci.yml`
+(shellcheck v0.12.0, actionlint v1.7.12). Dependabot does not update them. To update one,
+take the new asset's digest from `gh api repos/<owner>/<repo>/releases/tags/<tag> --jq
+'.assets[] | .name + " " + .digest'`, check it against the downloaded file
+(`sha256sum`), and change the URL and the checksum together.
 
 `scripts/linux-test.sh` (`npm run test:linux`) is the local counterpart for a Mac:
 lint on the host, then `npm ci`, build, test with `OA_REQUIRE_BWRAP=1` and validate in a

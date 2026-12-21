@@ -100,6 +100,7 @@ while [ $n -lt "$tries" ]; do
       # A connector that is down (its server unreachable) is not a failed start.
       if [ "$(check_status dispatcher)" = ok ] && [ "$(check_status database)" = ok ]; then
         printf '247-agent is up: %s\n' "$line"
+        # shellcheck disable=SC2016 # the backquotes are literal: they quote a command
         if [ "$status" = failing ]; then
           printf 'warning: no connector is up; `oa health` and `oa connector list` show which\n' >&2
         else
