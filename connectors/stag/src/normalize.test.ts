@@ -181,7 +181,7 @@ describe('identity', () => {
     expect(pickStudent(fixture('help-getStagUserListForActualUserV2.json').body)).toEqual({
       os_cislo: 'A99B0001P',
       user_name: 'A99B0001P',
-      name: 'Jana Testovací',
+      name: 'Bc. Jana Testovací',
       first_name: 'Jana',
       last_name: 'Testovací',
       email: 'jana.testovaci@example.invalid',
@@ -268,8 +268,39 @@ describe('subjects', () => {
 describe('timetable', () => {
   it('lists weekly actions by weekday and time, then dated ones', () => {
     const actions = schedule(fixture('rozvrhy-getRozvrhByStudent.json').body);
-    expect(actions.map((a) => a.id)).toEqual([500001, 500002, 500003]);
+    // A dated exam has no roakIdno at ZČU.
+    expect(actions.map((a) => a.id)).toEqual([500001, 500002, null]);
     expect(actions[0]).toMatchObject({ weekday: 2, time_from: '10:05', time_to: '11:45' });
+  });
+
+  it('reads nekonaSe as dated notes: only "Nekoná se" on the action\'s own date cancels it', () => {
+    // ZČU (2026-12-21) sends "d.m.yyyy: Koná se" on a weekly action that takes place.
+    const at = (nekonaSe: unknown, datum?: string) =>
+      schedule({
+        rozvrhovaAkce: [
+          { roakIdno: 1, nekonaSe, datum: datum === undefined ? null : { value: datum } },
+        ],
+      }).map((a) => ({ cancelled: a.cancelled, not_held_on: a.not_held_on }))[0];
+    expect(at('3.11.2026: Koná se')).toEqual({ cancelled: false, not_held_on: [] });
+    expect(at('3.11.2026: Koná se, 17.11.2026: Nekoná se; 24.11.2026: nekoná se')).toEqual({
+      cancelled: false,
+      not_held_on: ['2026-11-17', '2026-11-24'],
+    });
+    expect(at('10.2.2027: Nekoná se', '10.2.2027')).toEqual({
+      cancelled: true,
+      not_held_on: ['2027-02-10'],
+    });
+    expect(at('11.2.2027: Nekoná se', '10.2.2027')).toEqual({
+      cancelled: false,
+      not_held_on: ['2027-02-11'],
+    });
+    // A bare mark without a date: a flag, or the words alone.
+    expect(at('A')).toEqual({ cancelled: true, not_held_on: [] });
+    expect(at(true)).toEqual({ cancelled: true, not_held_on: [] });
+    expect(at('Nekoná se')).toEqual({ cancelled: true, not_held_on: [] });
+    expect(at('N')).toEqual({ cancelled: false, not_held_on: [] });
+    expect(at('Koná se')).toEqual({ cancelled: false, not_held_on: [] });
+    expect(at(null)).toEqual({ cancelled: false, not_held_on: [] });
   });
 });
 

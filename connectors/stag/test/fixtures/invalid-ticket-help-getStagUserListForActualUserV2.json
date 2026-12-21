@@ -1,0 +1,9 @@
+{
+  "source": "captured with a student login from stag-ws.zcu.cz on 2026-12-21 by connectors/stag/scripts/capture-fixtures.mjs; personal data replaced",
+  "service": "help/getStagUserListForActualUserV2",
+  "query": {},
+  "status": 401,
+  "content_type": "text/plain;charset=UTF-8",
+  "www_authenticate": "Basic realm=\"STAGWS\"",
+  "body": "Unauthorized - invalid authorization data"
+}
