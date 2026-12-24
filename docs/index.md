@@ -19,7 +19,7 @@ nothing else changes.
 - **Chores on a schedule** without a model in sight: fetch mail, mirror a folder over
   SFTP, run a build, post a report to chat.
 - **Reacting to the outside world**: a GitHub push, a Jira ticket, a webhook, a message
-  in a Telegram or Matrix room.
+  in the chat app you use.
 - **One cheap judgement in the middle**: classify an email, extract fields, decide
   whether something is urgent, for a fraction of a cent.
 - **An agent for the part that needs hands**: edit a website from an editor's email,

@@ -1,0 +1,24 @@
+# Chat connector on WhatsApp (docs/connectors/chat/whatsapp.md), through Meta's WhatsApp
+# Business Cloud API. Meta pushes messages to a public https URL: put a TLS reverse proxy in
+# front of `listen`. Ops, events and task files are those of every chat connector.
+name: whatsapp
+exec: ["247-agent-connector-chat"]
+transport: stdio
+emits: [chat.message, chat.reply, chat.sent]   # chat.sent only with emit_sent: true
+ops: [send, ask, typing, questions, answer, close]   # a chat action calls questions and answer; the daemon calls close
+config:
+  backend: whatsapp
+  access_token: "${secrets.whatsapp_token}"          # a system user's token, not the temporary one
+  app_secret: "${secrets.whatsapp_app_secret}"       # App settings → Basic; checks every webhook
+  verify_token: "${secrets.whatsapp_verify_token}"   # any random string, the same in the webhook form
+  phone_number_id: "106540352242922"                 # the id of the business number, not the number
+  chat_id: "${secrets.whatsapp_chat_id}"             # your number: digits, country code, no +
+  listen: { host: 127.0.0.1, port: 8788 }
+  # path: /whatsapp                     # the path of the callback URL
+  # allowed_chat_ids: []                # more people to relay; send/ask may target them with chat_id
+  # approvers: ["420123456789"]         # who may answer ask; unset: anyone in an allowed chat
+  # ask_options: [Approve, Reject]      # at most 10; the first one means approved
+  # template: { name: agent_note, language: en }   # carries the text when 24 h passed since the person wrote
+  # api_version: v27.0
+  emit_sent: true                       # a chat.sent event for every message send/ask post, so a chat task reads them
+restart: { base: 1s, max: 60s }

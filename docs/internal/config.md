@@ -133,6 +133,10 @@ task or connector names across files, a poller's target connector and op.
   patterns that are valid and not only core or chat types, `wait` at most `2m`,
   `confirm` patterns that are task names with `*`, `confirm_timeout` from `10s` to `30m`) are
   schema refinements (`checkChatTask` in `schema.ts`, `ChatAction` in `actions/chat.ts`).
+- `checkChatGroup` (`connectors/chat-group.ts`): each name in `chat.connectors` is a chat
+  connector, and no connector is itself named `chat`. The checks of `connector: chat` then
+  judge every member of the group; `chatGroupWarnings` flags an `ask` whose members do not
+  all allow `close` ([`chat-group.md`](chat-group.md)).
 - `chatSkillWarnings` (a warning): a skill's description is longer than the
   1024 characters the index shows.
 - `checkChatAllowlists`: every exact name in a `chat` action's `tasks` is a task, is no

@@ -67,6 +67,8 @@ export interface CompiledConfig {
   readonly byName: ReadonlyMap<string, CompiledTask>;
   /** What people call event types (`events:` of the tasks files), in config order. */
   readonly eventNames?: readonly EventNameConfig[] | undefined;
+  /** What `connector: chat` stands for (`connectors/chat-group.ts`); set when it is a group. */
+  readonly chatGroup?: readonly string[] | undefined;
 }
 
 function payloadTask(event: EventRecord): string | undefined {

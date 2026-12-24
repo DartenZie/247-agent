@@ -15,6 +15,7 @@ db: /var/lib/247-agent/state.db
 socket: /run/247-agent/core.sock
 tasks: tasks.yaml                    # a file, a directory of *.yaml, or a list of both
 connectors: []                       # manifest files, directories, or inline manifests
+chat: {}                             # connectors has no default: connector: chat means every chat connector
 workers: 4
 log: { level: info }
 metrics: {}                          # listen has no default: no TCP metrics endpoint
@@ -48,6 +49,7 @@ Durations are an integer and a unit: `500ms`, `30s`, `15m`, `24h`, `7d`. `shutdo
 | `socket` | The Unix socket the API and `oa` use. Its absolute path can be at most 107 bytes on Linux and 103 on macOS, and 28 bytes less when a connector has an entry in `sandbox.network.allow` or `sandbox.network.allow_private`. The directory `<socket>.net` beside it holds the sockets of sandboxed agents' network proxies. | `/run/247-agent/core.sock` |
 | `tasks` | A tasks file, a directory (its `*.yaml` and `*.yml` files, in name order), or a list of both. All are merged; task names must be unique across them; at least one file must exist. | `tasks.yaml` |
 | `connectors` | Manifest files, directories of manifests, or inline manifests (objects in the list). Connector names must be unique across all of them. | none |
+| `chat.connectors` | The chat connectors that `connector: chat` in a task stands for, in order; the first is the one for a message that goes to a single chat. Each must be a chat connector (`chat.message` in its `emits`, `send` allowed). An error while a connector is itself named `chat`, since tasks then mean that one. See [Use several chats](../connectors/chat.md#use-several-chats). | every chat connector |
 | `workers` | Runs executing at the same time, across every task. | `4` |
 | `log.level` | `debug`, `info`, `warn` or `error`. `247-agent-core --log-level` overrides it. | `info` |
 | `shutdown.grace` | How long a stop (SIGTERM, `systemctl restart`, an upgrade) lets runs in flight finish before aborting them. An aborted run runs the same attempt again on the next start; so does a run whose command, connector or agent program the stop signal itself ended (a unit without `KillMode=mixed`). Keep the unit's `TimeoutStopSec=` above this plus 10 seconds, and its `KillMode=mixed`, which keeps the runs' commands and connectors alive meanwhile ([stop, crash, restart](../operations/production.md#stop-crash-restart)). | `30s` |

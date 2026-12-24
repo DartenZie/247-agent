@@ -45,9 +45,11 @@ const UNCHANGEABLE: readonly RegExp[] = [
   /:tasks\[\d+\]\.(action\.)?(steps\[\d+\]\.)?(connector|provider|op|system_file)$/,
   // An `output_schema` given as a path; the leaves of an inline one change freely.
   /:tasks\[\d+\]\.action\.(steps\[\d+\]\.)?output_schema$/,
-  /:tasks\[\d+\]\.action\.(skills|tasks)\[\d+\]$/,
+  /:tasks\[\d+\]\.action\.(skills|tasks|report_to)\[\d+\]$/,
   /:tasks\[\d+\]\.action\.mcp_servers\[\d+\](\.connector|\.ops\[\d+\])?$/,
   /^coverage\.yaml:tasks\[1\]\.name$/,
+  // What makes it a chat, which a `report_to` needs.
+  /^connectors\.d\/chat-slack\.yaml:emits\[0\]$/,
   /^connectors\.d\/[^:]+:(ops\[\d+\]|config\.(connector|op))$/,
   /^agent\.yaml:(tasks(\[\d+\])?|connectors|defaults\.(llm|decide)\.provider|defaults\.agent\.connector)$/,
   // Every tool kind is in the list already.

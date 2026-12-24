@@ -28,6 +28,14 @@ import { listTasks, pauseTask, resumeTask, type TaskEntry, type TaskInfo } from 
 import { compileConfig, type CompiledConfig } from './bus/matcher.js';
 import { collectTemplateRefs } from './expr/template.js';
 import { systemClock, type Clock } from './clock.js';
+import {
+  allowsClose,
+  CHAT_GROUP,
+  ChatGroup,
+  chatGroupMembers,
+  checkChatGroup,
+  isChatConnector,
+} from './connectors/chat-group.js';
 import type { ConnectorConfig } from './config/connector.js';
 import {
   agentToolWarnings,
@@ -35,6 +43,7 @@ import {
   chatConfirmWarnings,
   chatEventTurnWarnings,
   chatSkillWarnings,
+  chatGroupWarnings,
   chatTaskWarnings,
   checkAgentTools,
   checkChatAllowlists,
@@ -84,6 +93,8 @@ import { VERSION } from './version.js';
 export interface CoreOptions {
   /** Tasks files and/or `tasks.d` directories, merged. */
   tasksFiles: string[];
+  /** `chat.connectors` of agent.yaml: what `connector: chat` stands for; unset, every chat. */
+  chatConnectors?: readonly string[] | undefined;
   dbPath: string;
   clock?: Clock;
   log?: Logger;
@@ -176,6 +187,8 @@ export interface CoreLlmOptions {
  * database, the socket and the secrets backend. Fields left out keep their current value.
  */
 export interface CoreReloadOptions {
+  /** `chat.connectors`; absent keeps the current choice, undefined means every chat. */
+  chatConnectors?: readonly string[] | undefined;
   tasksFiles?: string[] | undefined;
   /** Manifests to supervise from now on (ignored when the core was given ready-made clients). */
   connectors?: readonly ConnectorConfig[] | undefined;
@@ -335,6 +348,9 @@ export function logConfigIssues(
   }
 }
 
+/** How long closing a question in one chat, answered in another, may take. */
+const CLOSE_QUESTION_MS = 30_000;
+
 export function createCore(opts: CoreOptions): Core {
   const clock = opts.clock ?? systemClock;
   const log = opts.log ?? createLogger();
@@ -354,6 +370,7 @@ export function createCore(opts: CoreOptions): Core {
   const taskInfo: TaskInfo = { store, nextFire: (task) => scheduler.nextRun(task) };
   let compiled: CompiledConfig = { tasks: [], byName: new Map() };
   let tasksFiles = opts.tasksFiles;
+  let chatConnectors = opts.chatConnectors;
   let llmOptions = opts.llm;
   let defaultSandbox = opts.defaultSandbox;
   /** `defaults.retry`, which a chat task without `retry` is judged by. */
@@ -442,6 +459,26 @@ export function createCore(opts: CoreOptions): Core {
       ? undefined
       : new BatchPoller({ source: llm, log, intervalMs: batchPollMs(llmOptions) });
 
+  const chatGroup = new ChatGroup({
+    chats: () => manifests.filter(isChatConnector).map((m) => m.name),
+    closable: () =>
+      manifests
+        .filter(isChatConnector)
+        .filter(allowsClose)
+        .map((m) => m.name),
+    members: () => compiled.chatGroup,
+    call: (connector, op, args) =>
+      (connectors ?? noConnectors).call(connector, op, args, {
+        signal: AbortSignal.timeout(CLOSE_QUESTION_MS),
+      }),
+    log: (connector, err) => {
+      log.warn('chat.close_failed', { connector, error: errorMessage(err) });
+    },
+  });
+  bus.onInserted((event) => {
+    void chatGroup.onEvent(event);
+  });
+
   const executor: Executor = new Executor({
     store,
     bus,
@@ -468,6 +505,7 @@ export function createCore(opts: CoreOptions): Core {
       ),
     ...(skills === undefined ? {} : { skills }),
     ...(connectors === undefined ? {} : { connectors }),
+    chatGroup,
     ...(agents === undefined ? {} : { agents }),
     ...(opts.env === undefined ? {} : { env: opts.env }),
     childEnv,
@@ -573,11 +611,13 @@ export function createCore(opts: CoreOptions): Core {
     ms: readonly ConnectorConfig[],
     ag: { defaults: AgentDefaultsConfig; workDir: string } | undefined,
     shellSandbox: SandboxConfig | undefined,
+    chats: readonly string[] | undefined,
   ): SandboxCheckContext | undefined =>
     ag === undefined
       ? undefined
       : {
           manifests: ms,
+          chatConnectors: chats,
           defaultConnector: ag.defaults.connector,
           workDir: ag.workDir,
           protected: opts.sandboxHost?.protected ?? [],
@@ -615,7 +655,10 @@ export function createCore(opts: CoreOptions): Core {
     if (!result.ok || result.config === undefined) {
       return;
     }
-    compiled = compileConfig(result.config);
+    compiled = {
+      ...compileConfig(result.config),
+      chatGroup: chatGroupMembers(manifests, chatConnectors),
+    };
     bus.setConfig(compiled);
     for (const f of result.files) {
       if (!f.ok) {
@@ -628,7 +671,8 @@ export function createCore(opts: CoreOptions): Core {
         ...chatEventTurnWarnings(f.config.tasks, result.config.tasks),
         ...agentToolWarnings(f.config.tasks, manifests),
         ...sentEventWarnings(f.config.tasks, manifests),
-        ...chatTaskWarnings(f.config.tasks, manifests),
+        ...chatTaskWarnings(f.config.tasks, manifests, compiled.chatGroup),
+        ...chatGroupWarnings(f.config.tasks, manifests, compiled.chatGroup),
         ...(llmOptions === undefined
           ? []
           : chatSkillWarnings(f.config.tasks, {
@@ -650,7 +694,7 @@ export function createCore(opts: CoreOptions): Core {
     const agentNames = new Set(agents?.agentNames() ?? []);
     for (const task of compiled.tasks) {
       for (const ref of connectorRefs(task.config)) {
-        if (!names.has(ref)) {
+        if (!names.has(ref) && !(ref === CHAT_GROUP && compiled.chatGroup !== undefined)) {
           log.warn('core.unknown_connector', { task: task.name, connector: ref });
         }
       }
@@ -726,6 +770,7 @@ export function createCore(opts: CoreOptions): Core {
         next.connectors !== undefined && supervisor !== undefined ? next.connectors : manifests,
         next.agents ?? agents,
         nextSandbox,
+        'chatConnectors' in next ? next.chatConnectors : chatConnectors,
       ),
       next.defaultRetry ?? defaultRetry,
     );
@@ -811,6 +856,9 @@ export function createCore(opts: CoreOptions): Core {
     result: TasksLoadResult,
   ): void => {
     tasksFiles = files;
+    if ('chatConnectors' in next) {
+      chatConnectors = next.chatConnectors;
+    }
     defaultSandbox = nextSandbox;
     defaultRetry = next.defaultRetry ?? defaultRetry;
     if (next.llm !== undefined && llm !== undefined) {
@@ -870,7 +918,7 @@ export function createCore(opts: CoreOptions): Core {
       const result = load(
         tasksFiles,
         llmOptions,
-        sandboxContext(manifests, agents, defaultSandbox),
+        sandboxContext(manifests, agents, defaultSandbox, chatConnectors),
         defaultRetry,
       );
       if (!result.ok) {
@@ -965,6 +1013,10 @@ function crossCheck(
         chatDefaults: llm.chatDefaults ?? ChatDefaults.parse(undefined),
         defaultRetry,
         manifests: sandboxes?.manifests,
+        chatGroup:
+          sandboxes === undefined
+            ? undefined
+            : chatGroupMembers(sandboxes.manifests, sandboxes.chatConnectors),
         protected: skillsProtected,
       }),
     );
@@ -974,7 +1026,13 @@ function crossCheck(
   issues.push(...(sb?.tasks ?? []));
   if (sandboxes !== undefined) {
     issues.push(...checkAgentTools(tasks, sandboxes.manifests));
-    issues.push(...checkConnectorActions(tasks, sandboxes.manifests));
+    issues.push(
+      ...checkConnectorActions(
+        tasks,
+        sandboxes.manifests,
+        chatGroupMembers(sandboxes.manifests, sandboxes.chatConnectors),
+      ),
+    );
   }
   // One entry per file: an inline manifest's issues and agent.yaml's own share a file.
   const byFile = new Map<string, ConfigIssue[]>();
@@ -987,6 +1045,12 @@ function crossCheck(
     under(m.file, m.issues);
   }
   under(configFile ?? 'agent.yaml', sb?.agent ?? []);
+  if (sandboxes !== undefined) {
+    under(
+      configFile ?? 'agent.yaml',
+      checkChatGroup(sandboxes.manifests, sandboxes.chatConnectors),
+    );
+  }
   const extra: TasksLoadResult['files'] = [...byFile].map(([file, list]) => ({
     ok: false as const,
     file,

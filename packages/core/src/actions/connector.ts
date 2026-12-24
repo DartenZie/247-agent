@@ -1,7 +1,9 @@
 import { z } from 'zod';
 
 import { parseDuration, timerDuration } from '../config/duration.js';
+import { CHAT_GROUP } from '../connectors/chat-group.js';
 import type { JsonValue } from '../store/types.js';
+import { callChatGroup } from './chat-fanout.js';
 import { NonRetryableError, type ActionContext } from './types.js';
 
 const NAME = /^[a-z][a-z0-9_-]*$/;
@@ -23,15 +25,20 @@ export async function runConnector(action: unknown, ctx: ActionContext): Promise
   if (ctx.connectors === undefined) {
     throw new NonRetryableError('no connector supervisor is configured');
   }
-  if (!ctx.connectors.names().includes(cfg.connector)) {
+  const group = cfg.connector === CHAT_GROUP ? ctx.chatGroup?.members() : undefined;
+  if (group === undefined && !ctx.connectors.names().includes(cfg.connector)) {
     throw new NonRetryableError(`unknown connector "${cfg.connector}"`);
   }
   const args = ctx.render(cfg.args) as Record<string, JsonValue>;
   const startedAt = Date.now();
-  const result = await ctx.connectors.call(cfg.connector, cfg.op, args, {
+  const opts = {
     signal: ctx.signal,
     timeoutMs: cfg.timeout === undefined ? undefined : parseDuration(cfg.timeout),
-  });
+  };
+  const result =
+    group === undefined
+      ? await ctx.connectors.call(cfg.connector, cfg.op, args, opts)
+      : await callChatGroup(group, cfg.op, args, ctx, opts);
   ctx.log.info('connector.called', {
     connector: cfg.connector,
     op: cfg.op,

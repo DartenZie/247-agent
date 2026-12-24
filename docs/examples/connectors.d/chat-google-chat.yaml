@@ -1,0 +1,19 @@
+# Chat connector on Google Chat (docs/connectors/chat/google-chat.md): a Chat app in your
+# Google Workspace that relays a space's messages as chat.message events, asks questions with
+# buttons and emits the answers as chat.reply. It pulls its events from Cloud Pub/Sub, so it
+# needs no public URL.
+name: google-chat
+exec: ["247-agent-connector-chat"]
+transport: stdio
+emits: [chat.message, chat.reply, chat.sent]   # chat.sent only with emit_sent: true
+ops: [send, ask, typing, questions, answer, close]
+config:
+  backend: google-chat
+  credentials: "${secrets.google_chat_credentials}"   # the service account's JSON key file, whole
+  subscription: projects/my-project/subscriptions/chat-events   # a pull subscription on the app's topic
+  chat_id: spaces/AAAABBBBcccc            # the space's name; add the app to the space first
+  # allowed_chat_ids: [spaces/DDDDeeeeFFF]   # more spaces or direct messages; send/ask may target them
+  # approvers: ["users/123456789012345678901"]   # user ids allowed to answer ask; unset: anyone in the space
+  # ask_options: [Approve, Reject]        # default buttons, up to 20; the first one means approved
+  emit_sent: true                         # a chat.sent event for every message send/ask post
+restart: { base: 1s, max: 60s }

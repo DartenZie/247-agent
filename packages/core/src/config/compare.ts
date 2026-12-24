@@ -502,6 +502,21 @@ function compareAgentFile(o: ConfigTree, n: ConfigTree): ChangeDraft[] {
       });
       continue;
     }
+    if (path === 'chat.connectors') {
+      const names = (v: unknown): string =>
+        Array.isArray(v) ? quoteList(v.map(String)) : 'every chat connector';
+      const was = Array.isArray(leaf.old) ? leaf.old : undefined;
+      const now = Array.isArray(leaf.new) ? leaf.new : undefined;
+      const more = was !== undefined && (now === undefined || now.some((n) => !was.includes(n)));
+      const fewer = now !== undefined && (was === undefined || was.some((n) => !now.includes(n)));
+      out.push({
+        level: more ? 'widened' : fewer ? 'narrowed' : 'changed',
+        kind: 'agent.setting',
+        path,
+        message: `${path}: ${names(leaf.old)} → ${names(leaf.new)}: the chats that connector: chat posts to`,
+      });
+      continue;
+    }
     if (path === 'metrics.listen') {
       const fmt = (v: unknown): string =>
         isRecord(v) ? quote(`${String(v.host)}:${String(v.port)}`) : 'unset';

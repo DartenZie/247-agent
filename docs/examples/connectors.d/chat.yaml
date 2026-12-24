@@ -8,11 +8,14 @@
 #   token: "${secrets.chat_token}"        # the bot user's access token
 #   chat_id: "!AbCdEf:example.org"        # an unencrypted room id or "#alias:example.org"
 # `ask` then lists the options with keycap reactions (1️⃣ 2️⃣ …) to tap.
+#
+# The other services have a manifest each: chat-slack.yaml, chat-discord.yaml and so on.
+# To use several chats, name each manifest after its service, not `chat`.
 name: chat
 exec: ["247-agent-connector-chat"]
 transport: stdio
 emits: [chat.message, chat.reply, chat.sent]   # chat.sent only with emit_sent: true
-ops: [send, ask, typing, questions, answer]   # a chat action calls questions and answer
+ops: [send, ask, typing, questions, answer, close]   # a chat action calls questions and answer; the daemon calls close
 config:
   token: "${secrets.chat_token}"        # from @BotFather
   chat_id: "${secrets.chat_id}"         # the one chat the bot listens to and posts in

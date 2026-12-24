@@ -26,7 +26,8 @@ managed_by: core                              # or systemd: runs in its own 247-
 - `ops` is a security boundary: a task or an agent given this connector can call only
   the listed tools. Give an agent-facing connector a read-only op set and put `send` on
   a separate manifest if needed.
-- The `emits` list is documentation and shape-checking, not a filter.
+- The `emits` list is documentation and shape-checking, not a filter; `chat.message` in it
+  also makes the connector one that `connector: chat` stands for.
 - Use `transport: none` for a pure emitter (a webhook receiver, a bot that only
   forwards messages).
 - `health` pings the MCP server; `none` and `acp` connectors have none and reject it
@@ -179,6 +180,19 @@ a manifest copy with `ops: [list, stat, read]` and `local_roots: []`. Full refer
 `docs/connectors/ftp.md`.
 
 ## The chat connector (`connectors/chat`)
+
+One process speaks to one service, `config.backend`: `telegram` (default), `matrix`,
+`slack`, `discord`, `whatsapp`, `signal`, `teams`, `messenger`, `google-chat`,
+`mattermost`, `line`. Each has a page under `docs/connectors/chat/` and an example
+`docs/examples/connectors.d/chat-<service>.yaml`; ops and events are the same on all.
+Name each manifest after its service. `connector: chat` in a task then means every
+connector with `chat.message` in `emits` and `send` allowed, or those that
+`chat: { connectors: [telegram, slack] }` in agent.yaml lists: `send` and `ask` go to all
+(result `{delivered: [{connector, …}], failed: [{connector, error}]}`), the first answer
+wins, and a `chat` task answers in the chat it was asked in. A connector really named
+`chat` takes the name for itself. Keep `close` in `ops`: the daemon calls it.
+
+Telegram and Matrix:
 
 A Telegram bot (`token`, `chat_id`; optional `allowed_chat_ids`, `approvers`, `poll_timeout`, `initial`,
 `ask_options`), or a Matrix user with `backend: matrix` (`homeserver`, `token`, `chat_id`
