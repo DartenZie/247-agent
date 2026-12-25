@@ -33,7 +33,9 @@ never invent a way for one task to reference another by name.
 4. **Write the task** using the field reference in `references/task-reference.md` and
    the templating rules in `references/templating.md`. Copy a shape from
    `references/patterns.md` when one fits (poll cursor + fan-out, approval gate,
-   notify on failure, dry-run a task offline, stand-in for a model step).
+   notify on failure, dry-run a task offline, stand-in for a model step). A new Node
+   script for a `shell` step starts from `references/script.mjs`: keep how it reads stdin,
+   writes the result and exits.
 5. **Route the result with `emit`.** Every task already emits
    `task.<name>.succeeded|failed`; add domain events (`email.received`,
    `email.classified`) so that other tasks can react without knowing who produced
