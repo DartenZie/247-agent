@@ -1,3 +1,5 @@
+import { fileURLToPath } from 'node:url';
+
 import { execaSync } from 'execa';
 import { afterEach, describe, expect, it } from 'vitest';
 
@@ -388,5 +390,26 @@ describe('runShell without a sandbox', () => {
         c,
       ),
     ).resolves.toBe('||yes|bar');
+  });
+});
+
+// The script agents start from (skills/247-agent-tasks): `skills/` is outside eslint and tsc.
+describe('the Node script template of the 247-agent-tasks skill', () => {
+  const script = fileURLToPath(
+    new URL('../../../../skills/247-agent-tasks/references/script.mjs', import.meta.url),
+  );
+  const cmd = [process.execPath, script];
+
+  it('reads stdin larger than a socket buffer', async () => {
+    const stdin = { text: 'ž'.repeat(1_000_000), n: 1 };
+    await expect(run({ cmd, stdin, result: 'json_stdout' })).resolves.toEqual({
+      received: ['text', 'n'],
+    });
+  });
+
+  it('fails the run on stdin that is not JSON', async () => {
+    await expect(run({ cmd, stdin: 'not json', result: 'json_stdout' })).rejects.toThrow(
+      /exit code 1: .*JSON/,
+    );
   });
 });
