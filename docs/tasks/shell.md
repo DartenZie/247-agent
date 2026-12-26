@@ -73,6 +73,14 @@ action:
   result: json_stdout
 ```
 
+In a Node script, read it with `await json(process.stdin)`, where `json` comes from
+`node:stream/consumers`.
+
+> [!WARNING]
+> `readFileSync(0)` in Node can fail with `EAGAIN` when the data arrives late or is
+> large, so a script that works in a test can fail later. A command that reads standard
+> input in a task without `stdin` waits until the task's timeout.
+
 ## Working directory and environment
 
 `cwd` is where the command runs; `env` adds variables. Both are templated. Without a
