@@ -31,7 +31,7 @@ and 17 GB of disk), and the user's own containers run on it too.
 
 | rung | command | needs | time | proves |
 |---|---|---|---|---|
-| baseline | `npm run build && npm run lint && npm test && node packages/cli/dist/main.js validate docs/examples/*.yaml docs/examples/connectors.d/*.yaml` | nothing | 1–2 min | types, style, unit and integration tests on fakes, example configs |
+| baseline | `npm run build && npm run lint && npm test && node packages/cli/dist/main.js validate docs/examples/*.yaml docs/examples/connectors.d/*.yaml` | nothing | 1–2 min | no credential in the tree, types, style, unit and integration tests on fakes, example configs |
 | daemon | a scratch daemon, `oa run`/`oa emit`, then `oa runs show`, `oa runs logs` and the log (`247-agent-operate` skill) | build | 1 min | the change on the real binary: wiring, API, CLI output, reload |
 | linux | `npm run test:linux` | podman or docker | 1 min cached, 5 min after a Dockerfile or Node change | lint, then the suite on Debian 13 with real bwrap: the bwrap tests run (`OA_REQUIRE_BWRAP=1` fails them if they can't) |
 | linux-systemd | `npm run test:linux -- --systemd=always` | podman or docker | 2 min | also the release tree, `.deb` install, unit active, `oa run hello --wait`, purge |
@@ -41,7 +41,13 @@ and 17 GB of disk), and the user's own containers run on it too.
 
 Notes per rung:
 
-- **baseline** is always required. For a docs-only change, also check that every command,
+- **baseline** is always required. Its lint starts with `npm run lint:secrets`, which
+  refuses a value in the format of a real credential in any tracked or untracked file.
+  The repository is public and CI runs only after the push, so run it before every commit,
+  a docs-only one included, and read the diff for a password or key without a known
+  format. Fix a finding by removing the value or, in a test, building it at run time;
+  never by loosening the format. A real one that was pushed goes in the report first: the
+  user has to revoke it. For a docs-only change, also check that every command,
   flag, path and exit code the doc states matches the code, running the command when it
   is cheap: prettier skips Markdown and `docs/`, so lint proves nothing there.
 - **daemon**: use a config in the scratchpad, never `local/` (the user's real rigs and
