@@ -48,6 +48,11 @@ contracts. Open the one for what you touch; `docs/internal/README.md` is the ind
   network but the core's filtering proxy.
 - Secrets are resolved by name from the configured backend at run time. Never write
   them to the DB, run logs, event payloads or transcripts.
+- No credential in a file git tracks, a commit message, a PR or an issue: the repository
+  is public, so a pushed one is leaked for good. That includes a value that only looks
+  real, such as a sample token from a provider's docs. A test builds one at run time
+  (`` `123456:${'x'.repeat(35)}` ``). Run `npm run lint:secrets` before every commit; if a
+  real one was pushed, tell the user to revoke it first, then remove it.
 - Config changes keep `oa validate` passing on `docs/examples/*.yaml` and
   `docs/examples/connectors.d/*.yaml`.
 - Anything worth graphing is a metric on the shared `Metrics` registry
@@ -75,7 +80,8 @@ contracts. Open the one for what you touch; `docs/internal/README.md` is the ind
 npm install && npm run build       # tsc -b across workspaces
 npm test                           # vitest; never the network or a real model
 npm run test:coverage              # the same with v8 coverage; report in coverage/, no threshold
-npm run lint                       # eslint + prettier (skips Markdown and docs/), shellcheck + actionlint when on PATH
+npm run lint                       # check-secrets, eslint + prettier (skips Markdown and docs/), shellcheck + actionlint when on PATH
+npm run lint:secrets               # credential formats in every tracked or untracked file, docs included
 node packages/cli/dist/main.js validate docs/examples/*.yaml docs/examples/connectors.d/*.yaml
 node scripts/check-docs.mjs        # links and YAML blocks in every Markdown file
 npm run test:linux                 # the suite on Debian 13 with bwrap in a container; --systemd=always adds the .deb

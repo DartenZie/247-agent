@@ -29,7 +29,7 @@ check that throws is a FAIL, never a 2.
 
 ## Lint
 
-`npm run lint` is ESLint, Prettier, then `scripts/lint-shell.sh`: shellcheck on the shell
+`npm run lint` is `scripts/check-secrets.mjs`, ESLint, Prettier, then `scripts/lint-shell.sh`: shellcheck on the shell
 scripts in `scripts/`, `packaging/scripts/` and `bin/`, and actionlint on
 `.github/workflows/`, which passes every `run:` step to shellcheck. Without shellcheck or
 actionlint on `PATH`, the script skips that tool with a note and the lint still passes.
@@ -37,6 +37,18 @@ CI installs pinned releases of both and sets `OA_REQUIRE_LINT_TOOLS=1`, so a mis
 tool fails there. Before you push a change to a shell script or a workflow, install them
 (`brew install shellcheck actionlint`) and run `npm run lint:shell`. `packaging.md`
 ("CI") lists the versions and the rule for a finding.
+
+`scripts/check-secrets.mjs` (`npm run lint:secrets`) fails on a value in the full format of
+a provider's credential, in every file git tracks or would add, Markdown and `docs/`
+included. It prints the file, the line and the kind, never the value. It has no allowlist:
+GitHub's scanner raises an alert for a provider's sample token too. A test that needs the
+format builds the value at run time (`` `ghp_${'x'.repeat(36)}` ``), and a doc writes a
+placeholder (`<bot token>`). CI runs it after the push, which is too late in a public
+repository, so run it before every commit. It knows only the formats in its `FORMATS`
+list: a password or a key without a fixed format passes, so read the diff as well. Add the
+format when a connector or a provider adapter brings a new kind of credential. If a real
+credential was pushed, revoke it first; removing it from the tree or the history does not
+make it safe.
 
 ## Unit and integration tests
 

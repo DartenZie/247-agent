@@ -70,9 +70,10 @@ describe('oa diff masking, round 2', () => {
   });
 
   it('masks tokens in URL paths, attached short flags, scripts and well-known shapes', () => {
-    expect(
-      maskText('https://api.telegram.org/bot123456:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw/sendMessage'),
-    ).toBe('https://api.telegram.org/bot***/sendMessage');
+    // Built at run time: scripts/check-secrets.mjs refuses a token-shaped literal, sample or not.
+    expect(maskText(`https://api.telegram.org/bot123456:${'x'.repeat(35)}/sendMessage`)).toBe(
+      'https://api.telegram.org/bot***/sendMessage',
+    );
     expect(maskText('https://hooks.slack.com/services/T000/B000/XXXXXXXX')).toBe(
       'https://hooks.slack.com/services/***/***/***',
     );
@@ -91,7 +92,7 @@ describe('oa diff masking, round 2', () => {
     expect(maskText('push with ghp_abcdefghijklmnop and xoxb-1234567890-abc')).toBe(
       'push with *** and ***',
     );
-    expect(maskText('AKIAABCDEFGHIJKLMNOP sk-ant-api03-abcdefgh github_pat_11ABCDEFG')).toBe(
+    expect(maskText(`AKIA${'X'.repeat(16)} sk-ant-api03-abcdefgh github_pat_11ABCDEFG`)).toBe(
       '*** *** ***',
     );
     expect(maskText('GH_PAT=abc PATH=/usr/bin')).toBe('GH_PAT=*** PATH=/usr/bin');
