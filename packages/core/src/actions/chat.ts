@@ -4,6 +4,7 @@ import { z } from 'zod';
 
 import { compileTask, type CompiledTask } from '../bus/matcher.js';
 import { parseDuration, timerDuration } from '../config/duration.js';
+import { CHAT_GROUP } from '../connectors/chat-group.js';
 import { errorMessage } from '../errors.js';
 import { validateNamePattern } from '../expr/glob.js';
 import { EFFORTS, type Effort } from '../llm/config.js';
@@ -20,6 +21,7 @@ import type {
 } from '../llm/types.js';
 import { redact, redactions } from '../secrets/redact.js';
 import { MAX_SKILLS } from '../skills/skills.js';
+import { CONVERSATION_EVENT_TYPES } from '../store/conversations.js';
 import type {
   ConversationEntry,
   ConversationRecord,
@@ -88,6 +90,13 @@ export const ChatAction = z
     kind: z.literal('chat'),
     /** The chat connector the conversation lives on: it posts the replies and reads `typing`. */
     connector: z.string().regex(CONNECTOR, 'connector names are [a-z][a-z0-9_-]*'),
+    /**
+     * More chat connectors that get the reply of an event turn whose event began in no chat,
+     * in their default chat. On the chat group, unset: the group's other members.
+     */
+    report_to: z
+      .array(z.string().regex(CONNECTOR, 'connector names are [a-z][a-z0-9_-]*'))
+      .optional(),
     provider: z.string().regex(PROVIDER, 'provider names are [a-z][a-z0-9_]*').optional(),
     model: z.string().min(1).optional(),
     effort: z.enum(EFFORTS).optional(),
@@ -295,6 +304,13 @@ async function runTurn(
   const llm = need(ctx.llm, 'llm service');
   const connectors = need(ctx.connectors, 'connector supervisor');
   const conversations = need(ctx.conversations, 'conversation store');
+  const chats = cfg.connector === CHAT_GROUP ? ctx.chatGroup?.members() : undefined;
+  if (chats !== undefined) {
+    // Left on the group by `resolveChatTask`: a replayed message whose chat is not known.
+    throw new NonRetryableError(
+      `the message's chat_id has a conversation in none of ${chats.join(', ')}, or in several, so connector: ${CHAT_GROUP} cannot tell where to answer: name one of them as the task's connector to replay it`,
+    );
+  }
   const start = await resolveTurn(ctx, cfg);
   if (start.kind === 'invalid') {
     throw new NonRetryableError(start.reason);
@@ -1052,6 +1068,7 @@ class Turn {
   private async done(last: ConversationEntry): Promise<JsonValue> {
     this.stopTyping();
     await this.ensureSent(last);
+    await this.reportElsewhere(last);
     await this.afterReply(last);
     this.conversations.release(this.conv.id);
     this.ctx.chatMetrics?.turn(this.turn.kind);
@@ -1064,6 +1081,46 @@ class Turn {
       usd: usage.usd,
     });
     return result;
+  }
+
+  /**
+   * The reply of an event turn whose event began in no chat, posted to the chats of
+   * `report_to` too: news for the user, not part of one conversation. Best effort, since the
+   * turn is done; the `ref` makes a repeat post nothing.
+   */
+  private async reportElsewhere(last: ConversationEntry): Promise<void> {
+    const text = last.text ?? '';
+    const root = this.ctx.chatControl?.chainRoot(this.ctx.event) ?? this.ctx.event;
+    if (
+      this.turn.kind !== 'event' ||
+      text.trim() === '' ||
+      (CONVERSATION_EVENT_TYPES as readonly string[]).includes(root.type)
+    ) {
+      return;
+    }
+    const args = {
+      text,
+      ref: last.ref ?? `chat:${this.runId}:report`,
+      correlation_id: this.ctx.event.correlation_id,
+    };
+    await Promise.all(
+      (this.cfg.report_to ?? [])
+        .filter((name) => name !== this.cfg.connector)
+        .map(async (name) => {
+          try {
+            await callConnector(this.connectors, name, 'send', args, {
+              signal: this.ctx.signal,
+              timeoutMs: SEND_TIMEOUT_MS,
+            });
+          } catch (err) {
+            this.ctx.log.warn('chat.report_failed', {
+              connector: name,
+              error: redact(errorMessage(err), this.hide),
+            });
+          }
+        }),
+    );
+    this.ctx.signal.throwIfAborted();
   }
 
   /** An extension ended the turn before the frame: no model call, no reply. */

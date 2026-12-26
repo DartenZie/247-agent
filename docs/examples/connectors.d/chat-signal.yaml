@@ -1,0 +1,19 @@
+# Chat connector manifest for Signal (docs/connectors/index.md): relays a chat of the bot's Signal
+# account through a signal-cli daemon on this machine. Set-up and every key:
+# docs/connectors/chat/signal.md.
+name: signal
+exec: ["247-agent-connector-chat"]
+transport: stdio
+emits: [chat.message, chat.reply, chat.sent]   # chat.sent only with emit_sent: true
+ops: [send, ask, typing, questions, answer, close]   # a chat action calls questions and answer; the daemon calls close
+config:
+  backend: signal
+  account: "${secrets.signal_account}"  # the bot's own number, "+420…", as signal-cli registered it
+  chat_id: "${secrets.signal_chat_id}"  # a person's account id (a UUID) or "group:<group id>"
+  # url: http://127.0.0.1:8080          # where `signal-cli daemon --http` listens
+  # allowed_chat_ids: []                # more people and groups to relay; send/ask may target them
+  # approvers: ["22222222-2222-4222-8222-222222222222"]   # account ids allowed to answer ask; unset: anyone in the chat
+  # initial: none                       # first start: skip what signal-cli already received, or `all`
+  # ask_options: [Approve, Reject]      # default options, at most 10; the first one means approved
+  emit_sent: true                       # a chat.sent event for every message send/ask post, so a chat task reads them
+restart: { base: 1s, max: 60s }

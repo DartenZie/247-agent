@@ -13,6 +13,7 @@ agents load on every turn; this file is the human one.
 | [`model-actions.md`](model-actions.md) | you touch the `ctx.llm` port, an adapter, pricing, budgets, batches or `decide` |
 | [`agent-action.md`](agent-action.md) | you touch the agent runner, the ACP client, the permission policy, the tool bridge, workspaces or transcripts |
 | [`chat-action.md`](chat-action.md) | you touch the chat runner, its window, its tools, fixed messages or `defaults.chat` |
+| [`chat-group.md`](chat-group.md) | you touch what `connector: chat` or `chat.connectors` means, the fan-out, or a question asked in several chats |
 | [`connectors.md`](connectors.md) | you touch the supervisor, the connector protocol, the SDK, the poller, `managed_by: systemd`, or a bundled connector |
 | [`config.md`](config.md) | you touch the config schemas, loading, `oa validate` cross-checks, `oa diff` or reload |
 | [`store.md`](store.md) | you touch a table, a migration or retention |

@@ -14,6 +14,7 @@
  * - `auto_reply: false` never answers a question: it stays open.
  * - `fail_send_containing: [...]` makes `send` fail, posting nothing, for a text that
  *   contains any of these strings: the chat is down for those messages.
+ * - `fail_send_transient: true` marks that failure as one a retry may cure.
  * - `fail_send_after_parts: <n>` makes `send` of a text split into more than `n` parts
  *   post the first `n` and then fail, every time: the chat goes down halfway.
  * - `exit_after_ask: <n>` makes the process exit after `ask` did its work (a first one
@@ -24,7 +25,7 @@
  * - `first_message_id: <n>` starts the message ids at `n`, so two fakes never share one.
  *
  * A question `ask` leaves open (`auto_reply: false`) is kept in the `pending` state key as
- * the real connector keeps it (`connectors/chat/src/answers.ts`): `questions` lists the open
+ * the real connector keeps it (`connectors/chat/src/shared/answers.ts`): `questions` lists the open
  * ones of a chat, `answer` answers one with the real checks, a repeated `ref` returning the
  * first outcome, and records its confirmation in the `recorded` state key. The test-only op
  * `tap {message_id, option, from?, chat_id?}` is a person's tap: it answers an open question
@@ -35,6 +36,8 @@
  * message returns the first result, posts nothing and emits its `chat.sent` again (the
  * core drops the duplicates); with another message it returns the first result and does
  * nothing else; a `ref` used by the other op is refused.
+ *
+ * `question_id` on `ask` and the op `close {question_id, text?}` work as on the real one.
  *
  * To inspect: `calls` in state lists every op call in order as `{op, args, result}`, a
  * repeated `ref` and `typing` included; `refs` holds what each ref did. Message ids
@@ -52,9 +55,10 @@ import {
   keptText,
   openQuestions,
   recordedFor,
+  replyDedupKey,
   type QuestionState,
-} from '../../../../connectors/chat/src/answers.ts';
-import { splitText } from '../../../../connectors/chat/src/split.ts';
+} from '../../../../connectors/chat/src/shared/answers.ts';
+import { splitText } from '../../../../connectors/chat/src/shared/split.ts';
 import { defineTool, runConnector, type JsonValue } from '../../../connector-sdk/src/index.ts';
 
 const parseMode = z.enum(['HTML', 'Markdown', 'MarkdownV2']).optional();
@@ -188,7 +192,7 @@ await runConnector({
       await rt.core.emitEvent({
         type: 'chat.reply',
         correlation_id: q.correlation_id ?? undefined,
-        dedup_key: `chat:reply:${q.chat_id}:${String(idOfKey(key))}`,
+        dedup_key: replyDedupKey(q, idOfKey(key)),
         payload: {
           correlation_id: q.correlation_id,
           approved: q.options[0] === choice,
@@ -199,6 +203,7 @@ await runConnector({
           chat_id: q.chat_id,
           answer_message_id: answerMessageId,
           ref,
+          ...(q.question_id === undefined ? {} : { question_id: q.question_id }),
         },
       });
     };
@@ -262,6 +267,7 @@ await runConnector({
           correlation_id: z.string().optional(),
           options: z.array(z.string()).optional(),
           tap_only: z.boolean().optional(),
+          question_id: z.string().optional(),
           parse_mode: parseMode,
           reply_to: replyTo,
           chat_id: chatIdArg,
@@ -320,6 +326,7 @@ await runConnector({
                 tap_only: question.tap_only,
                 asked_at: date,
                 text: keptText(args.text),
+                ...(args.question_id === undefined ? {} : { question_id: args.question_id }),
               };
               await savePending(pending);
             }
@@ -367,7 +374,9 @@ await runConnector({
           serial(async () => {
             if (failSend.some((t) => args.text.includes(t))) {
               await append('calls', { op: 'send', args, result: 'failed' } as JsonValue);
-              throw new Error('fake-chat: the chat is down');
+              throw Object.assign(new Error('fake-chat: the chat is down'), {
+                transient: config.fail_send_transient === true,
+              });
             }
             const message: Sent = {
               kind: 'message',
@@ -482,6 +491,25 @@ await runConnector({
               result = { answered: true, choice: args.option };
             }
             await append('calls', { op: 'tap', args, result } as JsonValue);
+            return result;
+          }),
+      }),
+      defineTool({
+        name: 'close',
+        input: { question_id: z.string(), text: z.string().optional() },
+        handler: (args) =>
+          serial(async () => {
+            const pending = await pendingOf();
+            const open = Object.entries(pending).filter(
+              ([, q]) => q.question_id === args.question_id && isOpen(q),
+            );
+            await savePending(
+              Object.fromEntries(
+                Object.entries(pending).filter(([k]) => !open.some(([o]) => o === k)),
+              ),
+            );
+            const result = { closed: open.length };
+            await append('calls', { op: 'close', args, result } as JsonValue);
             return result;
           }),
       }),

@@ -15,7 +15,7 @@ connector ──event──▶ trigger ──▶ task ──result──▶ more
 ```
 
 - **Connectors** are sub-programs that push events into the daemon and expose
-  operations as MCP tools: email, SFTP/FTP, Telegram and Matrix, webhooks, GitHub,
+  operations as MCP tools: email, SFTP/FTP, chat (Telegram, Matrix, Slack, Discord, WhatsApp, Signal, Teams and more), webhooks, GitHub,
   Jira. Any existing MCP server works as one; any ACP agent program (Claude Code,
   Codex) is one too.
 - **Triggers** are cron schedules or event matches with a cheap filter.

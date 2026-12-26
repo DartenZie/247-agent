@@ -116,7 +116,8 @@ export type EmitResponse =
       tasks: TaskMatch[] | null;
       waiting_runs: string[] | null;
     }
-  | { status: 'duplicate'; dedup_key: string };
+  /** `event` is the stored one that holds the key: whose publish came first. */
+  | { status: 'duplicate'; dedup_key: string; event?: EventRecord | undefined };
 
 /** `GET /v1/events/{id}/tasks`: the runs the event started and why each other task did not run. */
 export type EventTasksBody = EventExplanation;
@@ -269,7 +270,11 @@ function emit(ctx: RouteContext, body: unknown): ApiResponse {
     throw err;
   }
   if (result.status === 'duplicate') {
-    return { status: 200, body: toJson(result) };
+    const answer: EmitResponse = {
+      ...result,
+      event: ctx.core.store.events.getByDedupKey(result.dedup_key),
+    };
+    return { status: 200, body: toJson(answer) };
   }
   // Synchronous with the publish: the dispatcher drains on a later macrotask, so a match is
   // still `pending` and the waits it ends are still armed.

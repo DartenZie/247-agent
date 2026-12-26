@@ -5,8 +5,9 @@ waits for your answer, for a day if need be, and survives a daemon restart in be
 
 ## What you need
 
-- The [chat connector](../connectors/chat.md), on Telegram or Matrix. Both offer the same
-  `ask` operation and the same `chat.reply` event, so the task below works on either.
+- The [chat connector](../connectors/chat.md), on any of its services. All offer the same
+  `ask` operation and the same `chat.reply` event, so the task below works on each, and
+  on [several at once](../connectors/chat.md#use-several-chats).
 - An event that says something is ready to be approved. Here it is `site.change_ready`
   with a `summary`, a `diff` and the `worktree` the change sits in, as the reference
   workflow publishes it.

@@ -28,6 +28,10 @@ tasks:
 operation's input. Every value in `args` is templated, and a value that is exactly one
 `${…}` keeps its type: `limit: ${event.payload.limit}` passes a number.
 
+`connector: chat` is special when no connector has that name: it means [every chat
+connector](../connectors/chat.md#use-several-chats), or those `chat.connectors` of
+`agent.yaml` lists.
+
 Each connector's page lists its operations with their inputs and results:
 [email](../connectors/email.md), [ftp](../connectors/ftp.md),
 [chat](../connectors/chat.md), [github](../connectors/github.md),

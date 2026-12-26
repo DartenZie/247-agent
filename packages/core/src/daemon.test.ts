@@ -524,7 +524,11 @@ describe('POST /v1/events', () => {
       dedup_key: 'p1',
       payload: { n: 3 },
     });
-    expect(dup).toEqual({ status: 'duplicate', dedup_key: 'p1' });
+    expect(dup).toMatchObject({
+      status: 'duplicate',
+      dedup_key: 'p1',
+      event: { dedup_key: 'p1' },
+    });
 
     const filtered = await api.emit({ type: 'ping', source: 'test', payload: { n: 0 } });
     expect(filtered.status).toBe('inserted');

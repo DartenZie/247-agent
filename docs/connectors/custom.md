@@ -153,7 +153,7 @@ curl --unix-socket "$OA_CORE_SOCKET" -X POST http://unix/v1/events \
   -d '{"type":"webhook.received","source":"'"$OA_CONNECTOR_NAME"'","payload":{"repo":"x"},"dedup_key":"webhook:abc"}'
 ```
 
-`201` means inserted, `200` a duplicate of the `dedup_key` that was dropped, `400`
+`201` means inserted, `200` a duplicate of the `dedup_key` that was dropped (`event` in the answer is the stored event that has the key), `400`
 invalid. The daemon assigns the id and timestamp. Optional fields: `dedup_key`,
 `correlation_id` (to thread under an existing happening), `parent_id` (inherits the
 parent's correlation id).

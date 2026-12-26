@@ -169,7 +169,7 @@ skill.
   retry: { attempts: 3, base: 5s }               # at least 2, so a turn cut by a restart finishes
   action:
     kind: chat
-    connector: chat                              # needs send; typing, questions, answer and emit_sent: true recommended
+    connector: chat                              # one connector, or every chat when none is named chat; needs send; typing, questions, answer and emit_sent: true recommended
     system_file: prompts/assistant.md            # static; no ${…} anywhere in the action
     tasks: [backup]                              # run_task, cancel_run; none by default; exact names preferred
     events: [site.replay_requested]              # emit_event; never task.*, chat.*, manual.*, cron.* …

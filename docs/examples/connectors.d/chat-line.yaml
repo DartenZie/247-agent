@@ -1,0 +1,21 @@
+# Chat on LINE (docs/connectors/chat/line.md): a LINE Official Account that relays a chat's
+# messages as chat.message events, asks questions with buttons and emits the answers as
+# chat.reply. LINE pushes to the connector, so it needs a public HTTPS address: put a TLS
+# reverse proxy in front of `listen` and enable "Use webhook" and "Webhook redelivery".
+name: line
+exec: ["247-agent-connector-chat"]
+transport: stdio
+emits: [chat.message, chat.reply, chat.sent]   # chat.sent only with emit_sent: true
+ops: [send, ask, typing, questions, answer, close]   # a chat action calls questions and answer; the daemon calls close
+config:
+  backend: line
+  channel_access_token: "${secrets.line_token}"    # LINE Developers Console, Messaging API tab
+  channel_secret: "${secrets.line_secret}"         # Basic settings tab; checks every webhook's signature
+  chat_id: "${secrets.line_chat_id}"               # a user (U…), group (C…) or room (R…) id
+  listen: { host: 127.0.0.1, port: 8091 }          # the reverse proxy forwards to this address
+  # path: /line                        # the path of the webhook URL
+  # allowed_chat_ids: []               # more chats to relay; send/ask may target them with chat_id
+  # approvers: ["U8189cf6745fc0d808977bdb0b9f22995"]   # user ids allowed to answer ask; unset: anyone in the chat
+  # ask_options: [Approve, Reject]     # default buttons, at most 20; the first one means approved
+  emit_sent: true                      # a chat.sent event for every message send/ask post, so a chat task reads them
+restart: { base: 1s, max: 60s }

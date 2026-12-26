@@ -149,6 +149,8 @@ function readAgentConfig(
 /** Everything the core takes from agent.yaml that a reload may change. */
 interface CoreSettings {
   tasksFiles: string[];
+  /** `chat.connectors`; undefined for every chat connector. */
+  chatConnectors: readonly string[] | undefined;
   workers: number;
   maxEventDepth: number;
   maxChainRuns: number;
@@ -168,6 +170,7 @@ function coreSettings(
 ): CoreSettings {
   return {
     tasksFiles: config.tasks,
+    chatConnectors: config.chat.connectors,
     workers: config.workers,
     maxEventDepth: config.limits.max_event_depth,
     maxChainRuns: config.limits.max_runs_per_chain,

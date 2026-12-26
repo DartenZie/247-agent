@@ -50,6 +50,7 @@ tasks:
     action:
       kind: chat
       connector: chat
+      report_to: [slack]
       system: You help with the website.
       debounce: 2s
       budget: { max_usd: 0.2, daily_usd: 2 }

@@ -73,7 +73,7 @@ describe('oa validate', () => {
     expect(out).toEqual([`ok ${join(EXAMPLES, 'decide-triage.yaml')} (2 tasks)`]);
     out = [];
     expect(await main(['validate', join(EXAMPLES, 'agent.yaml')], io)).toBe(0);
-    expect(out).toHaveLength(16); // agent.yaml, its tasks file, fourteen connector manifests
+    expect(out).toHaveLength(25); // agent.yaml, its tasks file, 23 connector manifests
     expect(err).toEqual([]);
   });
 

@@ -38,6 +38,7 @@ import {
 import type { PricingTable } from '../llm/pricing.js';
 import { protectedFileProblemSync } from '../skills/read.js';
 import { checkSkillDirs, skillDirWarnings } from '../skills/skills.js';
+import { allowsClose, CHAT_GROUP, GROUP_OPS, isChatConnector } from '../connectors/chat-group.js';
 import type { ConnectorConfig } from './connector.js';
 import type { ConfigIssue } from './load.js';
 import type { RetryConfig, TaskConfig } from './schema.js';
@@ -221,6 +222,24 @@ export interface ChatCheckContext extends LlmCheckContext {
   defaultRetry: RetryConfig;
   /** The manifests; undefined when they are not at hand (one failed to load), so not checked. */
   manifests?: readonly ConnectorConfig[] | undefined;
+  /** What `connector: chat` stands for (`chatGroupMembers`). */
+  chatGroup?: readonly string[] | undefined;
+}
+
+/** The manifests a connector name means: the group's for `chat`, else the one of that name. */
+function named(
+  name: string,
+  manifests: readonly ConnectorConfig[],
+  group: readonly string[] | undefined,
+): ConnectorConfig[] {
+  const names = name === CHAT_GROUP && group !== undefined ? group : [name];
+  return names.flatMap((n) => manifests.find((m) => m.name === n) ?? []);
+}
+
+function unknownConnector(name: string): string {
+  return name === CHAT_GROUP
+    ? `unknown connector "${name}": no connector has that name, and none is a chat (chat.message in emits, op send)`
+    : `unknown connector "${name}"`;
 }
 
 /**
@@ -319,24 +338,39 @@ export function checkChatTasks(tasks: readonly TaskConfig[], ctx: ChatCheckConte
     if (ctx.manifests === undefined) {
       return;
     }
-    const m = ctx.manifests.find((x) => x.name === a.connector);
-    if (m === undefined) {
-      issues.push({ path: at('connector'), message: `unknown connector "${a.connector}"` });
-    } else if (m.transport !== 'stdio' || m.builtin !== undefined) {
-      issues.push({
-        path: at('connector'),
-        message: `connector "${m.name}" serves no ops (${m.builtin === undefined ? `transport ${m.transport}` : `built-in ${m.builtin}`}); a chat task posts its replies with send`,
-      });
-    } else if (m.ops.length > 0 && !m.ops.includes('send')) {
-      issues.push({
-        path: at('connector'),
-        message: `connector "${m.name}" (${m.file}) does not allow send, which a chat task posts its replies with`,
-      });
-    } else if ((a.confirm ?? []).length > 0 && m.ops.length > 0 && !m.ops.includes('ask')) {
-      issues.push({
-        path: at('confirm'),
-        message: `connector "${m.name}" (${m.file}) does not allow ask, which confirm posts its question with`,
-      });
+    const chats = named(a.connector, ctx.manifests, ctx.chatGroup);
+    if (chats.length === 0) {
+      issues.push({ path: at('connector'), message: unknownConnector(a.connector) });
+    }
+    (a.report_to ?? []).forEach((name, j) => {
+      const m = ctx.manifests?.find((x) => x.name === name);
+      if (m === undefined || !isChatConnector(m)) {
+        issues.push({
+          path: at(`report_to[${String(j)}]`),
+          message:
+            m === undefined
+              ? `unknown connector "${name}"`
+              : `connector "${name}" (${m.file}) is not a chat connector (chat.message in emits, op send)`,
+        });
+      }
+    });
+    for (const m of chats) {
+      if (m.transport !== 'stdio' || m.builtin !== undefined) {
+        issues.push({
+          path: at('connector'),
+          message: `connector "${m.name}" serves no ops (${m.builtin === undefined ? `transport ${m.transport}` : `built-in ${m.builtin}`}); a chat task posts its replies with send`,
+        });
+      } else if (m.ops.length > 0 && !m.ops.includes('send')) {
+        issues.push({
+          path: at('connector'),
+          message: `connector "${m.name}" (${m.file}) does not allow send, which a chat task posts its replies with`,
+        });
+      } else if ((a.confirm ?? []).length > 0 && m.ops.length > 0 && !m.ops.includes('ask')) {
+        issues.push({
+          path: at('confirm'),
+          message: `connector "${m.name}" (${m.file}) does not allow ask, which confirm posts its question with`,
+        });
+      }
     }
   });
   return issues;
@@ -370,6 +404,7 @@ export function chatSkillWarnings(
 export function chatTaskWarnings(
   tasks: readonly TaskConfig[],
   manifests: readonly ConnectorConfig[],
+  group?: readonly string[],
 ): ConfigIssue[] {
   const out: ConfigIssue[] = [];
   tasks.forEach((task, i) => {
@@ -377,26 +412,27 @@ export function chatTaskWarnings(
     if (a.kind !== 'chat') {
       return;
     }
-    const m = manifests.find((x) => x.name === a.connector);
-    if (m?.transport !== 'stdio' || m.builtin !== undefined) {
-      return;
-    }
-    const path = `tasks[${String(i)}].action.connector`;
-    if (m.ops.length > 0 && !m.ops.includes('typing')) {
-      out.push({
-        path,
-        task: task.name,
-        message: triggerTypes(task).some((t) => t !== 'chat.message')
-          ? `connector "${m.name}" (${m.file}) does not allow typing: the chat shows no typing indicator, and an event whose chain did not begin in a chat fails its turn, since the connector's default chat is unknown`
-          : `connector "${m.name}" (${m.file}) does not allow typing: the chat shows no typing indicator while a turn runs`,
-      });
-    }
-    if (m.config.emit_sent !== true) {
-      out.push({
-        path,
-        task: task.name,
-        message: `connector "${m.name}" (${m.file}) has no emit_sent: true in its config: what other tasks post to the chat is not part of the conversation`,
-      });
+    for (const m of named(a.connector, manifests, group)) {
+      if (m.transport !== 'stdio' || m.builtin !== undefined) {
+        continue;
+      }
+      const path = `tasks[${String(i)}].action.connector`;
+      if (m.ops.length > 0 && !m.ops.includes('typing')) {
+        out.push({
+          path,
+          task: task.name,
+          message: triggerTypes(task).some((t) => t !== 'chat.message')
+            ? `connector "${m.name}" (${m.file}) does not allow typing: the chat shows no typing indicator, and an event whose chain did not begin in a chat fails its turn, since the connector's default chat is unknown`
+            : `connector "${m.name}" (${m.file}) does not allow typing: the chat shows no typing indicator while a turn runs`,
+        });
+      }
+      if (m.config.emit_sent !== true) {
+        out.push({
+          path,
+          task: task.name,
+          message: `connector "${m.name}" (${m.file}) has no emit_sent: true in its config: what other tasks post to the chat is not part of the conversation`,
+        });
+      }
     }
   });
   return out;
@@ -495,7 +531,7 @@ export function agentToolWarnings(
  * without starting the connector (`crosscheck.test.ts` keeps it equal to the marks).
  */
 export const EXPLICIT_GRANT_OPS: Readonly<Record<string, readonly string[]>> = {
-  '247-agent-connector-chat': ['answer'],
+  '247-agent-connector-chat': ['answer', 'close'],
 };
 
 /** The event the chat connector emits for each message it posts, with `emit_sent: true`. */
@@ -557,6 +593,7 @@ export function sentEventWarnings(
 export function checkConnectorActions(
   tasks: readonly TaskConfig[],
   manifests: readonly ConnectorConfig[],
+  group?: readonly string[],
 ): ConfigIssue[] {
   const issues: ConfigIssue[] = [];
   tasks.forEach((task, i) => {
@@ -564,28 +601,66 @@ export function checkConnectorActions(
       if (a.kind !== 'connector') {
         continue;
       }
-      const m = manifests.find((x) => x.name === a.connector);
-      if (m === undefined) {
-        issues.push({ path: `${at}.connector`, message: `unknown connector "${a.connector}"` });
-      } else if (m.transport !== 'stdio' || m.builtin !== undefined) {
-        issues.push({
-          path: `${at}.connector`,
-          message: `connector "${m.name}" serves no ops (${m.builtin === undefined ? `transport ${m.transport}` : `built-in ${m.builtin}`})`,
-        });
-      } else if (m.ops.length > 0 && !m.ops.includes(a.op)) {
+      const targets = named(a.connector, manifests, group);
+      if (targets.length === 0) {
+        issues.push({ path: `${at}.connector`, message: unknownConnector(a.connector) });
+      }
+      if (a.connector === CHAT_GROUP && group !== undefined && !GROUP_OPS.includes(a.op)) {
         issues.push({
           path: `${at}.op`,
-          message: `op "${a.op}" is not in the ops of connector "${m.name}" (${m.file})`,
+          message: `connector: ${CHAT_GROUP} stands for ${group.join(', ')} and takes ${GROUP_OPS.join(', ')}; for "${a.op}" name one of them`,
         });
+        continue;
+      }
+      for (const m of targets) {
+        if (m.transport !== 'stdio' || m.builtin !== undefined) {
+          issues.push({
+            path: `${at}.connector`,
+            message: `connector "${m.name}" serves no ops (${m.builtin === undefined ? `transport ${m.transport}` : `built-in ${m.builtin}`})`,
+          });
+        } else if (m.ops.length > 0 && !m.ops.includes(a.op)) {
+          issues.push({
+            path: `${at}.op`,
+            message: `op "${a.op}" is not in the ops of connector "${m.name}" (${m.file})`,
+          });
+        }
       }
     }
   });
   return issues;
 }
 
+/**
+ * Warns about an `ask` on the chat group when a member's manifest does not allow `close`:
+ * once another chat answered, the question stays there with its buttons.
+ */
+export function chatGroupWarnings(
+  tasks: readonly TaskConfig[],
+  manifests: readonly ConnectorConfig[],
+  group: readonly string[] | undefined,
+): ConfigIssue[] {
+  if (group === undefined || group.length < 2) {
+    return [];
+  }
+  const without = named(CHAT_GROUP, manifests, group).filter((m) => !allowsClose(m));
+  return tasks.flatMap((task, i) =>
+    taskActions(task, `tasks[${String(i)}].action`).flatMap(({ action: a, at }) =>
+      a.kind === 'connector' && a.connector === CHAT_GROUP && a.op === 'ask'
+        ? without.map((m) => ({
+            path: `${at}.connector`,
+            task: task.name,
+            message: `connector "${m.name}" (${m.file}) does not allow close: a question answered in another chat stays open there`,
+          }))
+        : [],
+    ),
+  );
+}
+
 /** What `checkSandboxes` needs from agent.yaml and the manifests. */
 export interface SandboxCheckContext {
   manifests: readonly ConnectorConfig[];
+  /** `chat.connectors`. */
+  chatConnectors?: readonly string[] | undefined;
   /** `defaults.agent.connector`. */
   defaultConnector: string | undefined;
   /** `defaults.agent.work_dir`, resolved: the sandboxed agents' one writable path. */

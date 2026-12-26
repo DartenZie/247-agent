@@ -10,6 +10,7 @@ import { loadManifestFile, looksLikeManifest } from './connector.js';
 import {
   agentToolWarnings,
   chatSkillWarnings,
+  chatGroupWarnings,
   chatTaskWarnings,
   checkAgentTools,
   chatAllowlistWarnings,
@@ -23,6 +24,7 @@ import {
   sentEventWarnings,
   type SandboxCheckContext,
 } from './crosscheck.js';
+import { chatGroupMembers, checkChatGroup } from '../connectors/chat-group.js';
 import { formatIssue } from './format.js';
 import { lintIssues } from './lint.js';
 import { loadConnectors, loadTasks, parseTasks, type ConfigIssue } from './load.js';
@@ -123,8 +125,14 @@ export function checkConfigFile(path: string): FileCheck[] {
     netProxyDir: netProxyDir(r.config.socket),
   };
   const hostIssues = checkSandboxes([], sandboxes);
-  if (hostIssues.agent.length > 0) {
-    out[0] = fail(path, 'agent', hostIssues.agent);
+  const selected = r.config.chat.connectors;
+  const chatGroup = chatGroupMembers(sandboxes.manifests, selected);
+  const agentIssues = [
+    ...hostIssues.agent,
+    ...(connectors.ok ? checkChatGroup(sandboxes.manifests, selected) : []),
+  ];
+  if (agentIssues.length > 0) {
+    out[0] = fail(path, 'agent', agentIssues);
   }
   // What no skill, prompt or result schema may be or hold.
   const skillProtected = skillProtectedPaths(sandboxes.protected, r.config, process.env);
@@ -156,6 +164,7 @@ export function checkConfigFile(path: string): FileCheck[] {
         chatDefaults: r.config.defaults.chat,
         defaultRetry: r.config.defaults.retry,
         manifests: connectors.ok ? sandboxes.manifests : undefined,
+        chatGroup,
         protected: skillProtected,
       }),
     );
@@ -165,7 +174,7 @@ export function checkConfigFile(path: string): FileCheck[] {
     // every connector reference would read as unknown.
     if (connectors.ok) {
       issues.push(...checkAgentTools(f.config.tasks, sandboxes.manifests));
-      issues.push(...checkConnectorActions(f.config.tasks, sandboxes.manifests));
+      issues.push(...checkConnectorActions(f.config.tasks, sandboxes.manifests, chatGroup));
     }
     const warnings = [
       ...lintIssues(f.config.tasks, allTasks),
@@ -182,7 +191,8 @@ export function checkConfigFile(path: string): FileCheck[] {
     if (connectors.ok) {
       warnings.push(...agentToolWarnings(f.config.tasks, sandboxes.manifests));
       warnings.push(...sentEventWarnings(f.config.tasks, sandboxes.manifests));
-      warnings.push(...chatTaskWarnings(f.config.tasks, sandboxes.manifests));
+      warnings.push(...chatTaskWarnings(f.config.tasks, sandboxes.manifests, chatGroup));
+      warnings.push(...chatGroupWarnings(f.config.tasks, sandboxes.manifests, chatGroup));
     }
     out.push({
       ...(issues.length === 0

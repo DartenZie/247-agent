@@ -8,6 +8,7 @@
  * again before an event turn.
  */
 import type { TaskConfig } from '../config/schema.js';
+import { CHAT_GROUP } from '../connectors/chat-group.js';
 import { isPersonSource } from '../store/conversations.js';
 import type { Store } from '../store/store.js';
 import type { EventRecord } from '../store/types.js';
@@ -75,7 +76,12 @@ export function chatLoopReason(
     }
     const parent = chain[i + 1];
     const connector = chat.action.kind === 'chat' ? chat.action.connector : '';
-    if (parent?.type !== 'chat.message' || !isPersonSource(parent.source, connector)) {
+    // A task on the chat group holds a conversation on each member.
+    const own = connector === CHAT_GROUP ? (config.chatGroup ?? [connector]) : [connector];
+    if (
+      parent?.type !== 'chat.message' ||
+      !own.some((name) => isPersonSource(parent.source, name))
+    ) {
       return `it follows from what the chat task "${chat.name}" published in a run no person's message started`;
     }
   }
