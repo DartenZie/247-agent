@@ -85,6 +85,16 @@ export const AgentFile = z.strictObject({
   connectors: z
     .union([z.string().min(1), z.array(z.union([z.string().min(1), z.looseObject({})]))])
     .default([]),
+  /** Which chat connectors `connector: chat` in a task stands for; unset, all of them. */
+  chat: z
+    .strictObject({
+      connectors: z
+        .array(z.string().min(1))
+        .min(1)
+        .refine((l) => new Set(l).size === l.length, 'a connector is listed twice')
+        .optional(),
+    })
+    .prefault({}),
   workers: z.number().int().positive().default(4),
   log: z.strictObject({ level: z.enum(LOG_LEVELS).default('info') }).prefault({}),
   /** A read-only HTTP endpoint serving `GET /metrics`; off without `listen` (#59). */

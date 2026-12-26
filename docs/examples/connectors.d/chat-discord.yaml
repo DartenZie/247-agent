@@ -1,0 +1,18 @@
+# Chat connector manifest for Discord: a bot that relays a channel's messages as chat.message
+# events, asks questions with buttons and emits the answers as chat.reply. The bot connects out,
+# so the server needs no public address. Set-up and limits: docs/connectors/chat/discord.md.
+name: discord
+exec: ["247-agent-connector-chat"]
+transport: stdio
+emits: [chat.message, chat.reply, chat.sent]   # chat.sent only with emit_sent: true
+ops: [send, ask, typing, questions, answer, close]   # a chat action calls questions and answer; the daemon calls close
+config:
+  backend: discord
+  token: "${secrets.discord_token}"       # Developer Portal → Bot → Reset Token
+  chat_id: "123456789012345678"           # the channel, thread or DM channel; always in quotes
+  # allowed_chat_ids: []                  # more channels to relay; send/ask may target them with chat_id
+  # approvers: ["234567890123456789"]     # Discord user ids allowed to answer ask; unset: anyone in the channel
+  # ask_options: [Approve, Reject]        # default buttons, at most 25; the first one means approved
+  # timeout: 30000                        # per API call, ms
+  emit_sent: true                         # a chat.sent event for every message send/ask post
+restart: { base: 1s, max: 60s }

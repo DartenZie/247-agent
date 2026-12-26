@@ -483,7 +483,7 @@ packages/core/src/
   executor/          executor.ts: the worker pool and run lifecycle
   actions/           one runner per kind, agent-*.ts helpers, sandbox.ts, sandbox-net.ts, types.ts (ActionContext, the ports)
   llm/               service.ts (the ctx.llm port), config.ts, pricing.ts, models.ts, batches.ts, errors.ts, one adapter per provider type
-  connectors/        supervisor.ts, launchers/ (stdio, socket, acp, process), acp.ts, acp-types.ts, mcp-bridge.ts, net-proxy.ts, poller.ts, host.ts, socket-transport.ts, stdio-transport.ts, child-env.ts, up.ts
+  connectors/        supervisor.ts, chat-group.ts, launchers/ (stdio, socket, acp, process), acp.ts, acp-types.ts, mcp-bridge.ts, net-proxy.ts, poller.ts, host.ts, socket-transport.ts, stdio-transport.ts, child-env.ts, up.ts
   secrets/           env, file, systemd-credentials
   skills/            the ctx.skills port: SKILL.md parsing, skills.ts, and read.ts (files read on real paths, by identity)
   api/               routes.ts (transport-free handlers), server.ts, metrics-server.ts, client.ts, socket-path.ts

@@ -69,8 +69,13 @@ origin of its emits, its default timeout, the redaction set and the config check
 - `event` for any other event, with the conversation `keyFor(event, connector)` gives
   (the root of its chain is a chat event of that connector) or, when the root is no chat
   event, the connector's default chat: `typing` without `chat_id` answers with the chat
-  it targets, on both backends and the fake. That shows the typing indicator a moment
+  it targets, on every backend and the fake. That shows the typing indicator a moment
   early; the turn shows it anyway.
+
+A task with `connector: chat` and no connector of that name is pinned to one concrete
+connector before the turn starts (`resolveChatTask`, [`chat-group.md`](chat-group.md)), so
+everything here sees an ordinary connector name. `report_to` names the other chats that get
+the reply of an event turn that began in no chat.
 
 1. **Acquire.** `read`: the run ends succeeded with `{reply: null, absorbed_by}` and no
    model call. `duplicate`: the trigger's `message_id` is already in the conversation
@@ -119,7 +124,7 @@ again.
 A person's `chat.message` whose `message_id` the conversation holds from another event
 is answered once. The connectors never deliver one: each `chat.message` carries
 `dedup_key: chat:message:<chat_id>:<message_id>`, so the bus drops a redelivered update,
-and both backends ignore edits (Telegram's `edited_message`, Matrix's `m.replace`), so an
+and the backends ignore edits (Telegram's `edited_message`, Matrix's `m.replace`), so an
 id is one message whatever its text. One arrives through `oa emit`, the API, or a
 connector without that dedup key.
 

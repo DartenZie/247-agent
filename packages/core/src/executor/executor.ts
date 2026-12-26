@@ -17,9 +17,11 @@ import {
 } from '../actions/types.js';
 import type { SandboxConfig, SandboxHost } from '../actions/sandbox.js';
 import { eventView } from '../actions/wait.js';
+import { resolveChatTask, type ChatGroupPort } from '../connectors/chat-group.js';
 import type { EventBus } from '../bus/bus.js';
 import { bindChatAnswer } from '../bus/chat-answer.js';
 import type { ChatControlPort } from '../bus/chat-control.js';
+import { eventChain } from '../bus/chat-loop.js';
 import { isChatTask, runOrigins } from '../bus/origin.js';
 import {
   compileTask,
@@ -87,6 +89,8 @@ export interface ExecutorOptions {
   secrets?: SecretsBackend;
   /** Connector ops for `connector` actions and sequence steps. */
   connectors?: ConnectorClients;
+  /** What `connector: chat` stands for. */
+  chatGroup?: ChatGroupPort | undefined;
   /** The `env` template scope; defaults to none. */
   env?: Record<string, string>;
   /**
@@ -380,6 +384,7 @@ export class Executor {
   private readonly configuredSecrets: () => readonly string[];
   private readonly secrets: SecretsBackend;
   private readonly connectors: ConnectorClients | undefined;
+  private readonly chatGroup: ChatGroupPort | undefined;
   private readonly llm: LlmPort | undefined;
   private readonly chatControl: ExecutorOptions['chatControl'];
   private readonly skills: SkillsPort | undefined;
@@ -422,6 +427,7 @@ export class Executor {
     this.configuredSecrets = opts.configuredSecrets ?? (() => []);
     this.secrets = opts.secrets ?? NO_SECRETS;
     this.connectors = opts.connectors;
+    this.chatGroup = opts.chatGroup;
     this.llm = opts.llm;
     this.chatControl = opts.chatControl;
     this.skills = opts.skills;
@@ -694,6 +700,23 @@ export class Executor {
     return config === undefined ? task : compileTask(pinnedTask(config) as TaskConfig);
   }
 
+  /** A `chat` task on the chat group as this run runs it: on one connector (`resolveChatTask`). */
+  private onOneChat(run: RunRecord, task: CompiledTask): CompiledTask {
+    const trigger = this.store.events.getById(run.event_id);
+    if (trigger === undefined || !isChatTask(task.config)) {
+      return task;
+    }
+    const root = eventChain(this.store, trigger).at(-1) ?? trigger;
+    const config = resolveChatTask(
+      task.config,
+      this.config().chatGroup,
+      trigger,
+      root,
+      (connector, chat_id) => this.store.conversations.find({ connector, chat_id }) !== undefined,
+    );
+    return config === task.config ? task : compileTask(config);
+  }
+
   private retryFor(task: CompiledTask | undefined): RetryConfig {
     return task?.config.retry ?? this.defaultRetry;
   }
@@ -778,7 +801,7 @@ export class Executor {
 
   private async execute(run: RunRecord, current: CompiledTask | undefined): Promise<void> {
     const log = this.log.child(runFields(run));
-    const task = this.pinned(run, current);
+    let task = this.pinned(run, current);
     const slot = newSlot();
     this.inFlight.set(run.id, slot);
     this.perTask.set(run.task, (this.perTask.get(run.task) ?? 0) + 1);
@@ -796,6 +819,7 @@ export class Executor {
       let lastError = attempt > 1 ? run.error : null;
       // Not pinned yet: this is the run's first start, so pin what it starts with.
       if (task !== undefined && task === current) {
+        task = this.onOneChat(run, task);
         this.store.runs.setConfig(run.id, task.config);
       }
       for (;;) {
@@ -1012,6 +1036,7 @@ export class Executor {
       render: () => null,
       renderText: () => '',
       connectors: this.connectors,
+      chatGroup: this.chatGroup,
       sandbox: this.defaultSandbox,
       sandboxHost: this.sandboxHost,
       llm: this.llm,

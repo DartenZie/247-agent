@@ -109,7 +109,12 @@ export interface EmitInput {
 
 export type EmitResult =
   | { status: 'inserted'; event: { id: string; correlation_id: string; [k: string]: JsonValue } }
-  | { status: 'duplicate'; dedup_key: string };
+  | {
+      status: 'duplicate';
+      dedup_key: string;
+      /** The stored event that holds the key; absent from a core older than this field. */
+      event?: { id: string; source: string; payload: JsonValue; [k: string]: JsonValue };
+    };
 
 export interface StateEntry {
   namespace: string;

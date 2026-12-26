@@ -20,6 +20,7 @@ contracts. Open the one for what you touch; `docs/internal/README.md` is the ind
 | `packages/core/src/llm/`, `actions/llm.ts`, `actions/decide.ts`, pricing, budgets, batches | `docs/internal/model-actions.md` |
 | `packages/core/src/actions/agent*.ts`, `connectors/acp*.ts`, `connectors/mcp-bridge.ts` | `docs/internal/agent-action.md` |
 | `packages/core/src/actions/chat*.ts`, a chat tool | `docs/internal/chat-action.md` |
+| `connectors/chat-group.ts`, `actions/chat-fanout.ts`, what `connector: chat` means | `docs/internal/chat-group.md` |
 | `packages/core/src/connectors/`, `packages/connector-sdk/`, `connectors/<name>/`, a manifest | `docs/internal/connectors.md` |
 | `packages/core/src/config/`, reload, `oa validate` cross-checks | `docs/internal/config.md` |
 | `packages/core/src/store/`, migrations, retention | `docs/internal/store.md` |

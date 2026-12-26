@@ -162,6 +162,29 @@ last. The ledger reports cache reads per task so a silently invalidated cache is
 visible. Before building a cascade of models, measure the stronger model at low effort:
 on the current generation it often wins, and one model is one cache namespace.
 
+## Chat: one package, one process per service
+
+Every service lives in `connectors/chat`, one folder each, behind one launcher, and a
+manifest picks one with `backend`. The hard parts (refs, splitting, open questions, first
+answer wins, approvers) are the same everywhere, so a package per service would repeat
+them or need a library package beside them, and nothing in the name would say that it is a
+chat. A process still speaks to one service, so one that is down or holds a stolen token
+affects no other, and `source` tells the chats apart.
+
+Several chats are joined in the core, not in a connector: `connector: chat` is a group
+([`chat-group.md`](chat-group.md)). A connector that relays to others would need their
+credentials and a second copy of retries and state.
+
+Only official interfaces are used, but for Signal, which has none: `signal-cli` is the
+accepted way and runs as its own daemon. Libraries that drive a personal WhatsApp or
+Messenger account break those services' terms and get accounts banned. iMessage has no
+interface off a Mac.
+
+`ws` is the one dependency this adds: Node's global `WebSocket` cannot ping, so a
+connection that died silently would never be noticed. The service SDKs are left out; each
+backend needs a handful of calls, and they would bring dozens of packages that see the
+tokens. JWTs are signed and checked with `node:crypto`.
+
 ## Chat: Telegram first, Matrix unencrypted
 
 Telegram is the least friction for a single user. Matrix is for people who self-host;

@@ -272,6 +272,10 @@ Leave `message_id` out, as above, or give one the chat has not used. A replay wi
 `message_id` of a message the conversation already holds is a duplicate and is not
 answered again ([How a turn works](#how-a-turn-works)).
 
+With [several chats](#several-chats), the replay goes to the chat that already has a
+conversation with this `chat_id`. When none has, or more than one, the run fails before it
+calls a model. Name one connector in the task instead of `chat` to replay the message there.
+
 `oa run <task>`, with `--event` or without, does not replay a message or an event: the
 event it records is a `manual.run`, which no conversation reads, so the run fails and
 says to publish the event with `oa emit` instead.
@@ -538,6 +542,21 @@ The daemon keeps reports from feeding each other:
 `oa events show` lists a chat task that an event did not start for these reasons as
 `chat loop guard`. A person's message that arrives during a report is answered by its
 own turn, right after.
+
+### Several chats
+
+With `connector: chat` and [several chat connectors](../connectors/chat.md#use-several-chats),
+one task serves them all. Each chat has its own conversation and history. A turn stays in
+one chat:
+
+- A person's message is answered in the chat it was written in.
+- An event whose chain began in a chat is reported in that chat only.
+- Any other event is a turn of the first chat. Its reply is also posted to the others, or
+  to those `report_to` lists. A chat that cannot be reached is logged and does not fail
+  the turn.
+
+The task runs one turn at a time across all its chats, unless you raise its
+`concurrency`.
 
 ## Replies
 
@@ -857,7 +876,8 @@ actions ([`oa dry-run`](../reference/cli.md#oa-dry-run-task-options)).
 
 | Field | Required | Default | Meaning |
 |---|---|---|---|
-| `connector` | yes | | the chat connector the conversation lives on; it needs `send` |
+| `connector` | yes | | the chat connector the conversation lives on; it needs `send`. `chat`, when no connector has that name, means [every chat connector](#several-chats) |
+| `report_to` | no | with `connector: chat`, the other chats | more chat connectors that get the reply of an [event turn](#event-turns) whose event began in no chat; `[]` for none |
 | `provider` | no | `defaults.chat.provider`, else `defaults.llm.provider` | a provider of type `anthropic` |
 | `model` | no | `defaults.chat.model` (`claude-sonnet-5`) | the model; it needs a price |
 | `effort` | no | `defaults.chat.effort` (`low`) | `low`, `medium` or `high`; Haiku 4.5 ignores it |

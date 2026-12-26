@@ -1,18 +1,100 @@
-# Chat: Telegram or Matrix
+# Chat
 
 The chat connector is a bot for the human-in-the-loop parts of a workflow: it tells you
-what happened, and it asks you before anything high-impact is published. It runs on
-Telegram by default, or on Matrix with `backend: matrix`. It is a **push-style**
-connector: it long-polls the chat service and emits every message in the configured chat
-as a `chat.message` event. `send` posts a message; `ask` posts a question with options and
+what happened, and it asks you before anything high-impact is published. It speaks to one
+chat service, which `backend` names:
+
+| Service | `backend` | Public address needed | Answers are given by | Page |
+|---|---|---|---|---|
+| Telegram | `telegram` (default) | no | buttons | [below](#set-up-telegram) |
+| Matrix | `matrix` | no | keycap reactions | [below](#set-up-matrix) |
+| Slack | `slack` | no | buttons | [Slack](chat/slack.md) |
+| Discord | `discord` | no | buttons | [Discord](chat/discord.md) |
+| WhatsApp | `whatsapp` | yes | buttons or a list | [WhatsApp](chat/whatsapp.md) |
+| Signal | `signal` | no, but a `signal-cli` daemon | keycap reactions | [Signal](chat/signal.md) |
+| Microsoft Teams | `teams` | yes | buttons | [Teams](chat/teams.md) |
+| Facebook Messenger | `messenger` | yes | buttons | [Messenger](chat/messenger.md) |
+| Google Chat | `google-chat` | no | buttons | [Google Chat](chat/google-chat.md) |
+| Mattermost | `mattermost` | no | keycap reactions | [Mattermost](chat/mattermost.md) |
+| LINE | `line` | yes | buttons | [LINE](chat/line.md) |
+
+A service that needs a public address sends its messages to you over HTTPS, so the
+connector must sit behind a reverse proxy with a certificate.
+
+It is a **push-style** connector: it emits every message in the configured chat as a
+`chat.message` event. `send` posts a message; `ask` posts a question with options and
 emits the answer as a `chat.reply` event carrying the correlation id the asking task
 passed in, which is what a [`wait`](../tasks/wait.md) step matches on. `typing` shows
 that the bot is working. With `emit_sent: true`, every message the bot posts also
-becomes a `chat.sent` event. Ops and events are the same on both backends, so a task
-file does not change when the backend does.
+becomes a `chat.sent` event. Ops and events are the same on every service, so a task file
+does not change when the service does. This page describes them, with the details of
+Telegram and Matrix; the page of another service lists what is different there.
 
 To have a model answer what people write in the chat, add a [`chat`](../tasks/chat.md)
 task on top of this connector.
+
+## Use several chats
+
+Give each service its own manifest, named after it:
+
+```yaml
+name: telegram
+exec: ["247-agent-connector-chat"]
+emits: [chat.message, chat.reply, chat.sent]
+ops: [send, ask, typing, questions, answer, close]
+config: { backend: telegram, token: "${secrets.telegram_token}", chat_id: "${secrets.telegram_chat_id}", emit_sent: true }
+```
+
+```yaml
+name: slack
+exec: ["247-agent-connector-chat"]
+emits: [chat.message, chat.reply, chat.sent]
+ops: [send, ask, typing, questions, answer, close]
+config: { backend: slack, bot_token: "${secrets.slack_bot_token}", app_token: "${secrets.slack_app_token}", chat_id: C0123456789, emit_sent: true }
+```
+
+A task that says `connector: chat` then means **all of them**: `send` posts to every
+chat, `ask` asks in every chat, and a [`chat` task](../tasks/chat.md) answers in whichever
+chat it was written to. A task that says `connector: slack` means Slack alone.
+
+To use only some of them, list them in [`agent.yaml`](../reference/agent-yaml.md):
+
+```yaml
+chat: { connectors: [telegram, slack] }
+```
+
+The order matters once: a message that must go to one chat, such as a `chat` task's turn
+about an event that began in no chat, belongs to the first one.
+
+A connector counts as a chat when its manifest has `chat.message` in `emits` and allows
+`send`.
+
+> [!WARNING]
+> A connector that is itself named `chat` keeps that name: `connector: chat` means only
+> that one, and the others get nothing. Rename it, for example to `telegram`, when you add
+> a second chat. Its stored state and conversations belong to the old name, so open
+> questions can no longer be answered, messages waiting on the service are skipped with
+> `initial: none`, and an assistant starts a new conversation. Change `source == 'chat'`
+> in your filters too.
+
+What the operations do with several chats:
+
+- **`send`** returns `{ delivered: [{ connector, message_id, … }], failed: [{ connector, error }] }`.
+  When some chats fail with a [transient error](../tasks/connector.md#failures), the run
+  is retried under the task's `retry` policy, and a chat that has the message does not get
+  it twice. On the last attempt the run succeeds if any chat got the message, and fails if
+  none did.
+- **`ask`** takes the first answer from any chat. It closes the question in the others,
+  which say "Answered in slack: Approve". You get one `chat.reply`; its `source` is the
+  chat that answered. The run fails only if no chat could show the question.
+- **`chat_id`, `reply_to`** belong to one service. With either, the call goes only to the
+  chat the task's event came from, and fails when the event came from no chat.
+- **`questions`, `answer`** are about one chat: name its connector.
+- A `parse_mode` goes to every chat. Prefer plain text or `HTML`: a service without HTML
+  shows the text without its tags, but the Markdown modes are sent as typed.
+
+Leave `close` in each manifest's `ops`: the daemon calls it to close a question that
+another chat answered.
 
 ## Set up Telegram
 
@@ -66,9 +148,9 @@ name: chat
 exec: ["247-agent-connector-chat"]
 transport: stdio
 emits: [chat.message, chat.reply, chat.sent]
-ops: [send, ask, typing, questions, answer]
+ops: [send, ask, typing, questions, answer, close]
 config:
-  backend: telegram                     # telegram (default) | matrix
+  backend: telegram                     # the default; see the table above
   token: "${secrets.chat_token}"        # the bot token from BotFather
   chat_id: "${secrets.chat_id}"         # the chat the bot talks to: a number, or @channelname
   allowed_chat_ids: []                  # more chats whose messages are relayed; send/ask may target them
@@ -89,7 +171,7 @@ name: chat
 exec: ["247-agent-connector-chat"]
 transport: stdio
 emits: [chat.message, chat.reply, chat.sent]
-ops: [send, ask, typing, questions, answer]
+ops: [send, ask, typing, questions, answer, close]
 config:
   backend: matrix
   homeserver: https://matrix.example.org   # the client API base of the bot's homeserver
@@ -114,12 +196,13 @@ backend just keeps it out of the config files.
 
 ### Config keys
 
-Both backends:
+These keys mean the same on every service, though ids and limits differ. The defaults and
+ids shown are those of Telegram and Matrix:
 
 | Key | Default | Meaning |
 |---|---|---|
-| `backend` | `telegram` | `telegram` or `matrix` |
-| `token` | required | the bot token or the Matrix access token |
+| `backend` | `telegram` | the service, from the [table above](#chat) |
+| `token` | required | the bot token or the Matrix access token; other services name their credentials otherwise |
 | `chat_id` | required | Telegram: a numeric id or `@channelname`. Matrix: a room id `!…:server` or alias `#…:server` |
 | `allowed_chat_ids` | `[]` | more chats or rooms whose messages are relayed; `send` and `ask` may target them |
 | `approvers` | unset | the users who may answer an `ask`. Telegram: numeric user ids (`from.id`). Matrix: user ids `@…:server`. Unset, anyone in an allowed chat may answer. See [Restrict who can answer](#restrict-who-can-answer) |
@@ -194,6 +277,7 @@ match its own question. `ask` takes `text`, `parse_mode`, `reply_to`, `chat_id` 
 | `correlation_id` | carried by the `chat.reply` with the answer, and by the question's `chat.sent` |
 | `options` | the options, 1 to 20 on Telegram and 1 to 10 on Matrix; `ask_options` when unset |
 | `tap_only` | `true` marks a question that only a tap answers; see below |
+| `question_id` | one id for a question asked in several chats, so that only the first answer counts; the daemon sets it |
 
 A question is never split. `tap_only: true` is stored with the question and carried by
 its `chat.sent` event, for an assistant that answers questions on the human's behalf:
@@ -289,6 +373,18 @@ questions go first, so they never push out an open one.
 > grant of every operation, only when its task names it in `ops`, and `oa validate`
 > warns then. The `chat` action takes the user from the chat, never from the model
 > ([Security](#security)).
+
+### `close`
+
+```yaml
+args: { question_id: "run_01J…:0", text: "Answered in slack: Approve" }
+```
+
+Closes the open question that was asked with this `question_id`: its buttons go, it takes
+no more answers, and no `chat.reply` is emitted. `text`, when given, is posted in reply to
+it. Result `{ closed }`: `0` when no such question is open. The daemon calls it when a
+question was [asked in several chats](#use-several-chats). Like `answer`, an agent gets
+it only when its task names it in `ops`.
 
 ### Send once with `ref`
 
@@ -407,7 +503,9 @@ and `from.name` the display name. A reply that answers an open question is not a
 
 The answer to an `ask`. The event's own `correlation_id` is the one `ask` received, so
 the reply threads under the run that asked, and `payload.correlation_id` repeats it for
-the `wait` filter. `dedup_key: chat:reply:<chat_id>:<question message_id>`.
+the `wait` filter. `dedup_key: chat:reply:<chat_id>:<question message_id>`, or
+`chat:reply:question:<question_id>` for a question asked in several chats, whose payload
+also has the `question_id`.
 
 ```json
 { "correlation_id": "cor_01J…", "approved": true, "choice": "Approve", "text": "Approve",
@@ -534,14 +632,16 @@ tasks:
 
 ## State
 
+The keys of Telegram and Matrix; `pending` and `refs` are the same on every service.
+
 | Key | Backend | Value |
 |---|---|---|
 | `offset` | Telegram | the next update id to ask for; written after every handled update, so a restart does not replay |
 | `since` | Matrix | the sync token; written after every handled batch, `null` after the homeserver rejected it |
-| `pending` | both | the open questions, newest `pending_limit` kept, with their text, options, correlation id and `tap_only`; a question an `answer` closed stays, marked answered, until newer ones push it out, before any open one |
-| `refs` | both | the newest 500 `ref`s of `send` and `ask`, each with its chat, message ids, number of parts, options and the hash of the message; an entry of another shape is dropped with a log line |
+| `pending` | every | the open questions, newest `pending_limit` kept, with their text, options, correlation id and `tap_only`; a question an `answer` closed stays, marked answered, until newer ones push it out, before any open one |
+| `refs` | every | the newest 500 `ref`s of `send` and `ask`, each with its chat, message ids, number of parts, options and the hash of the message; an entry of another shape is dropped with a log line |
 
-Inspect them with `GET /v1/state/chat`. Deleting `offset` with `initial: all` replays the
+Inspect them with `GET /v1/state/<connector name>`. Deleting `offset` with `initial: all` replays the
 last 24 hours of Telegram updates; the events are deduplicated, and taps on answered
 questions only get "already answered". An update whose
 handling fails is retried on the next poll; after three attempts it is skipped with a log

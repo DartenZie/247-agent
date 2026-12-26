@@ -1,0 +1,24 @@
+# Chat on Facebook Messenger (docs/connectors/chat/messenger.md): people write to a Facebook
+# Page, and the bot answers them from the Page's inbox. Same ops, events and task files as
+# chat.yaml. Meta delivers messages to this connector, so it needs a public https URL: put a
+# TLS reverse proxy in front of `listen`.
+name: messenger
+exec: ["247-agent-connector-chat"]
+transport: stdio
+emits: [chat.message, chat.reply, chat.sent]   # chat.sent only with emit_sent: true
+ops: [send, ask, typing, questions, answer, close]   # a chat action calls questions and answer; the daemon calls close
+config:
+  backend: messenger
+  page_id: "682498171943165"            # the Facebook Page the bot speaks for
+  page_access_token: "${secrets.messenger_token}"        # the Page's token, with pages_messaging
+  app_secret: "${secrets.messenger_app_secret}"          # Meta app, App settings > Basic; checks every webhook
+  verify_token: "${secrets.messenger_verify_token}"      # a random string you also type into the webhook settings
+  chat_id: "${secrets.messenger_chat_id}"                # the page-scoped id (PSID) of the person to talk to
+  # allowed_chat_ids: []                # PSIDs of more people to relay; send/ask may target them with chat_id
+  # approvers: ["1254459154682919"]     # PSIDs allowed to answer ask; unset: anyone in an allowed chat
+  listen: { host: 127.0.0.1, port: 8091 }   # where the reverse proxy forwards to
+  # path: /messenger                    # the path of the callback URL
+  # graph_version: v27.0                # the Graph API version to call
+  # ask_options: [Approve, Reject]      # default buttons, at most 13; the first one means approved
+  emit_sent: true                       # a chat.sent event for every message send/ask post, so a chat task reads them
+restart: { base: 1s, max: 60s }

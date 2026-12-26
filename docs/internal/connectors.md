@@ -11,7 +11,7 @@ the agent session on top of an `acp` connector is in [`agent-action.md`](agent-a
 A connector is any executable with a manifest. It may do one or both halves:
 
 - **Events out**: `POST /v1/events` on the core socket with `{type, source, payload?,
-  dedup_key?, parent_id?, correlation_id?}`; 201 inserted, 200 duplicate. The body is a
+  dedup_key?, parent_id?, correlation_id?}`; 201 inserted, 200 duplicate (with the stored `event` that holds the key). The body is a
   strict schema (`EmitBody` in `api/routes.ts`): any other key is a 400, including the
   keys the core assigns (`id`, `seq`, `ts`, `depth`), so a connector cannot post a
   whole event record. `source` is whatever the connector sends, `api` when it sends
@@ -66,7 +66,8 @@ stderr) and nothing else.
 - `managed_by: systemd` not on a built-in (no process) nor on `acp` (confine the agent
   with `sandbox` instead); `socket` only with it and only on `stdio`, default
   `/run/247-agent-connector/<name>/mcp.sock`.
-- `emits` is documentation only. Its entries must be concrete event types, and a
+- `emits` is documentation, but for `chat.message`, which puts a connector in the chat
+  group ([`chat-group.md`](chat-group.md)). Its entries must be concrete event types, and a
   poller's list, when given, must include its `config.event`. The core does not check
   the events a connector posts against it: `POST /v1/events` accepts any well-formed
   `type` and any `source` from any process that reaches the socket (see
@@ -429,7 +430,7 @@ in [`security.md`](security.md); the metrics are `oa_sandbox_net_requests_total`
 |---|---|---|---|---|
 | `email` | imapflow (IMAP), an own POP3 client, nodemailer (SMTP), mailparser | poll-style: a cron task calls `fetch_new` and fans out `email.received` | `fetch_new`, `mark_read`, `send` | `uidvalidity` (IMAP), `seen_uidls` (POP3, capped at 20 000) and `pending_uidls` (POP3); the cursor is the calling task's state |
 | `ftp` | ssh2-sftp-client, basic-ftp | ops only, one connection per call, every path confined to `root`; `sync` is the one op that reads local disk, under `local_roots` | `list`, `stat`, `read`, `write`, `delete`, `rename`, `mkdir`, `sync` (eight) | none |
-| `chat` | Telegram Bot API, or the Matrix Client-Server API with `backend: matrix` | push-style: long polls and emits `chat.message` and `chat.reply`; `ask` stores the question; `answer` answers one for a given user as a tap; with `emit_sent`, `send` and `ask` emit `chat.sent` per message part | `send`, `ask`, `typing`, `questions`, `answer` | `offset` (Telegram) or `since` (Matrix), `pending`, `refs` |
+| `chat` | one chat service, picked by `backend` (`connectors/chat/src/backends.ts`) | push-style: polls, holds a socket or listens for webhooks, and emits `chat.message` and `chat.reply`; `ask` stores the question; `answer` answers one for a given user as a tap; with `emit_sent`, `send` and `ask` emit `chat.sent` per message part | `send`, `ask`, `typing`, `questions`, `answer`, `close` | `pending`, `refs`, and the backend's own, such as `offset` (Telegram), `since` (Matrix) or `cursors` (Discord, Mattermost) |
 | `webhook` | `node:http` | push-style, `transport: none`: one event per verified request | none | none |
 | `github` | GitHub REST | ops only, confined to `repos`; list ops return `{repo, <items>: […]}` for the poller | 15 ops | none |
 | `jira` | Jira REST v3 (Cloud, ADF converted) or v2 (Data Center) | ops only, confined to `projects`; JQL wrapped as `project in (…) AND (…)` | 8 ops | none |
@@ -443,7 +444,21 @@ Transient errors per connector, each with tests on its failure paths:
 | `email` | `errors.ts`, `isTransientMailError`, passed as `runConnector({transient})`: network codes; nodemailer's `ECONNECTION`, `ETIMEDOUT`, `ESOCKET` with a network `originalCode`, an SMTP `4xx` `responseCode`; imapflow's connection, timeout and `ETHROTTLE` codes and `UNAVAILABLE`/`INUSE`; the POP3 client throws `TransientError` for a timeout, a closed connection and `-ERR [IN-USE]`/`[SYS/TEMP]` |
 | `ftp` | `errors.ts`, `isTransientFileError(err, {repeatable})`, applied in `describe()` of `ftp.ts` and `sftp.ts`, which wraps the library error as `cause`: for `connect` and the read-only steps an FTP `4xx`, network codes and basic-ftp's and ssh2's timeout and broken-connection errors; for a write only `425` and `450`, which come before anything changed |
 
-The chat connector's outgoing path (`connectors/chat/src/outbox.ts`, shared by both
+The chat connector has one folder per service. `src/shared/engine.ts` (`ChatEngine`) holds
+everything but the service: targets, splitting, refs, open questions, answers, approvers,
+events. A service is a `ChatDriver` (post, post a question, close it, its limits) and a
+receive loop that calls `engine.message` and `engine.tap`; `defineBackend` ties them to a
+config schema. Matrix has its own `Bot` instead, since it answers by reactions and handles
+whole sync batches. A receive loop never loses a message silently: a webhook answers
+non-2xx until the core took the event (`shared/http.ts`; it verifies the signature over
+the raw bytes first), an acked stream acks after it, and a stream that repeats nothing
+wraps the call in `untilTaken`. A webhook with several events handles a core refusal per
+event, since the refusal answers 200 for the whole request.
+
+An `ask` with a `ref` always has the same nonce, so when the service drops the repeat and
+returns the first message, that message's buttons still match.
+
+The chat connector's outgoing path (`connectors/chat/src/shared/outbox.ts`, shared by all
 backends) keeps three invariants the `chat` action relies on. Per message part the order
 is post, store the `ref`'s progress in the `refs` state key, emit `chat.sent`, so a
 repeat with the same `ref` either finds the part or posts it again, and re-emits every
@@ -468,7 +483,7 @@ would loop on it.
 
 ### The chat connector's questions
 
-`connectors/chat/src/answers.ts` holds what both backends share about answering. `pending`
+`connectors/chat/src/shared/answers.ts` holds what the backends share about answering. `pending`
 is the source of the open questions: `questions` lists those of a chat that are not
 answered, oldest first, with the first `QUESTION_TEXT_CHARS` (500) of their text.
 `answer` keeps these invariants, which the `chat` action's port relies on
@@ -485,7 +500,8 @@ answered, oldest first, with the first `QUESTION_TEXT_CHARS` (500) of their text
   closes the question to taps, before the `chat.reply` goes out. A tap that comes later
   gets "already answered", a text reply becomes a plain `chat.message`.
 - `settle` emits the `chat.reply` of an `answered` entry whose `emitted` is false, under
-  the tap's `dedup_key` (`chat:reply:<chat>:<question>`) and with `ref` set to the op's,
+  the tap's `dedup_key` (`replyDedupKey`: `chat:reply:<chat>:<question>`, or
+  `chat:reply:question:<question_id>` for one asked in several chats) and with `ref` set to the op's,
   then sets `emitted`. A tap's, a reaction's and a typed reply's `chat.reply` carry
   `ref: null`. The core gives a `chat.reply` with a `chat` run's `ref` that run's origin
   ([`chat-action.md`](chat-action.md#answering)). `settle` runs on the op, on its repeat

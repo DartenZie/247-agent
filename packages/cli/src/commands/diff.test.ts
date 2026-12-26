@@ -978,6 +978,30 @@ describe('oa diff: levels of what was not judged safe', () => {
     expect(lines.join('\n')).not.toMatch(/hunter/);
   });
 
+  it('says when connector: chat reaches more chats, or fewer', async () => {
+    const chat = (name: string): string =>
+      (BASE['connectors.d/chat.yaml'] ?? '')
+        .replace('name: chat', `name: ${name}`)
+        .replace(/^emits: .*$/m, '')
+        .concat('emits: [chat.message]\n');
+    const chosen = (names: string) => ({
+      'connectors.d/chat.yaml': chat('telegram'),
+      'connectors.d/slack.yaml': chat('slack'),
+      'tasks.d/ops.yaml': (BASE['tasks.d/ops.yaml'] ?? '').replace(
+        'mcp_servers: [{ connector: chat',
+        'mcp_servers: [{ connector: telegram',
+      ),
+      'agent.yaml': `${BASE['agent.yaml'] ?? ''}${names === '' ? '' : `chat: { connectors: [${names}] }\n`}`,
+    });
+    const line = async (from: string, to: string): Promise<string | undefined> =>
+      (await between(chosen(from), chosen(to))).find((l) => l.includes('chat.connectors'));
+    expect(await line('slack', 'slack, telegram')).toBe(
+      'widened   agent.yaml: chat.connectors: "slack" → "slack", "telegram": the chats that connector: chat posts to',
+    );
+    expect(await line('', 'slack')).toMatch(/^narrowed .* every chat connector → "slack"/);
+    expect(await line('slack', '')).toMatch(/^widened /);
+  });
+
   it('gives a changed chat action its lines in the chat section', async () => {
     const two = {
       'connectors.d/chat2.yaml': (BASE['connectors.d/chat.yaml'] ?? '').replace(

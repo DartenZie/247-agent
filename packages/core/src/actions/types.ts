@@ -7,6 +7,7 @@ import type {
   AgentSessionOptions,
   ToolKind,
 } from '../connectors/acp-types.js';
+import type { ChatGroupPort } from '../connectors/chat-group.js';
 import type { ToolGrant } from '../connectors/mcp-bridge.js';
 import type { InspectPort } from '../executor/inspect-port.js';
 import { renderText, renderValue, type TemplateScope } from '../expr/template.js';
@@ -133,6 +134,8 @@ export interface ActionContext {
   renderText(text: string): string;
   /** Connector ops; absent when the core runs without a connector supervisor. */
   readonly connectors?: ConnectorClients | undefined;
+  /** What `connector: chat` stands for (docs/internal/chat-group.md). */
+  readonly chatGroup?: ChatGroupPort | undefined;
   /**
    * What an unsandboxed child process (a `shell` step, a `post` gate, the workspace git)
    * starts from: the daemon's environment minus what the secrets backend reads through

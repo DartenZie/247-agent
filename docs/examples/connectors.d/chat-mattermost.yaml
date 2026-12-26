@@ -1,0 +1,19 @@
+# Mattermost connector manifest: a bot account on your own Mattermost server. It relays the
+# channel's messages as chat.message events, asks questions with keycap reactions to tap and
+# emits the answers as chat.reply. Needs no public URL. Set-up: docs/connectors/chat/mattermost.md.
+name: mattermost
+exec: ["247-agent-connector-chat"]
+transport: stdio
+emits: [chat.message, chat.reply, chat.sent]   # chat.sent only with emit_sent: true
+ops: [send, ask, typing, questions, answer, close]
+config:
+  backend: mattermost
+  url: https://chat.example.org                # the server's address, with its subpath if it has one
+  token: "${secrets.mattermost_token}"         # the bot account's token
+  chat_id: 4xp9fdt77pncbef59f4k1qe83o          # the channel id; the bot must be a member
+  # allowed_chat_ids: []                       # more channels to relay; send/ask may target them
+  # approvers: [ygtbtqfpqpyo5qmq3xzsk5zmhr]    # user ids allowed to answer ask; unset: anyone in the channel
+  # initial: none                              # a channel seen for the first time: skip its backlog, or `all`
+  # ask_options: [Approve, Reject]             # default options, at most 10; the first one means approved
+  emit_sent: true                              # a chat.sent event for every message send/ask post
+restart: { base: 1s, max: 60s }

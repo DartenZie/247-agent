@@ -1,0 +1,18 @@
+# Chat connector on Slack (docs/connectors/chat/slack.md): an app in your workspace that relays
+# a channel's messages as chat.message events, asks questions with buttons and emits the
+# answers as chat.reply. It connects out over Socket Mode, so it needs no public URL.
+name: slack
+exec: ["247-agent-connector-chat"]
+transport: stdio
+emits: [chat.message, chat.reply, chat.sent]   # chat.sent only with emit_sent: true
+ops: [send, ask, typing, questions, answer, close]
+config:
+  backend: slack
+  bot_token: "${secrets.slack_bot_token}"   # xoxb-…, OAuth & Permissions
+  app_token: "${secrets.slack_app_token}"   # xapp-…, Basic Information, scope connections:write
+  chat_id: C0123456789                      # the channel's id, not its #name; invite the bot to it
+  # allowed_chat_ids: [D0123456789]         # more conversations to relay; send/ask may target them
+  # approvers: [U0123456789]                # member ids allowed to answer ask; unset: anyone in the chat
+  # ask_options: [Approve, Reject]          # default buttons, up to 25; the first one means approved
+  emit_sent: true                           # a chat.sent event for every message send/ask post
+restart: { base: 1s, max: 60s }

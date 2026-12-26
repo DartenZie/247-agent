@@ -399,7 +399,7 @@ describe('explicit grants', () => {
   it('names what the bundled connectors mark for an explicit grant', async () => {
     // Loaded by path: the core does not depend on the connector's package.
     const tools = (await import(
-      new URL('../../../../connectors/chat/src/tools.ts', import.meta.url).href
+      new URL('../../../../connectors/chat/src/shared/tools.ts', import.meta.url).href
     )) as { chatTools: (bot: unknown) => unknown[] };
     const sdkTesting = '@247-agent/connector-sdk/testing';
     const testing = (await import(sdkTesting)) as {
