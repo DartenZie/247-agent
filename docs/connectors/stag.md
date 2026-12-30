@@ -80,7 +80,7 @@ Set exactly one way to log in: `username` with `password`, or `ticket`.
 | `list_subjects` | `year` (`2026` is the academic year 2026/2027), `semester` (`ZS`, `LS` or `any`); default the current ones | `{ year, semester, subjects: [{ subject, department, code, name, year, credits, status, exam_type, completion, recognized }] }`. ZČU leaves `exam_type` and `completion` empty here; `list_grades` has the completion state |
 | `get_schedule` | `year`, `semester` (`ZS` or `LS`), default the current ones; or `from` and `to` (`YYYY-MM-DD`, together) for every dated action in that range; `all_dates` lists each date of a weekly action | `{ year, semester, from, to, actions: [ … ] }` |
 | `list_grades` | `year`, `semester` (`ZS` or `LS`), `subject`; default every year and both semesters | `{ year, semester, grades: [ … ] }`, one item per subject with the credit and the exam side by side, sorted by year, semester and subject |
-| `list_semester_works` | `year`, `semester` (`ZS` or `LS`), default the current ones; `subject`; `only_mine` (only where you have a topic or a submission) | `{ year, semester, works: [ … ] }`, one item per block of a group, sorted by hand-in deadline |
+| `list_semester_works` | `year`, `semester` (`ZS` or `LS`), default the current ones, plus the previous semester while its exam period runs; `subject`; `only_mine` (only where you have a topic or a submission) | `{ year, semester, periods, works: [ … ] }`, one item per block of a group, sorted by hand-in deadline; `periods` lists each `{ year, semester }` that was read |
 | `get_subject_info` | `subject` (`KIV/SU`, required), `year` (default the current one), `max_chars` (default 4000) | one subject from the course catalogue: `{ subject, name, credits, exam_type, credit_before_exam, requirements, … }`, see below |
 
 Dates are `YYYY-MM-DD` and times `YYYY-MM-DDTHH:MM`, in the university's local time
@@ -362,11 +362,15 @@ the works whose `submit_until` falls in the next days.
 - **The semester switches by IS/STAG's calendar.** Without `year` and `semester`,
   `list_subjects`, `get_schedule` and `list_semester_works` use IS/STAG's current period,
   which moves to the next semester on the university's own dates, not on 1 February or
-  1 September. `list_grades` reads every year, so a resit in September still shows.
+  1 September: the winter semester ends on the last teaching day in December, before its
+  exam period. `list_semester_works` therefore reads the previous semester too until its
+  exam period ends. `list_grades` reads every year, so a resit in September still shows.
 - **Semester works come from a service IS/STAG does not guarantee.** IS/STAG documents
   `podporaVyuky/getStavSP` as subject to change without notice. If an IS/STAG upgrade
   changes it, `list_semester_works` may return fewer fields filled, or fail.
 - **Only works kept in IS/STAG.** A course that collects its assignments in Moodle or
-  Courseware has no semester works here.
+  Courseware has no semester works here. The answer is then an empty `works`, not an
+  error, so a reminder built on it stays silent. Run the op once and check that your
+  assignments are in it before you rely on it.
 - **Polling interval.** IS/STAG is the university's production system. Poll every 15
   minutes or slower; terms rarely change faster than that.

@@ -591,6 +591,50 @@ describe('list_semester_works', () => {
     });
   });
 
+  // The answer of 2026-12-28, the day after the last teaching day of the winter semester.
+  const winterExams = {
+    obdobi: 'ZP',
+    akademRok: '2026',
+    semestrInteligentne: 'LS',
+    akademRokInteligentne: '2026',
+    posledniDenZimnihoZkouskoveho: { value: '14.2.2027' },
+  };
+
+  it('still reads the winter semester during its exam period', async () => {
+    const fake = new FakeStag()
+      .on(SERVICES.period, () => Response.json(winterExams))
+      .on(SERVICES.semesterWorks, (call) =>
+        call.query.semestr === 'ZS'
+          ? respond(load('podporaVyuky-getStavSP.json'))
+          : Response.json({ skupiny: [] }),
+      );
+    const res = await (await fake.ops()).listSemesterWorks();
+    expect(res).toMatchObject({
+      year: '2026',
+      semester: 'LS',
+      periods: [
+        { year: '2026', semester: 'ZS' },
+        { year: '2026', semester: 'LS' },
+      ],
+    });
+    expect(res.works).toHaveLength(3);
+  });
+
+  it('sorts the works of both semesters together by deadline', async () => {
+    const fake = new FakeStag().on(SERVICES.period, () => Response.json(winterExams));
+    const { works } = await (await fake.ops()).listSemesterWorks();
+    const due = works.map((w) => w.submit_until ?? '9999');
+    expect(works).toHaveLength(6);
+    expect(due).toEqual([...due].sort());
+  });
+
+  it('reads one semester when the caller names it', async () => {
+    const fake = new FakeStag().on(SERVICES.period, () => Response.json(winterExams));
+    const res = await (await fake.ops()).listSemesterWorks({ semester: 'LS' });
+    expect(res.periods).toEqual([{ year: '2026', semester: 'LS' }]);
+    expect(fake.calls.filter((c) => c.service === SERVICES.semesterWorks)).toHaveLength(1);
+  });
+
   it('takes year, semester, subject and only_mine', async () => {
     const fake = new FakeStag();
     await (
