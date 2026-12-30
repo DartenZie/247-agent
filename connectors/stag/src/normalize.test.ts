@@ -10,6 +10,7 @@ import {
   flag,
   int,
   listOf,
+  examPeriodOf,
   period,
   person,
   pickStudent,
@@ -311,5 +312,23 @@ describe('the current period (a real anonymous capture)', () => {
       semester: 'ZS',
     });
     expect(period({ akademRok: '2026', obdobi: 'zkouškové' })).toBeNull();
+  });
+
+  it('names the semester whose exam period still runs', () => {
+    const winter = {
+      akademRok: '2026',
+      akademRokInteligentne: '2026',
+      semestrInteligentne: 'LS',
+      posledniDenZimnihoZkouskoveho: { value: '14.2.2027' },
+    };
+    expect(examPeriodOf(winter, '2026-12-28')).toEqual({ year: '2026', semester: 'ZS' });
+    expect(examPeriodOf(winter, '2027-02-14')).toEqual({ year: '2026', semester: 'ZS' });
+    expect(examPeriodOf(winter, '2027-02-15')).toBeNull();
+    // Teaching time: nothing but the current semester.
+    const teaching = fixture('kalendar-getAktualniObdobiInfo.json').body;
+    expect(examPeriodOf(teaching, '2026-12-21')).toBeNull();
+    // The current period already points to the next academic year.
+    const summer = { ...winter, akademRokInteligentne: '2027', semestrInteligentne: 'ZS' };
+    expect(examPeriodOf(summer, '2027-06-10')).toEqual({ year: '2026', semester: 'LS' });
   });
 });
