@@ -581,6 +581,26 @@ export function period(body: unknown): Period | null {
   return { year, semester: semester.toUpperCase() };
 }
 
+/**
+ * The semester whose exam period still runs on `today` (YYYY-MM-DD) although IS/STAG's
+ * current period has moved past it, or null. IS/STAG switches the day after the last
+ * teaching day, while hand-ins and credits go on until the exam period ends.
+ */
+export function examPeriodOf(body: unknown, today: string): Period | null {
+  const b = (typeof body === 'object' && body !== null ? body : {}) as Raw;
+  const now = period(body);
+  const year = text(b.akademRok);
+  if (now === null || year === null) {
+    return null;
+  }
+  if (now.semester === 'LS') {
+    const end = dateOnly(b.posledniDenZimnihoZkouskoveho);
+    return end !== null && today <= end ? { year: now.year, semester: 'ZS' } : null;
+  }
+  // After the summer teaching the current period may already name the next academic year.
+  return Number(now.year) > Number(year) ? { year, semester: 'LS' } : null;
+}
+
 // --- grades and credits --------------------------------------------------------------
 
 /** A number such as 7, "7.5" or "7,5" (Czech decimal comma), or null. */
@@ -862,10 +882,13 @@ export function semesterWorks(body: unknown): SemesterWork[] {
       items.push({ key: semesterWorkKey(w), ...w });
     }
   }
-  return items.sort(
-    (a, b) =>
-      (a.submit_until ?? '9999').localeCompare(b.submit_until ?? '9999') ||
-      a.id.localeCompare(b.id),
+  return items.sort(byDeadline);
+}
+
+/** By hand-in deadline, the works without one last. */
+export function byDeadline(a: SemesterWork, b: SemesterWork): number {
+  return (
+    (a.submit_until ?? '9999').localeCompare(b.submit_until ?? '9999') || a.id.localeCompare(b.id)
   );
 }
 

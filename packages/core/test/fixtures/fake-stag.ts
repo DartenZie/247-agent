@@ -175,6 +175,7 @@ await runConnector({
           return toJson({
             year: args.year ?? year,
             semester: args.semester ?? semester,
+            periods: [{ year: args.year ?? year, semester: args.semester ?? semester }],
             works: semesterWorks({ skupiny: groups }).filter(
               (w) =>
                 wanted === undefined ||

@@ -64,7 +64,7 @@ export function stagTools(o: StagOps): ToolDef[] {
     defineTool({
       name: 'list_semester_works',
       description:
-        "Semester works (IS/STAG's Podpora výuky: groups, blocks, topics) for an academic year and semester (default: the current ones), one item per block with the student's topic. Returns {year, semester, works: [{key, id, subject, group, block, block_type, mandatory, topic, topic_id, registration_opens, registration_closes, registered, submit_from, submit_until, submit_late_until, submit_resit_until, can_submit, submissions, state, state_text, points, max_points, result, evaluated_at, teacher}]}; key = <id>@<hash of names, windows, deadlines, state and result>.",
+        "Semester works (IS/STAG's Podpora výuky: groups, blocks, topics) for an academic year and semester (default: the current ones, and the previous semester while its exam period runs), one item per block with the student's topic. Returns {year, semester, periods: [{year, semester}], works: [{key, id, subject, group, block, block_type, mandatory, topic, topic_id, registration_opens, registration_closes, registered, submit_from, submit_until, submit_late_until, submit_resit_until, can_submit, submissions, state, state_text, points, max_points, result, evaluated_at, teacher}]}; key = <id>@<hash of names, windows, deadlines, state and result>.",
       input: {
         year: year.optional(),
         semester: z.enum(['ZS', 'LS']).optional(),

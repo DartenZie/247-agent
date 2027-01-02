@@ -6,6 +6,8 @@
 import { StagError, type StagApi } from './api.js';
 import type { StagConfig } from './config.js';
 import {
+  byDeadline,
+  examPeriodOf,
   examTerms,
   grades,
   period,
@@ -94,7 +96,7 @@ function subjectFilter(subject: string | undefined, dept: string, code: string) 
 }
 
 export class StagOps {
-  private cachedPeriod: { value: Period; at: number } | undefined;
+  private cachedPeriod: { value: Period; exams: Period | null; at: number } | undefined;
 
   constructor(
     private readonly api: StagApi,
@@ -195,18 +197,29 @@ export class StagOps {
   async listSemesterWorks(args: SemesterWorkArgs = {}): Promise<{
     year: string;
     semester: string;
+    /** What was read: the current semester, and before it the one still in its exam period. */
+    periods: Period[];
     works: SemesterWork[];
   }> {
     const p = await this.resolvePeriod(args.year, args.semester);
-    const body = await this.api.get(SERVICES.semesterWorks, {
-      stagUser: this.student.user_name,
-      rokVarianty: p.year,
-      semestr: p.semester,
-      jenKdeMamPraci: args.only_mine === true ? true : undefined,
-      ...subjectFilter(args.subject, 'pracZkr', 'zkrPredm'),
-      lang: this.config.lang,
-    });
-    return { year: p.year, semester: p.semester, works: semesterWorks(body) };
+    const exams =
+      args.year === undefined && args.semester === undefined
+        ? (await this.currentPeriods()).exams
+        : null;
+    const periods = exams === null ? [p] : [exams, p];
+    const works: SemesterWork[] = [];
+    for (const { year, semester } of periods) {
+      const body = await this.api.get(SERVICES.semesterWorks, {
+        stagUser: this.student.user_name,
+        rokVarianty: year,
+        semestr: semester,
+        jenKdeMamPraci: args.only_mine === true ? true : undefined,
+        ...subjectFilter(args.subject, 'pracZkr', 'zkrPredm'),
+        lang: this.config.lang,
+      });
+      works.push(...semesterWorks(body));
+    }
+    return { year: p.year, semester: p.semester, periods, works: works.sort(byDeadline) };
   }
 
   async getSubjectInfo(args: SubjectInfoArgs): Promise<SubjectInfo> {
@@ -256,18 +269,24 @@ export class StagOps {
   }
 
   private async currentPeriod(): Promise<Period> {
+    return (await this.currentPeriods()).value;
+  }
+
+  private async currentPeriods(): Promise<{ value: Period; exams: Period | null }> {
     const at = this.now().getTime();
     if (this.cachedPeriod !== undefined && at - this.cachedPeriod.at < PERIOD_TTL_MS) {
-      return this.cachedPeriod.value;
+      return this.cachedPeriod;
     }
-    const value = period(await this.api.get(SERVICES.period));
+    const body = await this.api.get(SERVICES.period);
+    const value = period(body);
     if (value === null) {
       throw new Error(
         `${SERVICES.period}: no current academic year and semester in the answer; pass year and semester`,
       );
     }
-    this.cachedPeriod = { value, at };
-    return value;
+    const exams = examPeriodOf(body, pragueNow(this.now()).slice(0, 10));
+    this.cachedPeriod = { value, exams, at };
+    return this.cachedPeriod;
   }
 }
 
